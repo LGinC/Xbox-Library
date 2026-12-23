@@ -1,0 +1,81 @@
+use super::*;
+use serde_json::json;
+
+fn rows() -> Vec<Value> {
+    vec![
+        json!({"id":"a","name":"Alpha","search":"alpha 极限竞速","owned":true,"played":false,"later":1,"devices":["Win32"],"genres":["Racing"],"user":8.8,"meta":85,"votes":145,"year":2008,"plus":7.5,"minutes":3,"acq":300,"last":200}),
+        json!({"id":"b","name":"Beta","search":"beta","owned":false,"played":true,"gamePass":true,"devices":["PC"],"user":6.5,"meta":70,"votes":50,"minutes":120,"acq":100}),
+        json!({"id":"c","name":"Gamma","search":"gamma","owned":true,"played":false,"genres":[],"last":100}),
+        json!({"id":"d","name":"App","search":"app","owned":null,"type":"Application"}),
+    ]
+}
+
+#[test]
+fn filters_compose_search_ownership_scores_devices_and_length() {
+    let rows = rows();
+    let filters = json!({"device":"PC","ownership":"owned","minUser":"8","min100":true,"genre":"Racing","maxHours":"10"});
+    assert_eq!(filter(&rows, "unplayed", &filters, "极限"), vec![0]);
+    assert_eq!(filter(&rows, "later", &json!({}), "alpha"), vec![0]);
+    assert_eq!(
+        filter(&rows, "played", &json!({"gpOnly":true}), ""),
+        vec![1]
+    );
+    assert_eq!(
+        filter(&rows, "all", &json!({"ownership":"notowned"}), ""),
+        vec![1]
+    );
+    assert_eq!(
+        filter(&rows, "all", &json!({"hideApps":true}), ""),
+        vec![0, 1, 2]
+    );
+    assert_eq!(
+        filter(&rows, "all", &json!({"minHours":"10"}), ""),
+        Vec::<u32>::new()
+    );
+    assert_eq!(filter(&[], "all", &json!({}), ""), Vec::<u32>::new());
+}
+
+#[test]
+fn sort_keeps_missing_values_and_invalid_indices_last() {
+    let rows = rows();
+    let mut indices = [0, 1, 2, 99];
+    sort(&rows, &mut indices, "user", false);
+    assert_eq!(indices, [1, 0, 2, 99]);
+    sort(&rows, &mut indices, "user", true);
+    assert_eq!(indices, [0, 1, 2, 99]);
+    sort(&rows, &mut indices, "lastPlayed", false);
+    assert_eq!(indices, [2, 0, 1, 99]);
+    sort(&rows, &mut indices, "acquired", true);
+    assert_eq!(indices, [0, 1, 2, 99]);
+}
+
+#[test]
+fn pick_and_weighted_draw_ignore_invalid_indices() {
+    let rows = rows();
+    for mood in ["gem", "short", "classic"] {
+        assert_eq!(pick(&rows, &[0, 1, 2, 99], "all", mood), vec![0]);
+    }
+    assert_eq!(
+        pick(&rows, &[0, 1, 2, 99], "later", "long"),
+        Vec::<u32>::new()
+    );
+    assert_eq!(draw(&rows, &[99, 0, 2], 0.0), Some(0));
+    assert_eq!(draw(&rows, &[99, 0, 2], 0.99999), Some(2));
+    assert_eq!(draw(&rows, &[99], 0.5), None);
+    assert_eq!(draw(&rows, &[0, 2], 1.1), None);
+}
+
+#[test]
+fn similar_prefers_unplayed_genre_overlap_then_user_score() {
+    let rows = vec![
+        json!({"id":"source","genres":["Action","Racing"]}),
+        json!({"id":"played","genres":["Action","Racing"],"user":10,"played":true}),
+        json!({"id":"one","genres":["Action"],"user":9,"played":false}),
+        json!({"id":"two","genres":["Action","Racing"],"user":7,"played":false}),
+        json!({"id":"three","genres":["Action","Racing"],"user":8,"played":false}),
+        json!({"id":"app","genres":["Action","Racing"],"type":"Application","user":10}),
+        json!({"id":"unscored","genres":["Action","Racing"]}),
+    ];
+    assert_eq!(similar(&rows, "source"), vec![4, 3, 2, 1]);
+    assert_eq!(similar(&rows, "missing"), Vec::<u32>::new());
+}

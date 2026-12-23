@@ -1,0 +1,5 @@
+{
+  "extends": "./.nsh/tsconfig.json",
+  "compilerOptions": { "allowJs": true, "resolveJsonModule": true },
+  "include": ["App.tsx", "tests/**/*.tsx", "tests/**/*.ts", "src/**/*.tsx", "src/**/*.ts"]
+}

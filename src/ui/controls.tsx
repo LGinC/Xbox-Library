@@ -1,0 +1,101 @@
+import { token, Image, safeArea, Scroll, Text, View, windowSize, type JSX, type InputRef } from "nsh";
+import { Button, Dialog, Input, Select, Tooltip } from "nsh/base";
+import { t } from "nsh/i18n";
+import { button, edge, selection } from "./accent";
+import { icons } from "./icons";
+
+export const primary = token("primary");
+export const ink = token("foreground");
+export const muted = token("muted-foreground");
+export const wide = () => windowSize().width >= 940;
+export const compact = () => windowSize().width < 640;
+export const pad = () => wide() ? 38 : compact() ? 16 : 20;
+type IconName = keyof typeof icons;
+
+export function Icon(p: { name: IconName; color?: string; size?: number }) {
+  return <Image src={icons[p.name]} style={{ width: p.size ?? 18, height: p.size ?? 18, tintColor: p.color ?? muted }} />;
+}
+
+export function Action(p: { label: string; hint?: string; tap: () => void; icon?: IconName; iconOnly?: boolean; primary?: boolean; active?: boolean; danger?: boolean; flat?: boolean; disabled?: boolean; id?: string }) {
+  const fg = () => p.primary ? token("button-foreground") : p.danger ? token("destructive") : p.active ? primary : ink;
+  const background = () => {
+    if (p.primary) return p.disabled ? token("button") : button;
+    if (p.active) return selection;
+    return p.flat ? "transparent" : token("secondary");
+  };
+  return <Button testID={p.id} accessibilityLabel={p.hint ?? p.label} selected={p.active} disabled={p.disabled}
+      tooltip={p.iconOnly || p.hint ? <Tooltip class="bg-accent rounded px-3 py-2"><Text class="text-sm text-foreground">{p.hint ?? p.label}</Text></Tooltip> : undefined}
+      class="flex-row items-center justify-center gap-2 rounded-md h-10 focus-visible:ring-2 focus-visible:ring-ring active:opacity-70 disabled:opacity-40"
+      style={{
+        paddingHorizontal: (p.iconOnly ? 10 : 14) - (p.primary ? 1 : 0),
+        backgroundColor: background(),
+        borderWidth: p.primary ? 1 : 0,
+        borderColor: p.primary && !p.disabled ? edge : "transparent",
+        boxShadow: p.primary && !p.disabled ? "inset 0 0 8px #aaff242e, 0 0 7px #98eb161c" : undefined,
+      }}
+      hoverStyle={{ backgroundColor: p.primary ? token("button-hover") : p.active ? token("button-lit") : token("accent") }} onPress={() => p.tap()}>
+    {p.icon && <Icon name={p.icon} color={fg()} />}
+    {!p.iconOnly && <Text class="text-sm font-semibold" style={{ color: fg() }}>{p.label}</Text>}
+  </Button>;
+}
+
+export function Field(p: { id: string; label: string; value: string; edit: (s: string) => void; hint?: string; lines?: number; inputRef?: (el: InputRef) => void; max?: number }) {
+  return <Input testID={p.id} accessibilityLabel={p.label} ref={p.inputRef} value={p.value}
+      onChange={e => p.edit(e.value)} multiline={!!p.lines} placeholder={p.hint ?? p.label} maxLength={p.max}
+      autoCorrect={false} autoCapitalize="none"
+      class="rounded-md border border-border bg-input px-3 text-[15px] text-foreground focus:border-primary"
+      style={{ height: p.lines ?? 40, paddingVertical: p.lines ? 12 : 0, placeholderColor: token("placeholder") }} />;
+}
+
+export function Choice(p: { label: string; value: string; options: Record<string,string>; change: (v: string) => void; width?: number }) {
+  return <Select accessibilityLabel={p.label} value={p.value} offset={5}
+    onChange={e => { if (e.value != null) p.change(e.value); }}
+    items={Object.entries(p.options).map(([value, title]) => ({ value, title }))}
+    popupClass="rounded-md bg-secondary p-1 border border-border text-foreground"
+    itemClass="px-3 py-2 rounded-sm text-sm text-foreground focus:bg-accent selected:text-primary"
+    trigger={<View class="flex-row items-center justify-between gap-2 rounded-md bg-muted h-10 px-3 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+      style={{ width: p.width ?? 176 }}>
+      <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{p.options[p.value] ?? p.label}</Text>
+      <Icon name="down" size={15} />
+    </View>} />;
+}
+
+export function Toggle(p: { label: string; checked: boolean; tap: () => void }) {
+  return <Button onPress={() => p.tap()} selected={p.checked} accessibilityLabel={p.label}
+    class="flex-row gap-3 items-center min-h-9 rounded-md focus-visible:ring-2 focus-visible:ring-ring hover:opacity-80">
+    <View class="size-5 rounded items-center justify-center border" style={{ backgroundColor: p.checked ? edge : token("background"), borderColor: p.checked ? primary : token("outline") }}>
+      {p.checked && <Icon name="check" color={token("primary-foreground")} size={16} />}
+    </View>
+    <Text class="shrink text-sm text-secondary-foreground">{p.label}</Text>
+  </Button>;
+}
+
+export function Caption(p: { text: string }) {
+  return <Text class="text-sm text-muted-foreground">{p.text}</Text>;
+}
+
+export function Heading(p: { text: string }) {
+  return <Text role="header" class="text-lg font-semibold text-foreground">{p.text}</Text>;
+}
+
+export function Meter(p: { fraction: number; color?: string }) {
+  return <View class="h-1.5 rounded bg-track overflow-hidden">
+    <View style={{ height: 6, width: `${Math.round(100 * Math.max(0, Math.min(1, p.fraction || 0)))}%`, backgroundColor: p.color ?? edge }} />
+  </View>;
+}
+
+export function Sheet(p: { title: string; close: () => void; children?: JSX.Element; width?: number }) {
+  return <Dialog open={true} accessibilityLabel={p.title} onOpenChange={e => { if (!e.open) p.close(); }}
+      android={{ statusBarTranslucent: true }}
+      backdropClass="bg-scrim/65" class="m-auto shrink rounded-xl border border-border bg-popover"
+      style={{
+        width: Math.min(p.width ?? 560, windowSize().width - 2 * Math.max(compact() ? 8 : 16, safeArea().left, safeArea().right)),
+        maxHeight: windowSize().height - 2 * Math.max(24, safeArea().top, safeArea().bottom),
+      }}>
+    <View class="flex-row items-center justify-between pr-3 py-3 border-b border-border" style={{ paddingLeft: compact() ? 12 : 24 }}>
+      <Heading text={p.title} />
+      <Action flat iconOnly icon="close" label={t("common.close")} tap={p.close} id="close" />
+    </View>
+    <Scroll class="shrink" contentClass={compact() ? "p-3 gap-3" : "p-6 gap-4"}>{p.children}</Scroll>
+  </Dialog>;
+}

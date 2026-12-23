@@ -1,0 +1,46 @@
+{
+  "cssVars": {
+    "theme": {
+      "radius": "0.5rem"
+    },
+    "dark": {
+      "background": "#111517",
+      "foreground": "#f1f4f3",
+      "header": "#181d20",
+      "card": "#1d2326",
+      "popover": "#1b2023",
+      "banner": "#152321",
+      "muted": "#242a2e",
+      "secondary": "#292f33",
+      "accent": "#384147",
+      "selected": "#213209",
+      "selected-lit": "#354e0c",
+      "input": "#121619",
+      "border": "#384043",
+      "divider": "#2b3236",
+      "track": "#384145",
+      "outline": "#738080",
+      "placeholder": "#8c999c",
+      "muted-foreground": "#a4aeae",
+      "secondary-foreground": "#d4dcde",
+      "primary": "#aff13c",
+      "primary-foreground": "#112000",
+      "primary-dim": "#83bf16",
+      "primary-lit": "#d1ff79",
+      "button": "#233e03",
+      "button-lit": "#416708",
+      "button-hover": "#4d700d",
+      "button-foreground": "#f4ffdf",
+      "destructive": "#ffa398",
+      "warning": "#efcd7b",
+      "info": "#70bfc1",
+      "cover-1": "#2c4950",
+      "cover-2": "#554334",
+      "cover-3": "#45405e",
+      "cover-4": "#35513f",
+      "cover-5": "#553844",
+      "scrim": "#000000",
+      "ring": "#ffffff"
+    }
+  }
+}

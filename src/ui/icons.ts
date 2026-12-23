@@ -1,0 +1,20 @@
+import library from "../../assets/icons/library.svg";
+import stats from "../../assets/icons/stats.svg";
+import dice from "../../assets/icons/dice.svg";
+import settings from "../../assets/icons/settings.svg";
+import restore from "../../assets/icons/restore.svg";
+import plus from "../../assets/icons/plus.svg";
+import close from "../../assets/icons/close.svg";
+import filter from "../../assets/icons/filter.svg";
+import list from "../../assets/icons/list.svg";
+import grid from "../../assets/icons/grid.svg";
+import down from "../../assets/icons/down.svg";
+import heart from "../../assets/icons/heart.svg";
+import sync from "../../assets/icons/sync.svg";
+import save from "../../assets/icons/save.svg";
+import pad from "../../assets/icons/pad.svg";
+import check from "../../assets/icons/check.svg";
+import shield from "../../assets/icons/shield.svg";
+import flag from "../../assets/icons/flag.svg";
+
+export const icons = { library, stats, dice, settings, restore, plus, close, filter, list, grid, down, heart, sync, save, pad, check, shield, flag };

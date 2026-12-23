@@ -1,0 +1,174 @@
+use super::*;
+use time::{Date, Month};
+
+fn timestamp(year: i32, month: Month, day: u8) -> i64 {
+    Date::from_calendar_date(year, month, day)
+        .unwrap()
+        .midnight()
+        .assume_utc()
+        .unix_timestamp()
+        * 1_000
+}
+
+#[test]
+fn empty_summary_has_twenty_four_months() {
+    let result = summary(&[], 2026, 1);
+    assert_eq!(result["played"], 0);
+    assert_eq!(result["ratings"], json!([]));
+    assert_eq!(result["devices"], json!({}));
+    assert_eq!(result["scores"], json!([0, 0, 0, 0, 0]));
+    assert_eq!(result["averages"], json!([null, null, null]));
+    assert!(result["playedAvg"].is_null());
+    assert!(result["unplayedAvg"].is_null());
+    assert_eq!(result["top"], json!([]));
+    assert_eq!(result["gaps"], json!([]));
+    assert_eq!(result["topGenres"], json!([]));
+    assert_eq!(result["months"].as_array().unwrap().len(), 24);
+    assert_eq!(result["months"][0]["label"], "2024/02");
+    assert_eq!(result["months"][23]["label"], "2026/01");
+}
+
+#[test]
+fn combines_summary_and_report_groups() {
+    let rows = vec![
+        json!({"id":"a","played":true,"owned":true,"later":1,"marked":timestamp(2026,Month::February,1),"last":timestamp(2026,Month::March,1),"acq":timestamp(2024,Month::May,1),"minutes":150,"hrs":2.5,"plus":20,"main":5,"genres":["Action","RPG"],"user":8.4,"meta":90,"rating":9,"year":2020,"devices":["PC","Win32","XboxSeries"],"ach":{"cur":4,"total":10,"gs":50,"gsTotal":100},"prog":50}),
+        json!({"id":"b","played":false,"owned":true,"minutes":0,"plus":40,"genres":["RPG"],"year":2017,"sus":true,"devices":["XboxSeries"],"ach":{"cur":20,"total":40,"gs":100,"gsTotal":200},"prog":100}),
+        json!({"id":"c","played":true,"owned":false,"last":timestamp(2026,Month::March,2),"minutes":50,"hrs":50.0/60.0,"genres":["Action"],"user":7,"devices":["PC"]}),
+    ];
+    let result = summary(&rows, 2026, 3);
+    assert_eq!(
+        (
+            result["played"].as_u64(),
+            result["later"].as_u64(),
+            result["month"].as_u64()
+        ),
+        (Some(2), Some(1), Some(1))
+    );
+    assert_eq!(
+        (
+            result["backlog"].as_u64(),
+            result["known"].as_u64(),
+            result["hours"].as_f64()
+        ),
+        (Some(1), Some(1), Some(40.0))
+    );
+    assert_eq!(result["minutes"].as_f64(), Some(200.0));
+    assert_eq!(result["unlocked"].as_f64(), Some(24.0));
+    assert_eq!(result["achievements"].as_f64(), Some(50.0));
+    assert_eq!(result["genres"], json!({"Action":2,"RPG":2}));
+    assert_eq!(result["purchases"], json!({"2024":1}));
+    assert_eq!(result["time"], json!([1, 1, 0, 0]));
+    assert_eq!(result["ratings"][0]["id"], "a");
+    assert_eq!(result["ratings"][0]["meta"].as_f64(), Some(9.0));
+    assert_eq!(result["ratings"][0]["mine"], 9);
+    assert_eq!(result["devices"], json!({"PC":2,"XboxSeries":2}));
+    assert_eq!(result["eras"], json!({"2020":1}));
+    assert_eq!(result["months"][23]["value"], 2);
+    assert_eq!(result["scores"], json!([0, 0, 1, 1, 0]));
+    assert_eq!(result["lengths"], json!([0, 1, 0, 0]));
+    assert_eq!(
+        (result["gs"].as_f64(), result["possible"].as_f64()),
+        (Some(150.0), Some(300.0))
+    );
+    assert_eq!(
+        (result["half"].as_u64(), result["completed"].as_u64()),
+        (Some(2), Some(1))
+    );
+}
+
+#[test]
+fn score_and_length_boundaries_are_grouped_correctly() {
+    let rows = [5.9, 6.0, 7.0, 8.0, 9.0, 10.0]
+        .into_iter()
+        .enumerate()
+        .map(|(index, score)| {
+            let hours = [4.9, 5.0, 10.0, 20.0, 0.0, 0.0][index];
+            json!({"user":score,"main":10,"hrs":hours,"minutes":if index < 4 { 1 } else { 0 }})
+        })
+        .collect::<Vec<_>>();
+    let result = summary(&rows, 2026, 12);
+    assert_eq!(result["scores"], json!([1, 1, 1, 1, 2]));
+    assert_eq!(result["lengths"], json!([1, 1, 1, 1]));
+}
+
+#[test]
+fn month_window_uses_utc_and_excludes_future_dates() {
+    let rows = vec![
+        json!({"last":timestamp(2024,Month::April,1)}),
+        json!({"last":timestamp(2024,Month::March,31)}),
+        json!({"last":timestamp(2026,Month::April,1)}),
+        json!({"last":timestamp(2026,Month::March,1),"played":true}),
+    ];
+    let result = summary(&rows, 2026, 3);
+    assert_eq!(result["months"][0], json!({"label":"2024/04","value":1}));
+    assert_eq!(result["months"][23], json!({"label":"2026/03","value":1}));
+    assert_eq!(result["month"], 1);
+}
+
+#[test]
+fn computes_rankings_and_paired_averages() {
+    let rows = vec![
+        json!({"id":"a","played":true,"owned":null,"touched":true,"minutes":120,"user":8,"meta":90,"rating":7,"genres":["Z","A"]}),
+        json!({"id":"b","played":false,"owned":false,"minutes":240,"user":6,"meta":70,"rating":5,"genres":["Z","B"]}),
+        json!({"id":"c","played":true,"owned":true,"touched":true,"minutes":60,"user":10,"rating":0,"genres":["C","A"]}),
+        json!({"id":"d","played":false,"owned":true,"minutes":0,"meta":90,"genres":["B"]}),
+    ];
+    let result = summary(&rows, 2026, 1);
+    assert_eq!(
+        (
+            result["count"].as_u64(),
+            result["owned"].as_u64(),
+            result["touched"].as_u64()
+        ),
+        (Some(4), Some(3), Some(2))
+    );
+    assert_eq!(
+        result["averages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(Value::as_f64)
+            .collect::<Vec<_>>(),
+        vec![Some(7.0), Some(8.0), Some(4.0)]
+    );
+    assert_eq!(result["playedAvg"].as_f64(), Some(9.0));
+    assert_eq!(result["unplayedAvg"].as_f64(), Some(6.0));
+    assert_eq!(
+        result["top"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["b", "a", "c"]
+    );
+    assert_eq!(
+        result["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["a", "b"]
+    );
+    assert_eq!(result["gaps"][0]["meta"].as_f64(), Some(9.0));
+    assert_eq!(result["gaps"][0]["gap"].as_f64(), Some(1.0));
+    assert_eq!(
+        result["topGenres"],
+        json!([
+            {"label":"Z","value":2}, {"label":"A","value":2}, {"label":"B","value":2}, {"label":"C","value":1}
+        ])
+    );
+}
+
+#[test]
+fn truncates_top_lists_and_keeps_ties_stable() {
+    let rows = (0..8).map(|index| json!({"id":index,"minutes":60,"user":6,"meta":80,"genres":[format!("G{index}")]})).collect::<Vec<_>>();
+    let result = summary(&rows, 2026, 1);
+    assert_eq!(result["top"].as_array().unwrap().len(), 5);
+    assert_eq!(result["gaps"].as_array().unwrap().len(), 5);
+    assert_eq!(result["topGenres"].as_array().unwrap().len(), 6);
+    assert_eq!(result["top"][4]["id"], 4);
+    assert_eq!(result["gaps"][4]["id"], 4);
+    assert_eq!(result["topGenres"][5]["label"], "G5");
+}

@@ -1,0 +1,106 @@
+import { expect, test } from "nsh/test";
+import { Library } from "xbox-native";
+import { subscribe, state, positions, index } from "../src/core/state";
+import { csvLabels } from "../src/services/labels";
+import type { Summary } from "../src/services/report";
+
+const backup = JSON.stringify({ app: "xbox-metacritic", format: 1, data: {
+  games: [
+    { id: "a", name: "Track", source: "manual", devices: ["PC", "Win32"], localized: { "zh-CN": { name: "游戏" } } },
+    { id: "b", name: "Road", source: "xbox", owned: false, minutes: 120, ach: { cur: 2, total: 9 } },
+    { id: "c", name: "Other", source: "manual", progress: 20 },
+  ],
+  mc: { a: { status: "ok", title: "Game", user: 8.5, meta: 80, genres: ["Action"], year: 2008 } },
+  hltb: { a: { status: "ok", plus: 7.5 } },
+  marks: { a: { later: 1, note: 'He said "yes", twice' }, c: { unplayed: 1 } },
+  settings: { online: false }, lang: "zh-CN",
+} });
+
+test("the bridge derives filters, recommendations and the report from the same saved revision", async () => {
+  await Library.restore(backup);
+  const current = await Library.observe();
+  const snapshot = current()!;
+  expect(snapshot.count({ device: "PC", genre: "Action", minUser: "8", maxHours: "10" }, "游戏")).toBe(1);
+  expect(snapshot.pick("", 0, true)).toBe(0);
+  expect(snapshot.pick("", 0, false)).toBe(2);
+  const stats = snapshot.summary(false) as Summary;
+  expect([stats.backlog, stats.known, stats.hours, stats.unlocked, stats.minutes]).toEqual([2, 1, 7.5, 2, 120]);
+  expect(stats.devices.PC).toBe(1);
+  expect(stats.ratings[0].meta).toBe(8);
+  await Library.preference("statsScope", "owned");
+  const next = current()!;
+  expect((next.summary(true) as Summary).count).toBe(2);
+  expect((snapshot.summary(true) as Summary).count).toBe(3);
+});
+
+test("only native intents can change the saved state and failed edits leave it intact", async () => {
+  await Library.restore(backup);
+  const current = await Library.observe();
+  const first = current()!;
+  const detached = first.view() as { games: { name: string }[] };
+  detached.games[0].name = "Wrong title";
+  for (const invalid of [
+    () => Library.preference("games", []),
+    () => Library.edit("lengths", { id: "a", values: { main: "-1" } }),
+    () => Library.restore('{"app":"xbox-metacritic","data":{"games":[{}]}}'),
+  ]) {
+    let rejected = false;
+    try { await invalid(); } catch { rejected = true; }
+    expect(rejected).toBe(true);
+  }
+  const saved = JSON.parse(await Library.backup()).data;
+  expect(saved.games[0].name).toBe("Track");
+  expect(saved.hltb.a.plus).toBe(7.5);
+  await Library.edit("toggle", { id: "a", key: "played" });
+  await Library.preference("view", "later");
+  expect(current()!.count({}, "")).toBe(0);
+  expect((first.summary(false) as Summary).later).toBe(1);
+});
+
+test("name sorting uses the translated title and changing a view keeps the library filter", async () => {
+  await Library.restore(backup);
+  const current = await Library.observe();
+  await Library.preference("sort", { key: "name", dir: "asc" });
+  const compared = new Set<string>();
+  const order = () => current()!.list("", (a, b) => {
+    compared.add(a);
+    compared.add(b);
+    return a === b ? 0 : a < b ? -1 : 1;
+  });
+  expect(order()).toEqual([2, 1, 0]);
+  expect(compared.has("游戏")).toBe(true);
+  await Library.preference("view", "later");
+  await Library.preference("view", "stats");
+  expect(order()).toEqual([0]);
+  await Library.edit("add", { text: "Hades", append: true, online: false });
+  expect(order()).toEqual([3, 2, 1, 0]);
+});
+
+test("the CSV uses the visible ordering and translated labels, with formula-safe notes", async () => {
+  await Library.restore(backup);
+  await Library.preference("view", "later");
+  await subscribe();
+  const csv = () => index().csv(positions(), csvLabels());
+  expect(csv().startsWith('\uFEFF"游戏名称","Metacritic 名称"')).toBe(true);
+  expect(csv().includes('"游戏","Game","8.5"')).toBe(true);
+  expect(csv().includes('"动作"')).toBe(true);
+  expect(csv().includes('"He said ""yes"", twice"')).toBe(true);
+  expect(csv().includes('"Road"')).toBe(false);
+  await Library.preference("lang", "tr");
+  await Library.edit("note", { id: "a", note: "  @SUM(1,2)" });
+  expect(state().lang).toBe("tr");
+  expect(csv().startsWith('\uFEFF"Oyun";"Metacritic adı"')).toBe(true);
+  expect(csv().includes('"Track";"Game";"8,5"')).toBe(true);
+  expect(csv().includes('"\'  @SUM(1,2)"')).toBe(true);
+});
+
+test("clear preserves personal data while reset drops it", async () => {
+  await Library.restore(backup);
+  await Library.clear(false);
+  const cleared = JSON.parse(await Library.backup()).data;
+  expect(cleared.games.length).toBe(0);
+  expect(cleared.settings.online).toBe(false);
+  expect(cleared.marks.a.later).toBe(1);
+  await Library.clear(true);
+  expect(JSON.parse(await Library.backup()).data.marks).toEqual({});
+});

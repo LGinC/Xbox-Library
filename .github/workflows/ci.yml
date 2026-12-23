@@ -1,0 +1,140 @@
+name: CI and Release
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: windows-2025
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path ext/xbox-native/Cargo.toml --all --check
+      - &nsh
+        uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
+        with:
+          version: '0.10.1'
+      - name: Cache Cargo dependencies and build output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &cargo-cache
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.cargo/targets/nsh-0.10
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ext/xbox-native/Cargo.lock', 'nsh.lock') }}
+      - name: Build
+        run: ./scripts/nsh.ps1 build
+      - name: Run Rust and NSH unit tests
+        run: ./scripts/nsh.ps1 test
+
+  package:
+    needs: ci
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      matrix:
+        include:
+          - { target: windows, os: windows-2025 }
+          - { target: linux, os: ubuntu-24.04 }
+          - { target: macos, os: macos-15 }
+          - { target: ios, os: macos-15 }
+          - { target: android, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - *checkout
+      - *nsh
+      - name: Reuse the Windows build cache
+        if: matrix.target == 'windows'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *cargo-cache
+      - name: Install Linux build dependencies
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev
+      - name: Add Intel target for the universal macOS app
+        if: matrix.target == 'macos'
+        run: rustup target add x86_64-apple-darwin
+      - name: Set up Android ARM64
+        if: matrix.target == 'android'
+        run: |
+          rustup target add aarch64-linux-android
+          ndk=29.0.14206865
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;$ndk"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+      - name: Set up iOS ARM64
+        if: matrix.target == 'ios'
+        run: rustup target add aarch64-apple-ios
+      - name: Package ${{ matrix.target }}
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ matrix.target == 'android' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEY_ALIAS: ${{ matrix.target == 'android' && secrets.ANDROID_KEY_ALIAS || '' }}
+          NSH_KEYSTORE_PASSWORD: ${{ matrix.target == 'android' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+        run: |
+          $target = '${{ matrix.target }}'
+          $options = @('--build', $env:GITHUB_RUN_NUMBER)
+          if ($target -eq 'macos') {
+            $options += '--arch', 'universal', '--sign', '-'
+          }
+          if ($env:ANDROID_KEYSTORE_BASE64 -or $env:ANDROID_KEY_ALIAS -or $env:NSH_KEYSTORE_PASSWORD) {
+            if (!$env:ANDROID_KEYSTORE_BASE64 -or !$env:ANDROID_KEY_ALIAS -or !$env:NSH_KEYSTORE_PASSWORD) {
+              throw 'Set all three Android signing secrets or leave all three unset.'
+            }
+            $keystore = Join-Path $env:RUNNER_TEMP 'android-release.keystore'
+            [IO.File]::WriteAllBytes($keystore, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
+            $options += '--keystore', $keystore, '--key-alias', $env:ANDROID_KEY_ALIAS
+          }
+          ./scripts/nsh.ps1 package -Target $target -NshArgs $options
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Path release
+          switch ($target) {
+            'windows' { Copy-Item 'dist/Xbox Library.zip' release/Xbox-Library-windows-x64.zip }
+            'linux'   { Copy-Item 'dist/Xbox Library.tar.gz' release/Xbox-Library-linux-x64.tar.gz }
+            'macos'   { ditto -c -k --keepParent 'dist/Xbox Library.app' release/Xbox-Library-macos-universal.zip }
+            'ios'     { ditto -c -k --keepParent 'dist/ios/Xbox Library.app' release/Xbox-Library-ios-arm64-unsigned.zip }
+            'android' {
+              $signature = $env:ANDROID_KEYSTORE_BASE64 ? 'release' : 'debug'
+              Copy-Item 'dist/android/Xbox Library.apk' "release/Xbox-Library-android-arm64-$signature.apk"
+              Copy-Item 'LICENSE*' release/
+            }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.target }}
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: release
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          packages=(release/Xbox-Library-*)
+          test "${#packages[@]}" -eq 5
+          test -f release/LICENSE
+          gh release create "$GITHUB_REF_NAME" "${packages[@]}" release/LICENSE* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --notes 'macOS uses ad hoc signing. The iOS app needs signing before installation. Android APKs marked debug use a temporary test key.'

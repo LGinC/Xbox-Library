@@ -1,0 +1,82 @@
+{
+  "name": "Xbox Library",
+  "id": "io.github.lginc.xboxlibrary",
+  "version": "1.0.0",
+  "build": 1,
+  "icon": "assets/icon.png",
+  "appearance": "dark",
+  "theme": "theme.json",
+  "dependencies": {
+    "xbox-native": {
+      "path": "ext/xbox-native"
+    },
+    "nsh-extra": {
+      "version": "0.10.1",
+      "features": [
+        "share"
+      ]
+    }
+  },
+  "window": {
+    "title": "Xbox Library",
+    "defaultSize": {
+      "width": 1220,
+      "height": 800
+    },
+    "minSize": {
+      "width": 640,
+      "height": 530
+    }
+  },
+  "capabilities": {
+    "windows": true,
+    "webview": {
+      "hosts": [
+        "login.microsoftonline.com",
+        "login.live.com",
+        "account.live.com",
+        "account.microsoft.com",
+        "login.microsoft.com",
+        "signup.live.com",
+        "consent.live.com"
+      ]
+    },
+    "picker": true,
+    "share": true,
+    "openUrl": {
+      "schemes": [
+        "https"
+      ]
+    },
+    "fs": {
+      "read": [
+        "${dataDir}"
+      ],
+      "write": [
+        "${dataDir}"
+      ]
+    },
+    "network": {
+      "hosts": [
+        "login.microsoftonline.com",
+        "user.auth.xboxlive.com",
+        "xsts.auth.xboxlive.com",
+        "profile.xboxlive.com",
+        "titlehub.xboxlive.com",
+        "userstats.xboxlive.com",
+        "collections.mp.microsoft.com",
+        "displaycatalog.mp.microsoft.com",
+        "images-eds-ssl.xboxlive.com",
+        "images-eds.xboxlive.com",
+        "store-images.s-microsoft.com",
+        "store-images.microsoft.com",
+        "images.xbox.com",
+        "images-eds.xboxlive.com.edgesuite.net",
+        "backend.metacritic.com",
+        "www.metacritic.com",
+        "howlongtobeat.com",
+        "www.howlongtobeat.com"
+      ]
+    }
+  }
+}

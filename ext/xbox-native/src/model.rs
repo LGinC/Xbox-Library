@@ -1,0 +1,160 @@
+use serde_json::{Value, json};
+
+use crate::{ratings, truthy};
+
+fn one_of(v: &Value, options: &[&str]) -> bool {
+    v.as_str().is_some_and(|s| options.contains(&s))
+}
+
+fn valid_filters(value: &Value) -> bool {
+    value.as_object().is_some_and(|fields| {
+        fields.iter().all(|(k, v)| match k.as_str() {
+            "device" => one_of(v, &["", "PC", "XboxOne", "XboxSeries", "Xbox360", "Mobile"]),
+            "ownership" => one_of(v, &["", "owned", "notowned"]),
+            "genre" => v.is_string(),
+            "min100" | "hideNoScore" | "gpOnly" | "hideApps" => v.is_boolean(),
+            "minUser" | "minHours" | "maxHours" => v
+                .as_f64()
+                .or_else(|| v.as_str()?.parse().ok())
+                .is_some_and(|n| n.is_finite() && n >= 0.0 && (k != "minUser" || n <= 10.0)),
+            _ => false,
+        })
+    })
+}
+
+const SETTINGS: &[&str] = &["rule", "online", "minPct", "minHours", "daily", "goal"];
+
+pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<(), String> {
+    let valid = match key {
+        "layout" => one_of(&value, &["list", "grid"]),
+        "view" => one_of(&value, &["all", "played", "unplayed", "later", "stats"]),
+        "lang" => one_of(&value, &["zh-CN", "en", "tr"]),
+        "pickScope" => one_of(&value, &["all", "later"]),
+        "statsScope" => one_of(&value, &["all", "owned"]),
+        "pickMood" => one_of(&value, &["any", "gem", "short", "long", "classic"]),
+        "sort" => {
+            one_of(
+                &value["key"],
+                &[
+                    "user",
+                    "name",
+                    "meta",
+                    "year",
+                    "hltb",
+                    "mine",
+                    "mine_rating",
+                    "lastPlayed",
+                    "acquired",
+                    "userCount",
+                ],
+            ) && one_of(&value["dir"], &["asc", "desc"])
+        }
+        "filters" => valid_filters(&value),
+        "rule" | "online" => value.is_boolean(),
+        "minPct" => value.as_f64().is_some_and(|v| (0.0..=100.0).contains(&v)),
+        "minHours" => value.as_f64().is_some_and(|v| v >= 0.0),
+        "daily" => value.as_f64().is_some_and(|v| v > 0.0 && v <= 24.0),
+        "goal" => value.as_f64().is_some_and(|v| v >= 1.0 && v.fract() == 0.0),
+        _ => false,
+    };
+    if !valid {
+        return Err("backup.invalid".into());
+    }
+    match key {
+        "statsScope" => data["statsPrefs"]["scope"] = value,
+        "view" => {
+            if value != "stats" {
+                data["libraryView"] = value.clone();
+            }
+            data["view"] = value;
+        }
+        _ if SETTINGS.contains(&key) => data["settings"][key] = value,
+        _ => data[key] = value,
+    }
+    Ok(())
+}
+
+pub(crate) fn default_settings() -> Value {
+    json!({"rule":true, "online":true, "minHours":2, "minPct":1, "goal":3, "daily":2})
+}
+
+/// Local storage and extension backups pass through the same migrations.
+pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
+    let mut data = json!({
+        "games":[], "account":null, "marks":{}, "hidden":{}, "overrides":{}, "mc":{}, "hltb":{}, "sync":{},
+        "settings":default_settings(),
+        "view":"all", "libraryView":"all", "layout":"list", "sort":{"key":"user","dir":"desc"}, "filters":{},
+        "statsPrefs":{"scope":"all"}, "pickScope":"all", "pickMood":"any", "lang":"zh-CN"
+    });
+    if !raw.is_object() {
+        return Err("backup.invalid".into());
+    }
+    for key in [
+        "marks",
+        "hidden",
+        "overrides",
+        "mc",
+        "hltb",
+        "sync",
+        "account",
+    ] {
+        if raw[key].is_object() {
+            data[key] = raw[key].take();
+        } else if !raw[key].is_null() {
+            return Err("backup.invalid".into());
+        }
+    }
+    if raw["sort"]["key"] == "progress" {
+        raw["sort"]["key"] = json!("mine");
+    }
+    if one_of(&raw["libraryView"], &["all", "played", "unplayed", "later"]) {
+        data["libraryView"] = raw["libraryView"].take();
+    }
+    for key in [
+        "layout",
+        "view",
+        "sort",
+        "filters",
+        "pickScope",
+        "pickMood",
+        "lang",
+    ] {
+        let _ = preference(&mut data, key, raw[key].take());
+    }
+    let _ = preference(&mut data, "statsScope", raw["statsPrefs"]["scope"].clone());
+    for key in SETTINGS {
+        let _ = preference(&mut data, key, raw["settings"][*key].clone());
+    }
+    if !raw["games"].is_null() {
+        let Value::Array(mut games) = raw["games"].take() else {
+            return Err("backup.invalid".into());
+        };
+        if games
+            .iter()
+            .any(|g| !g["name"].is_string() || !g["id"].is_string())
+        {
+            return Err("backup.invalid".into());
+        }
+        games.retain(|g| !truthy(&data["hidden"][g["id"].as_str().unwrap()]));
+        data["games"] = Value::Array(games);
+    }
+    let year = time::OffsetDateTime::now_utc().year() as i64;
+    data["mc"].as_object_mut().unwrap().retain(|_, entry| {
+        if entry["status"] == "ok" {
+            for field in ["user", "meta"] {
+                if entry[field].as_f64() == Some(0.0) {
+                    entry[field] = Value::Null;
+                }
+            }
+            if entry["year"].as_i64().is_some_and(|v| v > year) {
+                entry["year"] = json!(ratings::year_of(&[&entry["releaseDate"]]));
+            }
+        }
+        entry["status"] != "loading"
+    });
+    Ok(data)
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/model.rs"]
+mod tests;
