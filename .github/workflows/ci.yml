@@ -1,4 +1,5 @@
 name: CI and Release
+run-name: ${{ github.ref_type == 'tag' && 'Release' || 'CI' }} · ${{ github.ref_name }}
 
 on:
   push:
@@ -68,7 +69,11 @@ jobs:
         run: |
           rustup target add aarch64-linux-android
           ndk=29.0.14206865
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;$ndk"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ||
+                ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ||
+                ! -f "$ANDROID_HOME/ndk/$ndk/source.properties" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;$ndk"
+          fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
       - name: Set up iOS ARM64
         if: matrix.target == 'ios'
