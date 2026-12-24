@@ -48,25 +48,27 @@ export function Field(p: { id: string; label: string; value: string; edit: (s: s
 }
 
 export function Choice(p: { label: string; value: string; options: Record<string,string>; change: (v: string) => void; width?: number }) {
+  const trigger = <View class="flex-row items-center justify-between gap-2 rounded-md bg-muted h-10 px-3 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+      style={{ width: p.width ?? 176 }}>
+      <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{p.options[p.value] ?? p.label}</Text>
+      <Icon name="down" size={15} />
+    </View>;
   return <Select accessibilityLabel={p.label} value={p.value} offset={5}
     onChange={e => { if (e.value != null) p.change(e.value); }}
     items={Object.entries(p.options).map(([value, title]) => ({ value, title }))}
     popupClass="rounded-md bg-secondary p-1 border border-border text-foreground"
     itemClass="px-3 py-2 rounded-sm text-sm text-foreground focus:bg-accent selected:text-primary"
-    trigger={<View class="flex-row items-center justify-between gap-2 rounded-md bg-muted h-10 px-3 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-      style={{ width: p.width ?? 176 }}>
-      <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{p.options[p.value] ?? p.label}</Text>
-      <Icon name="down" size={15} />
-    </View>} />;
+    trigger={trigger} />;
 }
 
 export function Toggle(p: { label: string; checked: boolean; tap: () => void }) {
+  const mark = <View class="size-5 rounded items-center justify-center border" style={{ backgroundColor: p.checked ? edge : token("background"), borderColor: p.checked ? primary : token("outline") }}>
+      {p.checked && <Icon name="check" color={token("primary-foreground")} size={16} />}
+    </View>;
+  const text = <Text class="shrink text-sm text-secondary-foreground">{p.label}</Text>;
   return <Button onPress={() => p.tap()} selected={p.checked} accessibilityLabel={p.label}
     class="flex-row gap-3 items-center min-h-9 rounded-md focus-visible:ring-2 focus-visible:ring-ring hover:opacity-80">
-    <View class="size-5 rounded items-center justify-center border" style={{ backgroundColor: p.checked ? edge : token("background"), borderColor: p.checked ? primary : token("outline") }}>
-      {p.checked && <Icon name="check" color={token("primary-foreground")} size={16} />}
-    </View>
-    <Text class="shrink text-sm text-secondary-foreground">{p.label}</Text>
+    {mark}{text}
   </Button>;
 }
 
@@ -84,18 +86,18 @@ export function Meter(p: { fraction: number; color?: string }) {
   </View>;
 }
 
-export function Sheet(p: { title: string; close: () => void; children?: JSX.Element; width?: number }) {
-  return <Dialog open={true} accessibilityLabel={p.title} onOpenChange={e => { if (!e.open) p.close(); }}
+export function Sheet(p: { title: string; close: () => void; children?: JSX.Element; width?: number; open: boolean }) {
+  return <Dialog open={p.open} accessibilityLabel={p.title} onOpenChange={e => { if (!e.open) p.close(); }}
       android={{ statusBarTranslucent: true }}
       backdropClass="bg-scrim/65" class="m-auto shrink rounded-xl border border-border bg-popover"
       style={{
         width: Math.min(p.width ?? 560, windowSize().width - 2 * Math.max(compact() ? 8 : 16, safeArea().left, safeArea().right)),
         maxHeight: windowSize().height - 2 * Math.max(24, safeArea().top, safeArea().bottom),
       }}>
-    <View class="flex-row items-center justify-between pr-3 py-3 border-b border-border" style={{ paddingLeft: compact() ? 12 : 24 }}>
+    {p.open && <View class="flex-row items-center justify-between pr-3 py-3 border-b border-border" style={{ paddingLeft: compact() ? 12 : 24 }}>
       <Heading text={p.title} />
       <Action flat iconOnly icon="close" label={t("common.close")} tap={p.close} id="close" />
-    </View>
-    <Scroll class="shrink" contentClass={compact() ? "p-3 gap-3" : "p-6 gap-4"}>{p.children}</Scroll>
+    </View>}
+    {p.open && <Scroll class="shrink" contentClass={compact() ? "p-3 gap-3" : "p-6 gap-4"}>{p.children}</Scroll>}
   </Dialog>;
 }

@@ -36,10 +36,15 @@ fn purchase_and_playtime_failures_preserve_the_latest_library_data() {
     assert!(patch.get("settings").is_none());
     assert_eq!(
         summary,
-        json!({
-            "owned":1, "played":0, "added":0, "hidden":0,
-            "total":null, "purchases":false, "purchaseError":"HTTP 403"
-        })
+        SyncResult {
+            owned: 1,
+            played: 0,
+            added: 0,
+            hidden: 0,
+            total: None,
+            purchases: false,
+            purchase_error: Some("HTTP 403".into()),
+        }
     );
 }
 
@@ -94,14 +99,13 @@ fn successful_sync_preserves_manual_games_filters_hidden_and_counts_changes() {
     assert_eq!(patch["sync"]["playAt"], 50);
     assert_eq!(patch["sync"]["totalMinutes"].as_f64(), Some(96.0));
     assert_eq!(patch["sync"]["fetchAt"], 8);
-    assert_eq!(summary["owned"], 2);
-    assert_eq!(summary["played"], 1);
-    assert_eq!(summary["added"], 1);
-    assert_eq!(summary["hidden"], 2);
-    assert_eq!(summary["total"].as_f64(), Some(96.0));
-    assert_eq!(summary["purchases"], true);
-    assert!(summary["purchaseError"].is_null());
-    assert_eq!(summary.as_object().unwrap().len(), 7);
+    assert_eq!(summary.owned, 2);
+    assert_eq!(summary.played, 1);
+    assert_eq!(summary.added, 1);
+    assert_eq!(summary.hidden, 2);
+    assert_eq!(summary.total, Some(96.0));
+    assert!(summary.purchases);
+    assert!(summary.purchase_error.is_none());
 }
 
 #[test]
@@ -117,11 +121,11 @@ fn first_sync_uses_zero_added_and_successful_empty_playtime_resets_total() {
         123,
     )
     .unwrap();
-    assert_eq!(summary["added"], 0);
-    assert_eq!(summary["played"], 1);
-    assert_eq!(summary["purchases"], false);
-    assert!(summary["purchaseError"].is_null());
-    assert_eq!(summary["total"].as_f64(), Some(0.0));
+    assert_eq!(summary.added, 0);
+    assert_eq!(summary.played, 1);
+    assert!(!summary.purchases);
+    assert!(summary.purchase_error.is_none());
+    assert_eq!(summary.total, Some(0.0));
     assert_eq!(patch["sync"]["playAt"], 123);
     assert_eq!(patch["sync"]["totalMinutes"].as_f64(), Some(0.0));
 }
@@ -172,14 +176,14 @@ fn sync_requires_both_the_same_generation_and_session_object() {
         xuid: "123".into(),
         gamertag: None,
         xbl: "ticket".into(),
-        mp: None,
+        mp: Err("auth.access".into()),
         expires_at: i64::MAX,
     });
     let replacement = Rc::new(Session {
         xuid: "123".into(),
         gamertag: None,
         xbl: "new ticket".into(),
-        mp: None,
+        mp: Err("auth.access".into()),
         expires_at: i64::MAX,
     });
     let mut generations = Generations::default();

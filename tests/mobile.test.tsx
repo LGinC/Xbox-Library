@@ -20,7 +20,7 @@ for (const platform of ["ios", "android"] as const) {
     visible("microsoft-login");
     expect(app.layout("id:microsoft-login")!.width >= 310).toBe(true);
     await app.press("id:close");
-    expect(app.storage()["xbox.oauth"]).toBe(undefined);
+    expect(app.storage()["xbox.xbl"]).toBe(undefined);
     await app.press("查询 Metacritic 评分和 HowLongToBeat 时长");
     await app.type("id:titles", "Hades");
     await app.press("id:submit");

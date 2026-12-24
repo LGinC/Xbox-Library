@@ -1,12 +1,35 @@
-use crate::truthy;
 use std::collections::HashSet;
 
 use nsh_core::prelude::HttpRequest;
 use serde_json::{Map, Value, json};
 
-use crate::{auth::Session, http};
+use crate::{
+    auth::Session,
+    http, truthy,
+    urls::{COLLECTIONS_QUERY, DISPLAY_CATALOG, PLAY, PLAY_REFERER, TITLEHUB, USERSTATS_BATCH},
+};
 
 const MARKET: &str = "US";
+
+fn site(request: HttpRequest) -> HttpRequest {
+    request
+        .header("Origin", PLAY)
+        .header("Referer", PLAY_REFERER)
+}
+
+fn live(request: HttpRequest, authorization: &str) -> HttpRequest {
+    site(request)
+        .header("Authorization", authorization)
+        .header("x-xbl-contract-version", "2")
+        .header("Accept", "application/json")
+}
+
+async fn xbox_json(request: HttpRequest) -> Result<Value, String> {
+    match http::json(request).await {
+        Err(reason) if !reason.starts_with("HTTP ") => Err("auth.offline".into()),
+        result => result,
+    }
+}
 
 fn string(value: &Value) -> String {
     value
@@ -286,15 +309,11 @@ pub(crate) async fn played(session: &Session, locale: &str) -> Result<Value, Str
     check_xuid(session)?;
     locale_parts(locale).ok_or("Invalid Xbox locale")?;
     let url = format!(
-        "https://titlehub.xboxlive.com/users/xuid({})/titles/titleHistory/decoration/achievement,image,gamepass?maxItems=10000",
+        "{TITLEHUB}/users/xuid({})/titles/titleHistory/decoration/achievement,image,gamepass?maxItems=10000",
         session.xuid
     );
-    let request = HttpRequest::get(url)
-        .header("Authorization", &session.xbl)
-        .header("x-xbl-contract-version", "2")
-        .header("Accept-Language", locale)
-        .header("Accept", "application/json");
-    parse_titles(&http::json(request).await?)
+    let request = live(HttpRequest::get(url), &session.xbl).header("Accept-Language", locale);
+    parse_titles(&xbox_json(request).await?)
 }
 
 pub(crate) async fn playtime(session: &Session, ids: Vec<String>) -> Result<Value, String> {
@@ -315,15 +334,12 @@ pub(crate) async fn playtime(session: &Session, ids: Vec<String>) -> Result<Valu
             .map(|id| json!({"name": "MinutesPlayed", "titleid": id}))
             .collect();
         let body = json!({"arrangebyfield": "xuid", "xuids": [&session.xuid], "stats": stats});
-        let request = HttpRequest::post(
-            "https://userstats.xboxlive.com/batch",
-            body.to_string().into_bytes(),
+        let request = live(
+            HttpRequest::post(USERSTATS_BATCH, body.to_string().into_bytes()),
+            &session.xbl,
         )
-        .header("Authorization", &session.xbl)
-        .header("x-xbl-contract-version", "2")
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json");
-        let response = http::json(request).await?;
+        .header("Content-Type", "application/json");
+        let response = xbox_json(request).await?;
         let collections = response
             .get("statlistscollection")
             .and_then(Value::as_array)
@@ -362,10 +378,12 @@ pub(crate) async fn catalog(ids: Vec<String>, locale: &str) -> Result<Value, Str
             .collect::<Vec<_>>()
             .join(",");
         let url = format!(
-            "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={ids}&market={MARKET}&languages={languages}"
+            "{DISPLAY_CATALOG}/products?bigIds={ids}&market={MARKET}&languages={languages}"
         );
-        let response =
-            http::json(HttpRequest::get(url).header("Accept", "application/json")).await?;
+        let response = xbox_json(site(
+            HttpRequest::get(url).header("Accept", "application/json"),
+        ))
+        .await?;
         let products = response
             .get("Products")
             .and_then(Value::as_array)
@@ -376,9 +394,7 @@ pub(crate) async fn catalog(ids: Vec<String>, locale: &str) -> Result<Value, Str
 }
 
 pub(crate) async fn owned(session: &Session) -> Result<Value, String> {
-    let Some(authorization) = session.mp.as_ref() else {
-        return Ok(Value::Null);
-    };
+    let authorization = session.mp.as_ref().map_err(Clone::clone)?;
     check_xuid(session)?;
     let mut body = json!({
         "maxPageSize": 1000, "excludeDuplicates": true, "market": MARKET, "validityType": "All",
@@ -386,14 +402,12 @@ pub(crate) async fn owned(session: &Session) -> Result<Value, String> {
     });
     let mut items = Vec::new();
     for page in 0..30 {
-        let request = HttpRequest::post(
-            "https://collections.mp.microsoft.com/v7.0/collections/query",
-            body.to_string().into_bytes(),
+        let request = live(
+            HttpRequest::post(COLLECTIONS_QUERY, body.to_string().into_bytes()),
+            authorization,
         )
-        .header("Authorization", authorization)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json");
-        let response = http::json(request).await?;
+        .header("Content-Type", "application/json");
+        let response = xbox_json(request).await?;
         let page_items = response
             .get("items")
             .and_then(Value::as_array)
@@ -402,7 +416,7 @@ pub(crate) async fn owned(session: &Session) -> Result<Value, String> {
         let continuation = response
             .get("continuationToken")
             .filter(|value| truthy(value));
-        if continuation.is_none() || page_items.is_empty() {
+        if continuation.is_none() {
             break;
         }
         if page == 29 {
@@ -410,7 +424,14 @@ pub(crate) async fn owned(session: &Session) -> Result<Value, String> {
         }
         body["continuationToken"] = continuation.cloned().unwrap_or(Value::Null);
     }
+    // A valid Store ticket can still yield an empty, app-scoped collection.
+    if items.is_empty() {
+        return Err("sync.purchasesEmpty".into());
+    }
     let mut entries = parse_collection(&items);
+    if entries.is_empty() {
+        return Ok(Value::Array(entries));
+    }
     let ids = entries
         .iter()
         .filter_map(|entry| entry["productId"].as_str().map(str::to_owned))
@@ -427,6 +448,10 @@ pub(crate) async fn owned(session: &Session) -> Result<Value, String> {
         entry["img"] = details["img"].clone();
         truthy(&entry["name"])
     });
+    // Missing catalog metadata must not clear a previously synced collection.
+    if entries.is_empty() {
+        return Err("Microsoft Store · DisplayCatalog".into());
+    }
     Ok(Value::Array(entries))
 }
 

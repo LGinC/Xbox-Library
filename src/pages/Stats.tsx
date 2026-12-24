@@ -7,10 +7,12 @@ import { byId, index, state } from "../core/state";
 import { Action, Caption, Choice, Heading, Meter, pad, wide } from "../ui/controls";
 import { preference } from "../store";
 
-export function Stats() {
-  const tab = signal("overview");
-  const stats = computed(() => index().summary(true) as Summary);
-  const data = computed(() => analyze(stats()));
+function summary() {
+  return index().summary(true) as Summary;
+}
+
+function Overview() {
+  const stats = computed(summary);
   const top = computed(() => stats().top.map(({ id, minutes }) => ({
     label: byId().get(id)!.title, game: byId().get(id), value: minutes, text: fmtMin(minutes),
   })));
@@ -24,7 +26,37 @@ export function Stats() {
   const genres = () => stats().topGenres.map(({ label, value }) => ({ label: genreName(label), value }));
   const purchases = () => Object.entries<number>(stats().purchases).reverse().map(([label, value]) => ({ label, value }));
   const daily = () => state().settings.daily;
-  return <Scroll class="flex-1" contentStyle={{ paddingHorizontal: pad(), paddingVertical: 26, gap: 18 }}>
+  return <View class="gap-4" style={{ flexDirection: wide() ? "row" : "column" }}>
+    <View class="gap-4" style={{ flex: wide() ? 1 : undefined }}>
+      <View class="rounded-lg bg-card gap-4 p-5">
+        <Heading text={t("calc")} />
+        <View class="flex-row justify-between items-center">
+          <Caption text={t("daily")} />
+          <Choice label={t("daily")} value={String(daily())} width={138} options={Object.fromEntries([.5, 1, 1.5, 2, 3, 4, 6, 8].map(v => [v, v.toLocaleString(locale()) + " " + HU()]))}
+            change={v => preference("daily", Number(v))} />
+        </View>
+        <Caption text={stats().known ? t("calcResult", {
+          backlog: stats().backlog, known: stats().known, hours: nf(stats().hours, 1), days: stats().days,
+        }) : t("details.noLength")} />
+        <Meter fraction={stats().known / Math.max(1, stats().backlog)} />
+      </View>
+      <Bars title={t("popular")} data={top()} />
+      <Bars title={t("timeDist")} data={playtime()} color={token("info")} />
+      <Bars title={t("byYear")} data={purchases()} />
+    </View>
+    <View class="gap-4" style={{ flex: wide() ? 1 : undefined }}>
+      <Bars title={t("ratingCompare")} data={values()} color={token("info")} />
+      <Bars title={t("gap")} data={gaps()} color={token("warning")} />
+      <Bars title={t("genre")} data={genres()} />
+    </View>
+  </View>;
+}
+
+export function Stats() {
+  const tab = signal("overview");
+  const stats = computed(summary);
+  const data = computed(() => analyze(stats()));
+  return <Scroll class="flex-1" testID="stats-page" contentStyle={{ paddingHorizontal: pad(), paddingVertical: 26, gap: 18 }}>
     <View class="flex-row items-center justify-between">
       <Text role="header" class="text-2xl font-bold text-foreground">{t("views.stats")}</Text>
       <Choice label={t("ownership")} value={state().statsScope} options={{ all: t("views.all"), owned: t("filters.owned") }}
@@ -44,29 +76,6 @@ export function Stats() {
         active={tab() === name} flat tap={() => tab.set(name)} />)}
     </View>
     {tab() === "personal" ? <Personal data={data()} /> : tab() === "collection" ? <Collection data={data()} /> :
-      tab() === "ratings" ? <Ratings data={data()} /> : <View class="gap-4" style={{ flexDirection: wide() ? "row" : "column" }}>
-      <View class="gap-4" style={{ flex: wide() ? 1 : undefined }}>
-        <View class="rounded-lg bg-card gap-4 p-5">
-          <Heading text={t("calc")} />
-          <View class="flex-row justify-between items-center">
-            <Caption text={t("daily")} />
-            <Choice label={t("daily")} value={String(daily())} width={138} options={Object.fromEntries([.5, 1, 1.5, 2, 3, 4, 6, 8].map(v => [v, v.toLocaleString(locale()) + " " + HU()]))}
-              change={v => preference("daily", Number(v))} />
-          </View>
-          <Caption text={stats().known ? t("calcResult", {
-            backlog: stats().backlog, known: stats().known, hours: nf(stats().hours, 1), days: stats().days,
-          }) : t("details.noLength")} />
-          <Meter fraction={stats().known / Math.max(1, stats().backlog)} />
-        </View>
-        <Bars title={t("popular")} data={top()} />
-        <Bars title={t("timeDist")} data={playtime()} color={token("info")} />
-        <Bars title={t("byYear")} data={purchases()} />
-      </View>
-      <View class="gap-4" style={{ flex: wide() ? 1 : undefined }}>
-        <Bars title={t("ratingCompare")} data={values()} color={token("info")} />
-        <Bars title={t("gap")} data={gaps()} color={token("warning")} />
-        <Bars title={t("genre")} data={genres()} />
-      </View>
-    </View>}
+      tab() === "ratings" ? <Ratings data={data()} /> : <Overview />}
   </Scroll>;
 }

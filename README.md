@@ -8,7 +8,7 @@
 
 桌面版在对应系统上打包。Windows 和 Linux 需要完整解压安装包，保留可执行文件旁的 `nsh` 资源目录和动态库。
 
-| 平台 | 启动方式 | 登录窗口 | 刷新令牌保护 |
+| 平台 | 启动方式 | 登录窗口 | 会话令牌保护 |
 | --- | --- | --- | --- |
 | Windows | 解压 `Xbox Library.zip`，运行 `Xbox Library.exe` | [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) | 当前用户的 DPAPI |
 | [macOS 14+](https://nsh.dev/docs/macos) | 打开 `Xbox Library.app` | 系统 WKWebView | 当前用户的登录钥匙串 |
@@ -20,7 +20,7 @@
 
 - **手动添加**支持每行一个游戏名称，自动清理列表序号并去重。关闭自动查询后可以离线录入和管理。
 - **恢复备份**可导入原扩展或本应用导出的 JSON。应用先检查格式，再显示游戏数量并请求确认。恢复会替换本机数据，建议先备份。
-- **连接 Xbox**会弹出微软登录页。在窗口中使用绑定 Xbox 的个人 Microsoft 账户登录。授权完成后自动同步游玩记录、成就、游玩时长和可访问的已购游戏。手动添加的游戏始终保留。
+- **连接 Xbox**会打开 Xbox 的 Microsoft 登录页，完成后回到 `play.xbox.com/library`。应用从该会话读取 Xbox Live 与 Microsoft Store 两个令牌，同步游玩记录、成就、游玩时长和已购游戏。手动添加的游戏始终保留。
 
 支持简体中文、英语和土耳其语。搜索可匹配原名和已缓存的译名。用 `/` 聚焦搜索框，`R` 随机选游戏，`S` 切换统计页，`Esc` 关闭弹窗。点击游戏可修正匹配、标记状态、填写时长、评分和记录笔记。稍后玩、已玩和未玩标记优先于自动判断规则。
 
@@ -28,19 +28,17 @@
 
 ## Xbox 登录与数据来源
 
-普通用户无需注册应用或填写客户端 ID。[登录窗口](docs/microsoft-login.png)使用 [NSH WebView](https://nsh.dev/docs/web-view-and-video) 的 `incognito` 模式。关闭窗口可取消授权。应用只处理授权回调，不读取密码、Cookie 或其他浏览器的登录会话。
+普通用户无需注册应用或填写客户端 ID。[登录窗口](docs/microsoft-login.png)打开 Microsoft 账户授权页。关闭窗口可取消登录。应用不读取密码；登录完成后用该授权换取 Xbox Live（`http://xboxlive.com`）和 Microsoft Store（`http://mp.microsoft.com/`）两张令牌，并把 Microsoft 刷新令牌与两张票一起加密保存在本机。
 
-Windows、macOS、Linux 和 iOS 的登录窗口使用临时网站数据。Android 的 WebView 仍会共享本应用的 Cookie 和网站存储，因此 Android 交互登录会向微软请求 `prompt=login`，即使上次登录的 Cookie 还在也需要重新验证。退出应用内授权不会清除 Android WebView 的网站数据。
+Xbox Live 令牌用于游玩记录、成就和时长。Microsoft Store 令牌用于请求 `https://collections.mp.microsoft.com/v7.0/collections/query` 获取已购游戏。两个令牌独立于游戏库和备份，加密保存在本机。Windows 沿用 DPAPI 密文，其他四个平台通过 [nsh-secure-storage](https://docs.rs/nsh-secure-storage) 访问系统凭据，普通存储中仅保留随机索引。系统密钥环不可用时请先确认服务已启动且已解锁，应用不会回退到明文保存。
 
-短期访问令牌和 Xbox 票据只保留在 Rust 内存中。刷新令牌独立于游戏库和备份保存。Windows 沿用 DPAPI 密文，其他四个平台通过 [nsh-secure-storage](https://docs.rs/nsh-secure-storage) 访问系统凭据，普通存储中仅保留随机索引。系统密钥环不可用时请先确认服务已启动且已解锁，应用不会回退到明文保存。
+令牌仍有效时，刷新不会再次打开登录页。过期或被拒绝时，应用先用保存的刷新令牌静默换新票。授权失效或缺少商店令牌时，再打开登录页。断网、限流或服务端临时故障会保留已有凭据，稍后可以重试。
 
-重启后或票据临近过期时，应用在下一次访问 Xbox 时自动续期。收到新刷新令牌后立即替换旧令牌。网络中断会保留授权，微软撤销授权后再次同步会弹出登录页。
-
-在设置中选择“退出登录”可删除本机授权并保留游戏库。重置数据或恢复备份也会删除授权。为避免合并不同玩家的记录，切换账户前请先导出备份，再重置本地数据。
+在设置中选择“退出登录”可删除本机令牌并保留游戏库。重置数据或恢复备份也会删除令牌。恢复时若新游戏库超过 NSH 的 5 MiB 应用存储配额，当前游戏库和登录状态都会保留。为避免合并不同玩家的记录，切换账户前请先导出备份，再重置本地数据，并在打开的 Xbox 页面退出后登录新账户。
 
 | 来源 | 用途与限制 |
 | --- | --- |
-| Xbox Live、Microsoft Store | 读取历史、成就、时长及已购目录。商店市场为 US。应用和账号权限可能限制已购查询，失败时保留上次的购买记录。 |
+| Xbox Live、Microsoft Store | 读取历史、成就、时长及已购目录。商店市场为 US。缺少商店令牌或查询失败时保留上次的购买记录。 |
 | Metacritic | 按游戏名称获取玩家与媒体评分、类型、年份和封面，缓存 14 天。可在详情中粘贴正确的游戏网址。 |
 | HowLongToBeat | 查询主线、主线加支线和全收集时长，缓存 30 天。请求间隔至少 1.3 秒。遇到 429 暂停重试，遇到 403 停止本批次查询并保留已有时长。手动时长不会被自动刷新覆盖。 |
 
@@ -48,9 +46,7 @@ Windows、macOS、Linux 和 iOS 的登录窗口使用临时网站数据。Androi
 
 ## 开发和验证
 
-发布者在 Microsoft Entra 配置一次支持个人 Microsoft 账户的桌面应用，在“移动和桌面应用程序”中注册 `https://login.microsoftonline.com/common/oauth2/nativeclient`。个人账户需要在 [Microsoft Graph 应用清单](https://learn.microsoft.com/entra/identity-platform/reference-microsoft-graph-app-manifest) 中设置 `api.requestedAccessTokenVersion` 为数字 `2`。项目的公开应用 ID 位于 `oauth.rs`，使用授权码和 PKCE（S256），请求 `XboxLive.signin offline_access`。桌面应用无需客户端密钥。
-
-微软的 [MSAL 支持列表](https://learn.microsoft.com/entra/identity-platform/reference-v2-libraries) 未列出 Rust 桌面客户端。[azure_identity](https://docs.rs/azure_identity/) 的[交互式浏览器登录](https://github.com/Azure/azure-sdk-for-rust/issues/2417)仍是功能请求。本项目在 Rust 中按[微软授权码流程](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow)处理 WebView 回调和令牌轮换，再单独交换 Xbox Live 和 XSTS 票据。
+登录不依赖用户自建 Entra 应用。WebView 完成 Microsoft 授权后，Rust 用刷新令牌换 User Token，再分别向 `http://xboxlive.com` 和 `http://mp.microsoft.com/` 申请 XSTS。向 titlehub、userstats 和 collections 发出请求时带上 `Origin` / `Referer: https://play.xbox.com`，与扩展的 declarativeNetRequest 规则一致。
 
 构建脚本使用 PowerShell 7、[NSH 0.10.1](https://nsh.dev/docs/installation)、Rust stable、rustfmt 和 Clippy。把对应系统的 `nsh` 加入 PATH，或将完整 SDK 解压至 `~/.nsh/sdk/0.10.1/`。编译 QuickJS 绑定需要 libclang，必要时设置 `LIBCLANG_PATH`。
 
@@ -86,7 +82,7 @@ Windows、macOS、Linux 和 iOS 的登录窗口使用临时网站数据。Androi
 
 ## 持续集成与发布
 
-向任意分支推送时，[GitHub Actions](.github/workflows/ci.yml) 在 Windows 上执行 `cargo fmt --check`、`nsh build` 和 `nsh test`，涵盖 Rust 扩展、TSX 应用和两端的单元测试。构建目录放在项目外，Actions 复用 Cargo 缓存。
+向任意分支推送时，[GitHub Actions](.github/workflows/ci.yml) 在 Windows 上执行 `cargo fmt --check`、`nsh build`、`nsh check` 和 `nsh test`，涵盖 Rust 扩展、TSX 应用和两端的单元测试。构建目录放在项目外，Actions 复用 Cargo 缓存。
 
 推送 `v*` 标签（如 `v1.0.0`）并通过同一组检查后，工作流并行打包 Windows x64、Linux x64、macOS Universal、Android ARM64 和 iOS ARM64。五个平台全部成功后才会创建 GitHub Release，附上安装包和许可文件。其他标签不触发工作流。打标签前请更新 `nsh.json` 的应用版本，构建编号使用 Actions 运行编号。
 
@@ -113,7 +109,7 @@ Rust 持有唯一可写的游戏库。应用启动时通过 `Library.observe()` 
 | `src/core/i18n.js`、`src/services/` | 展示格式、报表类型、进度和导出列名的翻译 |
 | `ext/xbox-native/src/library.rs`、`model.rs`、`edits.rs` | 游戏库的读取、迁移、命令校验、持久化和状态发布 |
 | `ext/xbox-native/src/index.rs`、`browse.rs`、`summary.rs` | 搜索索引、筛选、排序、推荐、统计与报表入口 |
-| `ext/xbox-native/src/oauth.rs`、`auth.rs`、`vault.rs` | 微软授权与续期、Xbox 票据交换、各平台凭据存储 |
+| `ext/xbox-native/src/oauth.rs`、`auth.rs`、`vault.rs` | Microsoft 授权、XSTS 换票与刷新、各平台凭据存储 |
 | `ext/xbox-native/src/sync.rs`、`scores.rs`、`localize.rs` | 通过 NSH 网络栈同步 Xbox、评分、时长和译名 |
 | `ext/xbox-native/src/backup.rs`、`export.rs` | 原扩展格式的 JSON 备份校验、恢复与 CSV 导出 |
 | `tests/` | NSH 界面交互、手机安全区域、分享、只读订阅、桥接和模拟网络测试 |

@@ -20,7 +20,7 @@ fn quotes_localized_values_and_deduplicates_devices() {
     assert!(result.contains("\"He said \"\"yes\"\", twice\""));
     assert!(result.contains("\"PC, Series X|S\""));
     assert!(result.contains("\"Yes\",\"No\",\"2024-05-12\",\"2025-03-03\",\"Yes\",\"Yes\",\"0\""));
-    assert!(result.ends_with("\"https://www.metacritic.com/game/game/\""));
+    assert!(result.ends_with(&format!("\"{MC_GAME}game/\"")));
 }
 
 #[test]

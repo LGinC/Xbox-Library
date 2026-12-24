@@ -1,8 +1,13 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::LazyLock};
 
+use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::{backup::safe_key, library::Library, matching::slug_from_input, truthy};
+use crate::{
+    backup::safe_key,
+    matching::{self, slug_from_input},
+    truthy,
+};
 
 type Object = Map<String, Value>;
 
@@ -336,6 +341,21 @@ fn change_match(data: &Object, args: &Object) -> Result<Object, String> {
     Ok(patch)
 }
 
+fn manual(text: &str, existing: &[&str]) -> Vec<Value> {
+    static PREFIX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*(?:[-*•]|\d+[.)])\s+").unwrap());
+    let mut seen: HashSet<_> = existing.iter().map(|s| matching::normalize(s)).collect();
+    text.lines().filter_map(|line| {
+        let name = PREFIX.replace(line, "");
+        let name = name.trim();
+        let key = matching::normalize(name);
+        if key.is_empty() || !seen.insert(key.clone()) {
+            return None;
+        }
+        Some(json!({"id": format!("m:{key}"), "name": name, "type": "Game", "devices": [], "source": "manual"}))
+    }).collect()
+}
+
 fn add(data: &Object, args: &Object) -> Result<Object, String> {
     let text = args
         .get("text")
@@ -370,9 +390,9 @@ fn add(data: &Object, args: &Object) -> Result<Object, String> {
         if !ids.insert(id.to_owned()) {
             return Err(invalid());
         }
-        names.push(name.to_owned());
+        names.push(name);
     }
-    let added = Library::manual(text.to_owned(), names);
+    let added = manual(text, &names);
     if added.is_empty() {
         return Err("duplicate".to_owned());
     }

@@ -3,7 +3,14 @@
   "id": "io.github.lginc.xboxlibrary",
   "version": "1.0.0",
   "build": 1,
-  "icon": "assets/icon.png",
+  "icon": {
+    "ios": "assets/icon-ios.png",
+    "android": "assets/icon.png",
+    "windows": "assets/icon.png",
+    "macos": "assets/icon.png",
+    "linux": "assets/icon.png",
+    "web": "assets/icon.png"
+  },
   "appearance": "dark",
   "theme": "theme.json",
   "dependencies": {
@@ -29,10 +36,17 @@
     }
   },
   "capabilities": {
+    "application": true,
     "windows": true,
     "webview": {
       "hosts": [
+        "play.xbox.com",
+        "www.xbox.com",
+        "xbox.com",
+        "account.xbox.com",
+        "sisu.xboxlive.com",
         "login.microsoftonline.com",
+        "device.login.microsoftonline.com",
         "login.live.com",
         "account.live.com",
         "account.microsoft.com",
@@ -58,10 +72,9 @@
     },
     "network": {
       "hosts": [
-        "login.microsoftonline.com",
+        "login.live.com",
         "user.auth.xboxlive.com",
         "xsts.auth.xboxlive.com",
-        "profile.xboxlive.com",
         "titlehub.xboxlive.com",
         "userstats.xboxlive.com",
         "collections.mp.microsoft.com",

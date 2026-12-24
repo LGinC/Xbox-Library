@@ -1,7 +1,20 @@
 use super::*;
+use crate::urls::MC_GAME;
 
 fn call(data: &mut Value, action: &str, args: Value) -> Result<(), String> {
     edit(data, action, &args, 1_700_000_000_000)
+}
+
+#[test]
+fn deduplicates_multilingual_lists_against_existing_games() {
+    let games = manual(
+        "1. Hades\n• 光环\n- 极限竞速 ５\n光环\n极限竞速 5\n!!!",
+        &["hades"],
+    );
+    assert_eq!(games.len(), 2);
+    assert_eq!(games[0]["id"], "m:光环");
+    assert_eq!(games[1]["name"], "极限竞速 ５");
+    assert!(manual("!!!", &[]).is_empty());
 }
 
 #[test]
@@ -185,7 +198,12 @@ fn match_accepts_slugs_and_links_and_discards_stale_results() {
     let mut data = json!({"games": [{"id": "x:1", "name": "Halo"}],
         "overrides": {"x:1": "old-game", "x:other": "other-game"},
         "mc": {"x:1": {"status": "ok", "slug": "old-game", "user": 9}, "x:other": {"slug": "other-game"}}});
-    call(&mut data, "match", json!({"id": "x:1", "input": "https://www.metacritic.com/game/xbox-one/Halo-5-Guardians/?ref=1"})).unwrap();
+    call(
+        &mut data,
+        "match",
+        json!({"id": "x:1", "input": format!("{MC_GAME}xbox-one/Halo-5-Guardians/?ref=1")}),
+    )
+    .unwrap();
     assert_eq!(data["overrides"]["x:1"], "halo-5-guardians");
     assert!(data["mc"].get("x:1").is_none());
     assert_eq!(data["mc"]["x:other"]["slug"], "other-game");
@@ -224,8 +242,8 @@ fn invalid_match_inputs_are_rejected_atomically() {
         json!("  "),
         json!("not a slug!"),
         json!("https://example.com/game/hades"),
-        json!("https://www.metacritic.com/game/"),
-        json!("https://www.metacritic.com/game/a_bad_slug/"),
+        json!(MC_GAME),
+        json!(format!("{MC_GAME}a_bad_slug/")),
         json!(null),
     ] {
         let mut data = json!({"games": [{"id": "m:game", "name": "Game"}],

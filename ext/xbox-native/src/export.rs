@@ -1,4 +1,4 @@
-use crate::truthy;
+use crate::{truthy, urls::MC_GAME};
 use serde_json::Value;
 use std::collections::HashSet;
 use time::{Date, Month, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
@@ -221,7 +221,7 @@ pub(crate) fn csv(
             .collect::<Vec<_>>()
             .join(", ");
         let link = if scored && truthy(&mc["slug"]) {
-            format!("https://www.metacritic.com/game/{}/", text(&mc["slug"]))
+            format!("{MC_GAME}{}/", text(&mc["slug"]))
         } else {
             String::new()
         };

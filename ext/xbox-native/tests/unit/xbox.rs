@@ -15,14 +15,22 @@ fn titles_keep_achievements_and_play_status() {
 #[test]
 fn collection_deduplicates_and_rejects_trials_and_inactive_items() {
     let entries = json!([
-        {"productId":"9game","productKind":"Game","status":"Active","productTitleId":42},
+        {"productId":"9game","productKind":"Game","status":"Active","productTitleId":42,"acquiredDate":"2024-07-01"},
         {"productId":"9GAME","productKind":"Game","status":"Active"},
+        {"productId":"9NEVERPLAYED","productKind":"Game","status":"Active"},
+        {"productId":"9APP","productKind":"Application","status":"Active"},
+        {"productId":"cfq7ttc0sub","productKind":"Game","status":"Active"},
+        {"productId":"","productKind":"Game","status":"Active"},
+        {"productId":"9TRIALSKU","productKind":"Game","status":"Active","skuType":"Trial"},
         {"productId":"9TRIAL","productKind":"Game","status":"Active","isTrial":true},
         {"productId":"9OLD","productKind":"Game","status":"Expired"}
     ]);
     assert_eq!(
         parse_collection(entries.as_array().unwrap()),
-        vec![json!({"productId":"9GAME","acquired":null,"titleId":"42"})]
+        vec![
+            json!({"productId":"9GAME","acquired":"2024-07-01","titleId":"42"}),
+            json!({"productId":"9NEVERPLAYED","acquired":null,"titleId":null})
+        ]
     );
 }
 

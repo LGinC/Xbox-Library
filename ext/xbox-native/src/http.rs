@@ -12,6 +12,8 @@ use nsh_core::{
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 
+use crate::urls::HLTB_REFERER;
+
 pub(crate) fn encode(input: &str) -> String {
     const ESCAPE: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
         .remove(b'-')
@@ -49,7 +51,7 @@ pub(crate) async fn json(request: HttpRequest) -> Result<Value, String> {
         match send(request.clone()).await {
             Ok((200..=299, data)) => return Ok(data),
             Ok((429 | 500..=599, _)) | Err(_)
-                if attempt < 3 && !request.url.starts_with("https://howlongtobeat.com/") =>
+                if attempt < 3 && !request.url.starts_with(HLTB_REFERER) =>
             {
                 timer(Duration::from_secs(attempt)).await;
             }

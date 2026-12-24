@@ -3,36 +3,35 @@ import { Button } from "nsh/base";
 import { byId, games, index, type Game } from "../core/state";
 import { t } from "nsh/i18n";
 import { HU, dateS, fmtMin, genreName, nf } from "../core/i18n.js";
+import { HLTB_SITE, MC_GAME, XBOX_STORE } from "../core/urls";
 import { deviceName } from "../services/labels";
 import { Action, Caption, compact, Field, Heading, Meter } from "../ui/controls";
 import { Cover, hours, Score } from "../components/Game";
-import { attempt, busy, details, edit, hide, selected, toggle, updateScores } from "../store";
+import { attempt, busy, details, edit, hide, lengthDraft, selected, toggle, updateScores } from "../store";
 
 
 function LengthEditor(p: { g: Game }) {
   const keys = ["main", "plus", "full"] as const;
   const current = () => p.g.length;
-  const open = signal(false);
-  const draft = signal<Record<string, string>>({});
   function commit(auto: boolean) {
-    edit("lengths", auto ? { id: p.g.id } : { id: p.g.id, values: draft() }, () => {
-      open.set(false);
+    const draft = lengthDraft();
+    edit("lengths", auto ? { id: p.g.id } : { id: p.g.id, values: draft }, () => {
+      if (lengthDraft() === draft) lengthDraft.set(null);
       if (auto) updateScores(true, p.g);
     });
   }
   return <View class="gap-2">
     <View class={compact() ? "flex-row flex-wrap gap-2" : "flex-row gap-2"}>
       <Action label={t("editLength")} disabled={!!busy()} tap={() => {
-        draft.set(Object.fromEntries(keys.map(k => [k, String(current()?.[k] ?? "")])));
-        open.set(!open());
+        lengthDraft.set(lengthDraft() ? null : Object.fromEntries(keys.map(k => [k, String(current()?.[k] ?? "")])));
       }} />
       {current()?.manual && <Action label={t("match.automatic")} disabled={!!busy()} tap={() => commit(true)} />}
     </View>
-    {open() && <View class="gap-2">
+    {!!lengthDraft() && <View class="gap-2">
       <View class={compact() ? "gap-3" : "flex-row gap-3"}>
         {keys.map((key, i) => <View class={compact() ? "gap-1" : "flex-1 gap-1"}>
           <Caption text={t((["hltb.main", "hltb.extras", "hltb.complete"] as const)[i])} />
-          <Field id={"length-" + key} value={draft()[key]} label={HU()} edit={v => draft.set({ ...draft(), [key]: v })} />
+          <Field id={"length-" + key} value={lengthDraft()?.[key] ?? ""} label={HU()} edit={v => lengthDraft.set({ ...lengthDraft(), [key]: v })} />
         </View>)}
       </View>
       <Action label={t("common.save")} primary tap={() => commit(false)} />
@@ -41,7 +40,8 @@ function LengthEditor(p: { g: Game }) {
 }
 
 export function Details() {
-  const initial = byId().get(selected())!;
+  const initial = byId().get(selected());
+  if (!initial) return <View />;
   const g = () => byId().get(selected()) ?? initial;
   const m = () => g().score ?? {};
   const h = () => g().length ?? {};
@@ -127,9 +127,9 @@ export function Details() {
       {m().status === "notfound" && <Caption text={t("match.notFound")} />}
       {g().sus && <Caption text={t("details.matchWarning", { year: m().year! })} />}
       <View class="flex-row gap-2 flex-wrap">
-        {!!m().slug && <Action label="Metacritic" tap={() => link("https://www.metacritic.com/game/" + encodeURIComponent(m().slug!) + "/")} />}
-        <Action label="HowLongToBeat" tap={() => link("https://howlongtobeat.com/" + (h().id ? "game/" + encodeURIComponent(h().id!) : "?q=" + encodeURIComponent(g().name)))} />
-        {!!g().productId && <Action label={t("app.xboxStore")} tap={() => link("https://www.xbox.com/games/store/" + encodeURIComponent(g().productId!))} />}
+        {!!m().slug && <Action label="Metacritic" tap={() => link(MC_GAME + encodeURIComponent(m().slug!) + "/")} />}
+        <Action label="HowLongToBeat" tap={() => link(HLTB_SITE + (h().id ? "game/" + encodeURIComponent(h().id!) : "?q=" + encodeURIComponent(g().name)))} />
+        {!!g().productId && <Action label={t("app.xboxStore")} tap={() => link(XBOX_STORE + encodeURIComponent(g().productId!))} />}
       </View>
       <View class="flex-row gap-2 flex-wrap">
         <Action label={t("details.fix")} disabled={!!busy()} tap={() => editing.set(!editing())} />

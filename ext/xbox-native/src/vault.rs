@@ -1,16 +1,54 @@
-use nsh_core::storage::Storage;
+use std::rc::Rc;
 
-const KEY: &str = "xbox.oauth";
+use futures_util::lock::Mutex;
+use nsh_core::{prelude::global, storage::Storage};
+
+const KEY: &str = "xbox.xbl";
+const LEGACY: &str = "xbox.oauth";
+
+#[derive(Default)]
+struct VaultLock(Rc<Mutex<()>>);
 
 pub(crate) fn present() -> bool {
     Storage::get_item(KEY).is_some()
+}
+
+pub(crate) async fn read(generation: u64) -> Result<Option<String>, String> {
+    let lock = global::<VaultLock>().with(|lock| lock.0.clone());
+    let _guard = lock.lock().await;
+    crate::sync::check_login(generation)?;
+    let value = platform::read().await?;
+    crate::sync::check_login(generation)?;
+    Ok(value)
+}
+
+pub(crate) async fn write(text: &str, generation: u64) -> Result<(), String> {
+    let lock = global::<VaultLock>().with(|lock| lock.0.clone());
+    let _guard = lock.lock().await;
+    crate::sync::check_login(generation)?;
+    platform::write(text, generation).await
+}
+
+pub(crate) async fn delete(generation: u64) -> Result<(), String> {
+    let lock = global::<VaultLock>().with(|lock| lock.0.clone());
+    let _guard = lock.lock().await;
+    crate::sync::check_login(generation)?;
+    platform::delete().await
+}
+
+#[cfg(not(windows))]
+pub(crate) fn nonce() -> Result<String, String> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|_| "auth.start")?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 #[cfg(windows)]
 mod windows {
     use std::{ptr, slice};
 
-    use super::{KEY, Storage};
+    use super::{KEY, LEGACY, Storage};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use windows_sys::Win32::{
         Foundation::LocalFree,
@@ -82,25 +120,28 @@ mod windows {
     }
 
     pub(crate) async fn read() -> Result<Option<String>, String> {
+        Storage::remove_item(LEGACY);
         Storage::get_item(KEY).as_deref().map(open).transpose()
     }
 
-    pub(crate) async fn write(text: &str) -> Result<(), String> {
+    pub(crate) async fn write(text: &str, _generation: u64) -> Result<(), String> {
+        Storage::remove_item(LEGACY);
         Storage::set_item(KEY, seal(text)?).map_err(|_| "auth.storage".into())
     }
 
     pub(crate) async fn delete() -> Result<(), String> {
+        Storage::remove_item(LEGACY);
         Storage::remove_item(KEY);
         Ok(())
     }
 }
 
 #[cfg(windows)]
-pub(crate) use windows::{delete, read, write};
+use windows as platform;
 
 #[cfg(not(windows))]
 mod keyring {
-    use super::{KEY, Storage};
+    use super::{KEY, LEGACY, Storage};
     use nsh_secure_storage::{SecureStorage, SecureStorageOptions};
 
     const APP: &str = "io.github.lginc.xboxlibrary";
@@ -124,6 +165,7 @@ mod keyring {
     }
 
     pub(crate) async fn read() -> Result<Option<String>, String> {
+        Storage::remove_item(LEGACY);
         let Some(id) = Storage::get_item(KEY) else {
             return Ok(None);
         };
@@ -137,30 +179,51 @@ mod keyring {
         Ok(value.map(|s| s.to_string()))
     }
 
-    pub(crate) async fn write(text: &str) -> Result<(), String> {
+    pub(crate) async fn write(text: &str, generation: u64) -> Result<(), String> {
+        Storage::remove_item(LEGACY);
         // Separate NSH profiles and test runs must never share a credential.
-        let (id, new) = match Storage::get_item(KEY) {
-            Some(id) => (id, false),
-            None => {
-                let id = crate::oauth::nonce()?;
-                Storage::set_item(KEY, &id).map_err(|_| "auth.storage")?;
-                (id, true)
-            }
+        let existing = Storage::get_item(KEY);
+        let id = match &existing {
+            Some(id) => id.clone(),
+            None => super::nonce()?,
         };
-        if store()
+        let previous = if existing.is_some() {
+            store()
+                .read(&id, &Default::default())
+                .await
+                .map_err(|_| "auth.storage")?
+        } else {
+            None
+        };
+        crate::sync::check_login(generation)?;
+        store()
             .write(&id, Some(text), &Default::default())
             .await
-            .is_err()
-        {
-            if new && Storage::get_item(KEY).as_ref() == Some(&id) {
-                Storage::remove_item(KEY);
+            .map_err(|_| "auth.storage")?;
+        if let Err(reason) = crate::sync::check_login(generation) {
+            match previous {
+                Some(previous) => {
+                    store()
+                        .write(&id, Some(&previous), &Default::default())
+                        .await
+                }
+                None => store().delete(&id, &Default::default()).await,
             }
+            .map_err(|_| "auth.storage")?;
+            return Err(reason);
+        }
+        if existing.is_none() && Storage::set_item(KEY, &id).is_err() {
+            store()
+                .delete(&id, &Default::default())
+                .await
+                .map_err(|_| "auth.storage")?;
             return Err("auth.storage".into());
         }
         Ok(())
     }
 
     pub(crate) async fn delete() -> Result<(), String> {
+        Storage::remove_item(LEGACY);
         if let Some(id) = Storage::get_item(KEY) {
             store()
                 .delete(&id, &Default::default())
@@ -173,7 +236,7 @@ mod keyring {
 }
 
 #[cfg(not(windows))]
-pub(crate) use keyring::{delete, read, write};
+use keyring as platform;
 
 #[cfg(test)]
 #[path = "../tests/unit/vault.rs"]

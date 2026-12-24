@@ -1,14 +1,48 @@
-use crate::truthy;
+use crate::{
+    truthy,
+    urls::{HLTB, HLTB_REFERER, HLTB_SEARCH, MC_API, MC_IMAGE},
+};
 use nsh_core::prelude::HttpRequest;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MC: &str = "https://backend.metacritic.com/composer/metacritic/pages/";
-const HLTB: &str = "https://howlongtobeat.com/api/search/site";
+const HLTB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+#[derive(Clone)]
+pub(crate) struct HltbAuth {
+    token: String,
+    hp_key: Option<String>,
+    hp_val: Option<String>,
+}
+
+fn hltb_headers(request: HttpRequest) -> HttpRequest {
+    request
+        .header("Accept", "application/json")
+        .header("Origin", HLTB)
+        .header("Referer", HLTB_REFERER)
+        .header("User-Agent", HLTB_UA)
+}
+
+fn text_field(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn parse_hltb_auth(data: &Value) -> Result<HltbAuth, String> {
+    Ok(HltbAuth {
+        token: text_field(data, "token")
+            .ok_or_else(|| "HowLongToBeat session did not include a token".to_string())?,
+        hp_key: text_field(data, "hpKey"),
+        hp_val: text_field(data, "hpVal"),
+    })
+}
 
 pub(crate) async fn search(query: &str) -> Result<Value, String> {
     let url = format!(
-        "{MC}search/{}/web?mcoTypeId=13&offset=0&limit=20",
+        "{MC_API}search/{}/web?mcoTypeId=13&offset=0&limit=20",
         crate::http::encode(query)
     );
     match crate::http::json(HttpRequest::get(url).header("Accept", "application/json")).await {
@@ -19,7 +53,7 @@ pub(crate) async fn search(query: &str) -> Result<Value, String> {
 }
 
 pub(crate) async fn detail(slug: &str) -> Result<Value, String> {
-    let url = format!("{MC}games/{}/web", crate::http::encode(slug));
+    let url = format!("{MC_API}games/{}/web", crate::http::encode(slug));
     match crate::http::json(HttpRequest::get(url).header("Accept", "application/json")).await {
         Ok(data) if data.is_null() => Ok(Value::Null),
         Ok(data) => Ok(parse_detail(&data)),
@@ -28,28 +62,27 @@ pub(crate) async fn detail(slug: &str) -> Result<Value, String> {
     }
 }
 
-pub(crate) async fn hltb_init() -> Result<String, String> {
+pub(crate) async fn hltb_init() -> Result<HltbAuth, String> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let url = format!("{HLTB}/init?t={timestamp}");
-    let data =
-        crate::http::json(HttpRequest::get(url).header("Accept", "application/json")).await?;
-    data.get("token")
-        .and_then(Value::as_str)
-        .filter(|token| !token.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| "HowLongToBeat session did not include a token".to_string())
+    let url = format!("{HLTB_SEARCH}/init?t={timestamp}");
+    parse_hltb_auth(&crate::http::json(hltb_headers(HttpRequest::get(url))).await?)
 }
 
-pub(crate) async fn hltb_search(query: &str, token: &str) -> Result<Value, String> {
-    let request = HttpRequest::post(HLTB, hltb_body(query).to_string())
+pub(crate) async fn hltb_search(query: &str, auth: &HltbAuth) -> Result<Value, String> {
+    let mut body = hltb_body(query);
+    if let (Some(key), Some(value)) = (&auth.hp_key, &auth.hp_val) {
+        body[key] = json!(value);
+    }
+    let mut request = hltb_headers(HttpRequest::post(HLTB_SEARCH, body.to_string()))
         .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
-        .header("x-auth-token", token);
-    let data = crate::http::json(request).await?;
-    Ok(parse_hltb(&data))
+        .header("x-auth-token", &auth.token);
+    if let (Some(key), Some(value)) = (&auth.hp_key, &auth.hp_val) {
+        request = request.header("x-hp-key", key).header("x-hp-val", value);
+    }
+    Ok(parse_hltb(&crate::http::json(request).await?))
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -182,7 +215,7 @@ fn parse_detail(response: &Value) -> Value {
                     .iter()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"/_.-".contains(byte))
         })
-        .map(|path| format!("https://www.metacritic.com/a/img/catalog{path}"));
+        .map(|path| format!("{MC_IMAGE}{path}"));
     let genres = product
         .get("genres")
         .and_then(Value::as_array)

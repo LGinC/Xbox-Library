@@ -1,4 +1,5 @@
 import { t } from "nsh/i18n";
+import type { ScoreProgress, ScoreResult, SyncResult } from "xbox-native";
 import { fmtMin, genreName, nGames } from "../core/i18n.js";
 import { state } from "../core/state";
 
@@ -20,28 +21,28 @@ export function csvLabels() {
   };
 }
 
-export type Progress = { mc: number; mcTotal: number; hl: number; hlTotal: number; denied: boolean };
-export type Result = { stopped: boolean; denied: boolean; errors: number };
-export type Sync = { owned: number; played: number; purchases: boolean; purchaseError?: string; added: number; hidden: number; total?: number };
-
-export function progressLabel(p: Progress) {
+export function progressLabel(p: ScoreProgress) {
   return [
     p.mcTotal ? `Metacritic ${p.mc}/${p.mcTotal}` : "",
     p.denied ? "HowLongToBeat · HTTP 403" : p.hlTotal ? `HowLongToBeat ${p.hl}/${p.hlTotal}` : "",
   ].filter(Boolean).join(" · ");
 }
-export function resultLabel(result: Result) {
+export function resultLabel(result: ScoreResult) {
   return result.stopped ? t("sync.paused") : result.denied ? t("hltb.denied")
     : result.errors ? t("sync.errors", { games: nGames(result.errors) }) : t("sync.saved");
 }
 
-export function syncLabel({ owned, played, purchases, purchaseError, added, hidden, total }: Sync) {
+export function syncLabel({ owned, played, purchases, purchaseError, added, hidden, total }: SyncResult) {
+  if (purchaseError === "sync.purchasesEmpty") return t(purchaseError, { owned });
+  const reason = purchaseError === "auth.access" || purchaseError === "auth.offline" || purchaseError === "account.mismatch"
+    ? t(purchaseError) : purchaseError;
+  if (!purchases) return t("sync.purchasesUnavailable", {
+    error: reason ? t("library.purchaseError", { error: reason }) : "", owned, played,
+  });
   return [
-    purchases ? t("sync.refreshed", { owned, played }) : t("sync.purchasesUnavailable", {
-      error: purchaseError ? t("library.purchaseError", { error: purchaseError }) : "", owned, played,
-    }),
+    t("sync.refreshed", { owned, played }),
     added ? t("sync.newGames", { count: added }) : t("sync.noNewGames"),
     hidden ? t("sync.hidden", { count: hidden }) : "",
-    total != null ? t("sync.totalTime", { time: fmtMin(total) }) : "",
+    total ? t("sync.totalTime", { time: fmtMin(total) }) : "",
   ].join("");
 }

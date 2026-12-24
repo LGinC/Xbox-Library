@@ -1,7 +1,7 @@
 import { token, computed, Image, keymap, mount, safeArea, Text, View, type InputRef } from "nsh";
 import { Button } from "nsh/base";
 import { t, type TranslationKey } from "nsh/i18n";
-import { byId, games, ready, page, state } from "./src/core/state";
+import { games, ready, page, state } from "./src/core/state";
 import { animateAccent, edge } from "./src/ui/accent";
 import { Action, Caption, compact, primary, Icon, ink, muted, pad, Sheet, wide } from "./src/ui/controls";
 import { Connect, Manual, Welcome } from "./src/pages/Import";
@@ -49,9 +49,12 @@ function Content() {
   const titles: Record<string, TranslationKey> = { xbox: "setup.connect", add: "importTitle", settings: "menu.settings", filters: "chooseFilter", details: "app.details", pick: "pick.title" };
   return <View class="flex-1">
     <Header />
-    {statistics() ? (empty() ? <View class="flex-1 justify-center items-center gap-4">
+    {!statistics() && empty() && <Welcome />}
+    <View class={!statistics() && !empty() ? "flex-1" : "hidden"}><Library input={el => search = el} /></View>
+    <View class={statistics() && empty() ? "flex-1 justify-center items-center gap-4" : "hidden"}>
       <Caption text={t("noGames")} /><Action label={t("importTitle")} tap={() => switchPage("all")} primary />
-    </View> : <Stats />) : empty() ? <Welcome /> : <Library input={el => search = el} />}
+    </View>
+    <View class={statistics() && !empty() ? "flex-1" : "hidden"}><Stats /></View>
     {(!!status() || !!error() || !!undo()) && <View class="flex-row gap-3 items-center px-6 min-h-12 bg-muted">
       <Text role="status" class="flex-1 text-sm line-clamp-2" style={{ color: error() ? token("destructive") : ink }}>
         {error() || (undo() ? t("library.hiddenToast", { title: undo()!.title }) : status())}
@@ -60,15 +63,15 @@ function Content() {
       {busy() === "scores" ? <Action label={t("common.stop")} tap={stopScores} /> :
         <Action iconOnly flat icon="close" label={t("common.close")} tap={() => { error.set(""); status.set(""); undo.set(null); }} />}
     </View>}
-    {!!dialog() && <Sheet title={t(titles[dialog()])} close={close} width={dialog() === "details" ? 680 : 570}>
+    <Sheet open={!!dialog()} title={dialog() ? t(titles[dialog()]) : ""} close={close} width={dialog() === "details" ? 680 : 570}>
       {dialog() === "add" && <Manual />}
       {dialog() === "xbox" && <Connect />}
-      {dialog() === "details" && byId().has(selected()) && <Details />}
+      {dialog() === "details" && !!selected() && <Details />}
       {dialog() === "pick" && <Pick />}
       {dialog() === "filters" && <Filters />}
       {dialog() === "settings" && <Settings />}
       {!!error() && <Text role="alert" class="text-sm text-destructive">{error()}</Text>}
-    </Sheet>}
+    </Sheet>
   </View>;
 }
 

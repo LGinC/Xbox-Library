@@ -12,6 +12,8 @@ permissions:
 jobs:
   ci:
     runs-on: windows-2025
+    outputs:
+      cargo-key: ${{ steps.cargo.outputs.key }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -23,18 +25,32 @@ jobs:
         uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
         with:
           version: '0.10.1'
+      - name: Configure Cargo for CI
+        id: cargo
+        run: |
+          "CARGO_BUILD_JOBS=$env:NUMBER_OF_PROCESSORS" >> $env:GITHUB_ENV
+          "key=cargo-${{ runner.os }}-${{ runner.arch }}-$(rustc -V)-${{ hashFiles('ext/xbox-native/Cargo.lock', 'nsh.lock') }}" >> $env:GITHUB_OUTPUT
+          # NSH normally compiles the headless runner's dependencies at opt-level 3.
+          New-Item -ItemType Directory -Force .cargo
+          Add-Content .cargo/config.toml '[profile.dev.package."*"]', 'opt-level = 0', 'debug = false'
       - name: Cache Cargo dependencies and build output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with: &cargo-cache
-          path: |
+        with:
+          path: &cargo-paths |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             ~/.cargo/targets/nsh-0.10
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ext/xbox-native/Cargo.lock', 'nsh.lock') }}
+            .nsh/rust-describe/Cargo.lock
+            .nsh/rust/Cargo.lock
+          key: ${{ steps.cargo.outputs.key }}
       - name: Build
         run: ./scripts/nsh.ps1 build
+      - name: Check TypeScript and native declarations
+        run: ./scripts/nsh.ps1 check
       - name: Run Rust and NSH unit tests
+        env:
+          NSH_VERBOSE: '1'
         run: ./scripts/nsh.ps1 test
 
   package:
@@ -55,7 +71,9 @@ jobs:
       - name: Reuse the Windows build cache
         if: matrix.target == 'windows'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with: *cargo-cache
+        with:
+          path: *cargo-paths
+          key: ${{ needs.ci.outputs.cargo-key }}
       - name: Install Linux build dependencies
         if: matrix.target == 'linux'
         run: |

@@ -29,10 +29,22 @@ fn parses_search_and_safe_images() {
     let detail = json!({"components":[{"meta":{"componentName":"product"},"data":{"item":{"images":[{"typeName":"mainImage","bucketPath":"/provider/image.png"}]}}}]});
     assert_eq!(
         parse_detail(&detail)["image"],
-        json!("https://www.metacritic.com/a/img/catalog/provider/image.png")
+        json!(format!("{MC_IMAGE}/provider/image.png"))
     );
     let unsafe_detail = json!({"components":[{"meta":{"componentName":"product"},"data":{"item":{"images":[{"typeName":"mainImage","bucketPath":"/provider/image.png?redirect=evil"}]}}}]});
     assert!(parse_detail(&unsafe_detail)["image"].is_null());
+}
+
+#[test]
+fn reads_optional_honeypot_fields_from_the_session() {
+    let auth = parse_hltb_auth(&json!({"token": "abc"})).unwrap();
+    assert_eq!(auth.token, "abc");
+    assert!(auth.hp_key.is_none());
+    let auth =
+        parse_hltb_auth(&json!({"token": "abc", "hpKey": "ign_1", "hpVal": "secret"})).unwrap();
+    assert_eq!(auth.hp_key.as_deref(), Some("ign_1"));
+    assert_eq!(auth.hp_val.as_deref(), Some("secret"));
+    assert!(parse_hltb_auth(&json!({})).is_err());
 }
 
 #[test]

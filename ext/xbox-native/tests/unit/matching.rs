@@ -1,4 +1,5 @@
 use super::*;
+use crate::urls::MC_GAME;
 
 #[test]
 fn cleans_platforms_and_editions() {
@@ -38,11 +39,11 @@ fn normalizes_and_compares_titles() {
 #[test]
 fn extracts_slugs() {
     assert_eq!(
-        slug_from_input("https://www.metacritic.com/game/hades/user-reviews/").as_deref(),
+        slug_from_input(&format!("{MC_GAME}hades/user-reviews/")).as_deref(),
         Some("hades")
     );
     assert_eq!(
-        slug_from_input("https://www.metacritic.com/game/xbox-one/halo-5-guardians").as_deref(),
+        slug_from_input(&format!("{MC_GAME}xbox-one/halo-5-guardians")).as_deref(),
         Some("halo-5-guardians")
     );
     assert_eq!(

@@ -150,11 +150,13 @@ export function Library(p: { input: (ref: InputRef) => void }) {
       {wide() && <View class="w-[140px]"><Caption text={t("app.playtime")} /></View>}
       <View class="w-[38px]" />
     </View>}
-    {rows().length ? <List each={rows()} numColumns={grid() ? count() : 1} estimatedItemSize={grid() ? size() + 96 : 74} class="flex-1" testID="games">
+    <List each={rows()} numColumns={grid() ? count() : 1} estimatedItemSize={grid() ? size() + 96 : 74}
+      class={rows().length ? "flex-1" : "hidden"} testID="games">
       {g => <Item g={g()} grid={grid()} size={size()} />}
-    </List> : <View class="flex-1 justify-center items-center gap-4">
+    </List>
+    <View class={rows().length ? "hidden" : "flex-1 justify-center items-center gap-4"}>
       <Caption text={t(page() === "later" && !active() && !query() ? "later.empty" : "library.noMatches")} />
       <Action label={t("filters.clear")} tap={() => { resetFilters(); switchPage("all"); }} />
-    </View>}
+    </View>
   </View>;
 }

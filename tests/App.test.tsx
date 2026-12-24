@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { PLAY } from "../src/core/urls";
 
 const desktop = { width: 1220, height: 800 };
 const library = JSON.stringify({
@@ -70,12 +71,8 @@ test("reset changes nothing on cancellation and removes data after confirmation"
   expect(JSON.parse(app.storage().library).games).toEqual([]);
 });
 
-test("Microsoft callback syncs the library and protects the grant across restarts", async () => {
-  const session = { Token: "private-ticket", NotAfter: "2099-01-01T00:00:00Z", DisplayClaims: { xui: [{ uhs: "123", xid: "456", gtg: "Player" }] } };
+test("Xbox session tokens sync the library and stay protected across restarts", async () => {
   const network = {
-    "POST https://login.microsoftonline.com/*/token": { body: { access_token: "private-access", refresh_token: "private-refresh" } },
-    "POST https://user.auth.xboxlive.com/*": { body: { Token: "private-user" } },
-    "POST https://xsts.auth.xboxlive.com/*": { body: session },
     "GET https://titlehub.xboxlive.com/*": { body: { titles: [{ titleId: "55", name: "Forza", devices: ["PC"], achievement: { progressPercentage: 30 } }] } },
     "POST https://userstats.xboxlive.com/*": { body: { statlistscollection: [{ stats: [{ titleid: "55", value: "203" }] }] } },
     "POST https://collections.mp.microsoft.com/*": { body: { items: [{ productKind: "Game", productId: "P1", productTitleId: "55", status: "Active" }] } },
@@ -91,35 +88,33 @@ test("Microsoft callback syncs the library and protects the grant across restart
   expect(data.games[0].minutes).toBe(203);
   expect(data.games[0].progress).toBe(30);
   expect(data.games[0].owned).toBe(true);
-  expect(JSON.stringify(app.storage()).includes("private-")).toBe(false);
-  expect(!!app.storage()["xbox.oauth"]).toBe(true);
-  const body = app.requests()[0].body ?? "";
-  expect(body).toContain("grant_type=authorization_code");
-  expect(body).toContain("code_verifier=");
-  expect(body).toContain("code=mock-code");
+  expect(JSON.stringify(app.storage()).includes("live-token")).toBe(false);
+  expect(!!app.storage()["xbox.xbl"]).toBe(true);
+  const collection = app.requests().find(r => r.url.includes("collections.mp.microsoft.com"));
+  expect(Object.values(collection!.headers)).toContain("XBL3.0 x=store;store-token");
+  expect(Object.values(collection!.headers)).toContain(PLAY);
+  expect(JSON.parse(collection!.body!)).toEqual({
+    maxPageSize: 1000, excludeDuplicates: true, market: "US", validityType: "All",
+    beneficiaries: [{ identityType: "xuid", identityValue: "456", localTicketReference: "xbox-metacritic" }],
+  });
 
-  const restored = await open("../App.tsx", { ...desktop, storage: app.storage(), network: {
-    ...network,
-    "POST https://login.microsoftonline.com/*/token": { body: { access_token: "private-access", refresh_token: "private-rotated" } },
-  } });
+  const restored = await open("../App.tsx", { ...desktop, storage: app.storage(), network });
   await restored.press("id:settings");
   await restored.press("从 Xbox 刷新");
   await restored.waitUntil(() => restored.requests().some(r => r.url.includes("userstats.xboxlive.com")));
   expect(restored.shows("id:microsoft-login")).toBe(false);
-  expect(restored.requests()[0].body).toContain("grant_type=refresh_token");
-  expect(restored.requests()[0].body).toContain("refresh_token=private-refresh");
-  expect(JSON.stringify(restored.storage()).includes("private-")).toBe(false);
-  const rotated = restored.storage();
-  const offline = await open("../App.tsx", { ...desktop, storage: rotated });
+  expect(Object.values(restored.requests()[0].headers)).toContain("XBL3.0 x=live;live-token");
+  expect(JSON.stringify(restored.storage()).includes("live-token")).toBe(false);
+  const saved = restored.storage();
+  const offline = await open("../App.tsx", { ...desktop, storage: saved });
   await offline.press("id:settings");
   await offline.press("从 Xbox 刷新");
   await offline.waitFor("无法连接微软登录服务，请检查网络后重试。");
-  expect(offline.requests()[0].body).toContain("refresh_token=private-rotated");
-  expect(offline.storage()["xbox.oauth"]).toBe(rotated["xbox.oauth"]);
+  expect(offline.storage()["xbox.xbl"]).toBe(saved["xbox.xbl"]);
 
   await restored.press("id:settings");
   await restored.press("退出登录");
-  await restored.waitUntil(() => restored.storage()["xbox.oauth"] === undefined);
+  await restored.waitUntil(() => restored.storage()["xbox.xbl"] === undefined);
   expect(JSON.parse(restored.storage().library).games.length).toBe(1);
 
   const signedOut = await open("../App.tsx", { ...desktop, storage: restored.storage() });
@@ -177,4 +172,125 @@ test("score sync matches a title and caches all three completion times", async (
   expect([h.main, h.plus, h.full]).toEqual([22, 40, 96]);
   const cached = await open("../App.tsx", { ...desktop, storage: app.storage() });
   expect(cached.requests().length).toBe(0);
+});
+
+test("the filter dialog stays open while Metacritic scores refresh", async () => {
+  const names = ["Hades", "Ori", "Halo", "Forza", "Doom", "Celeste", "Gears", "Fable", "Grounded", "Psychonauts",
+    "Pentiment", "Starfield", "Hi-Fi Rush", "Sea of Thieves", "State of Decay", "Forza Horizon", "Halo Infinite", "Ori 2", "Doom Eternal", "Hades 2"];
+  let searches = 0;
+  const app = await open("../App.tsx", {
+    ...desktop,
+    storage: { library: JSON.stringify({ games: names.map(name => ({ id: "m:" + name.toLowerCase(), name, source: "manual" })) }) },
+    network: {
+      "GET https://backend.metacritic.com/*/search/*": () => {
+        searches++;
+        return { body: { components: [{ meta: { componentName: "search" }, data: { items: [] } }] } };
+      },
+      "GET https://howlongtobeat.com/*": { status: 403 },
+    },
+  });
+  await app.waitUntil(() => searches > 0);
+  await app.press("id:filters");
+  expect(app.shows("id:apply")).toBe(true);
+  const saved = () => Object.keys(JSON.parse(app.storage().library || "{}").mc || {}).length;
+  const before = saved();
+  await app.waitUntil(() => saved() > before || app.texts().some(text => text.includes("HowLongToBeat")));
+  expect(app.shows("id:apply")).toBe(true);
+  await app.press("id:close");
+  expect(app.shows("id:apply")).toBe(false);
+});
+
+test("the settings dialog stays open while Metacritic scores refresh", async () => {
+  const names = ["Hades", "Ori", "Halo", "Forza", "Doom", "Celeste", "Gears", "Fable", "Grounded", "Psychonauts",
+    "Pentiment", "Starfield", "Hi-Fi Rush", "Sea of Thieves", "State of Decay", "Forza Horizon", "Halo Infinite", "Ori 2", "Doom Eternal", "Hades 2"];
+  let searches = 0;
+  const app = await open("../App.tsx", {
+    ...desktop,
+    storage: { library: JSON.stringify({ games: names.map(name => ({ id: "m:" + name.toLowerCase(), name, source: "manual" })) }) },
+    network: {
+      "GET https://backend.metacritic.com/*/search/*": () => {
+        searches++;
+        return { body: { components: [{ meta: { componentName: "search" }, data: { items: [] } }] } };
+      },
+      "GET https://howlongtobeat.com/*": { status: 403 },
+    },
+  });
+  await app.waitUntil(() => searches > 0);
+  await app.press("id:settings");
+  expect(app.shows("id:settings-panel")).toBe(true);
+  const saved = () => Object.keys(JSON.parse(app.storage().library || "{}").mc || {}).length;
+  const before = saved();
+  await app.waitUntil(() => saved() > before || app.texts().some(text => text.includes("HowLongToBeat")));
+  expect(app.shows("id:settings-panel")).toBe(true);
+  await app.press("id:close");
+  expect(app.shows("id:settings-panel")).toBe(false);
+});
+
+test("stats scroll stays while Metacritic scores refresh", async () => {
+  const names = ["Hades", "Ori", "Halo", "Forza", "Doom", "Celeste", "Gears", "Fable", "Grounded", "Psychonauts",
+    "Pentiment", "Starfield", "Hi-Fi Rush", "Sea of Thieves", "State of Decay", "Forza Horizon", "Halo Infinite", "Ori 2", "Doom Eternal", "Hades 2"];
+  let searches = 0;
+  const app = await open("../App.tsx", {
+    ...desktop,
+    storage: { library: JSON.stringify({ games: names.map(name => ({ id: "m:" + name.toLowerCase(), name, source: "manual" })) }) },
+    network: {
+      "GET https://backend.metacritic.com/*/search/*": () => {
+        searches++;
+        return { body: { components: [{ meta: { componentName: "search" }, data: { items: [] } }] } };
+      },
+      "GET https://howlongtobeat.com/*": { status: 403 },
+    },
+  });
+  await app.waitUntil(() => searches > 0);
+  await app.press("id:stats");
+  await app.waitFor("id:stats-page");
+  await app.scroll("id:stats-page", 420);
+  const scrolled = app.layout("id:report-overview")!.y;
+  const saved = () => Object.keys(JSON.parse(app.storage().library || "{}").mc || {}).length;
+  const before = saved();
+  await app.waitUntil(() => saved() > before || app.texts().some(text => text.includes("HowLongToBeat")));
+  expect(app.layout("id:report-overview")!.y).toBe(scrolled);
+});
+
+test("library scroll stays while Metacritic scores refresh", async () => {
+  const names = ["Hades", "Ori", "Halo", "Forza", "Doom", "Celeste", "Gears", "Fable", "Grounded", "Psychonauts",
+    "Pentiment", "Starfield", "Hi-Fi Rush", "Sea of Thieves", "State of Decay", "Forza Horizon", "Halo Infinite", "Ori 2", "Doom Eternal", "Hades 2"];
+  let searches = 0;
+  const app = await open("../App.tsx", {
+    ...desktop,
+    storage: { library: JSON.stringify({ games: names.map(name => ({ id: "m:" + name.toLowerCase(), name, source: "manual" })) }) },
+    network: {
+      "GET https://backend.metacritic.com/*/search/*": () => {
+        searches++;
+        return { body: { components: [{ meta: { componentName: "search" }, data: { items: [] } }] } };
+      },
+      "GET https://howlongtobeat.com/*": { status: 403 },
+    },
+  });
+  await app.waitUntil(() => searches > 0);
+  await app.scroll("id:games", 480);
+  const scrolled = app.layout("id:game-m:hades")!.y;
+  const saved = () => Object.keys(JSON.parse(app.storage().library || "{}").mc || {}).length;
+  const before = saved();
+  await app.waitUntil(() => saved() > before || app.texts().some(text => text.includes("HowLongToBeat")));
+  expect(app.layout("id:game-m:hades")!.y).toBe(scrolled);
+});
+
+test("details length editor stays open while Metacritic scores refresh", async () => {
+  const app = await open("../App.tsx", {
+    ...desktop, storage: { library },
+    network: {
+      "GET https://backend.metacritic.com/*/search/*": {
+        body: { components: [{ meta: { componentName: "search" }, data: { items: [] } }] },
+      },
+      "GET https://howlongtobeat.com/*": { status: 403 },
+    },
+  });
+  await app.press("id:game-m:hades");
+  await app.press("手动填写时长");
+  expect(app.shows("id:length-main")).toBe(true);
+  await app.type("id:length-main", "7.5");
+  await app.press("刷新评分");
+  await app.waitUntil(() => !!JSON.parse(app.storage().library).mc?.["m:hades"]);
+  expect(app.value("id:length-main")).toBe("7.5");
 });

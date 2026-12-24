@@ -1,14 +1,22 @@
-use std::{collections::HashSet, sync::LazyLock};
+use std::sync::Arc;
 
+use futures_util::lock::Mutex;
 use nsh_core::{prelude::*, storage::Storage};
-use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::{backup, index::GameIndex, localize, matching, model, scores};
+use crate::{backup, index::GameIndex, localize, model, scores};
 
 const KEY: &str = "library";
+const PENDING_LOGOUT: &str = "_pendingLogout";
 
 type Current = Option<Instance<GameIndex>>;
+
+#[derive(Default)]
+struct LibraryWrites(Arc<Mutex<()>>);
+
+fn writes() -> Arc<Mutex<()>> {
+    global::<LibraryWrites>().with(|writes| writes.0.clone())
+}
 
 pub(crate) fn snapshot() -> Value {
     global::<Current>().with(|current| {
@@ -23,6 +31,8 @@ fn publish(data: Value) {
 }
 
 pub(crate) fn patch(fields: Value) -> Result<(), String> {
+    // A background result belongs to the library that is being replaced.
+    let _write = writes().try_lock_owned().ok_or("sync.stopped")?;
     let Value::Object(fields) = fields else {
         return Err("backup.invalid".into());
     };
@@ -48,17 +58,26 @@ pub struct Library;
 impl Library {
     /// Subscribe once to the current, read-only revision of the library.
     pub async fn observe() -> Result<Signal<Option<Instance<GameIndex>>>, String> {
+        let _write = writes().lock_owned().await;
         let current = global::<Current>();
         if current.with(Option::is_none) {
             let text = Storage::get_item(KEY).unwrap_or_else(|| "{}".into());
-            let raw = serde_json::from_str(&text).map_err(|_| "backup.invalid")?;
-            publish(model::open(raw)?);
+            let raw: Value = serde_json::from_str(&text).map_err(|_| "backup.invalid")?;
+            let pending = raw[PENDING_LOGOUT] == true;
+            let data = model::open(raw)?;
+            if pending {
+                crate::sync::Xbox::logout().await?;
+                commit(data)?;
+            } else {
+                publish(data);
+            }
         }
         Ok(current)
     }
 
     /// Validate one intent, then publish only after storage accepts the write.
     pub async fn edit(action: String, args: Value) -> Result<(), String> {
+        let _write = writes().lock_owned().await;
         let mut next = snapshot();
         crate::edits::edit(&mut next, &action, &args, nsh_core::time::unix_ms() as i64)?;
         commit(next)?;
@@ -70,6 +89,7 @@ impl Library {
 
     /// Validate and persist one supported preference.
     pub async fn preference(key: String, value: Value) -> Result<(), String> {
+        let _write = writes().lock_owned().await;
         let mut next = snapshot();
         model::preference(&mut next, &key, value)?;
         commit(next)?;
@@ -81,6 +101,7 @@ impl Library {
 
     /// Remove the collection, optionally resetting all personal data.
     pub async fn clear(reset: bool) -> Result<(), String> {
+        let _write = writes().lock_owned().await;
         let mut raw = json!({});
         if !reset {
             let mut data = snapshot();
@@ -93,6 +114,7 @@ impl Library {
 
     /// Validate a portable backup before replacing the local library.
     pub async fn restore(text: String) -> Result<(), String> {
+        let _write = writes().lock_owned().await;
         replace(backup::parse(&text)?, true).await
     }
 
@@ -115,9 +137,20 @@ impl Library {
 }
 
 async fn replace(raw: Value, sign_out: bool) -> Result<(), String> {
-    let next = model::open(raw)?;
+    let mut next = model::open(raw)?;
     if sign_out {
-        crate::sync::Xbox::logout().await?;
+        let previous = Storage::get_item(KEY);
+        // Startup completes the logout if the process exits during keyring access.
+        next[PENDING_LOGOUT] = Value::Bool(true);
+        Storage::set_item(KEY, next.to_string()).map_err(|_| "quota")?;
+        if let Err(reason) = crate::sync::Xbox::logout().await {
+            match previous {
+                Some(text) => Storage::set_item(KEY, text).map_err(|_| "quota")?,
+                None => Storage::remove_item(KEY),
+            }
+            return Err(reason);
+        }
+        next.as_object_mut().unwrap().remove(PENDING_LOGOUT);
     } else {
         crate::sync::Xbox::cancel().await;
     }
@@ -125,25 +158,3 @@ async fn replace(raw: Value, sign_out: bool) -> Result<(), String> {
     scores::invalidate();
     Ok(())
 }
-
-impl Library {
-    /// Return only new, valid manual games, preserving input order.
-    pub(crate) fn manual(text: String, existing: Vec<String>) -> Vec<Value> {
-        static PREFIX: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^\s*(?:[-*•]|\d+[.)])\s+").unwrap());
-        let mut seen: HashSet<_> = existing.iter().map(|s| matching::normalize(s)).collect();
-        text.lines().filter_map(|line| {
-            let name = PREFIX.replace(line, "");
-            let name = name.trim();
-            let key = matching::normalize(name);
-            if key.is_empty() || !seen.insert(key.clone()) {
-                return None;
-            }
-            Some(json!({"id": format!("m:{key}"), "name": name, "type": "Game", "devices": [], "source": "manual"}))
-        }).collect()
-    }
-}
-
-#[cfg(test)]
-#[path = "../tests/unit/library.rs"]
-mod tests;

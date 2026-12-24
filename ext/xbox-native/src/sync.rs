@@ -4,14 +4,20 @@ use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use crate::{
-    auth::{self, Session},
-    library, localize,
-    merge::merge_library,
-    oauth, vault, xbox,
-};
+use crate::{auth::Session, library, localize, merge::merge_library, oauth, vault, xbox};
 
 type Login = Option<Rc<Session>>;
+
+#[derive(Debug, PartialEq, JsObject)]
+pub struct SyncResult {
+    owned: usize,
+    played: usize,
+    added: usize,
+    hidden: usize,
+    total: Option<f64>,
+    purchases: bool,
+    purchase_error: Option<String>,
+}
 
 #[derive(Clone, Default)]
 struct Generations {
@@ -89,7 +95,7 @@ fn check_account(snapshot: &Value, xuid: &str) -> Result<(), String> {
     }
 }
 
-fn check_login(generation: u64) -> Result<(), String> {
+pub(crate) fn check_login(generation: u64) -> Result<(), String> {
     if login_current(generation) {
         Ok(())
     } else {
@@ -102,44 +108,25 @@ async fn authorize(
     show: Option<&Callback<String>>,
 ) -> Result<Rc<Session>, String> {
     check_login(generation)?;
-    if let Some(session) = current() {
+    // Retry a missing Store ticket on the next interactive refresh, not during title localization.
+    if let Some(session) = current().filter(|session| show.is_none() || session.mp.is_ok()) {
         check_account(&library::snapshot(), &session.xuid)?;
         return Ok(session);
     }
-    let mut renewed = None;
-    let saved = oauth::saved().await?;
-    check_login(generation)?;
-    if let Some(grant) = saved {
-        check_account(&library::snapshot(), &grant.xuid)?;
-        let result = oauth::refresh(&grant).await;
+    if let Some(session) = oauth::saved(generation).await? {
         check_login(generation)?;
-        match result {
-            Err(reason) if reason == "auth.expired" => vault::delete().await?,
-            result => {
-                let tokens = result?;
-                // Keep a rotated grant even if Xbox is temporarily unavailable.
-                oauth::remember(&grant.xuid, &tokens).await?;
-                renewed = Some((tokens, grant.xuid));
-            }
+        check_account(&library::snapshot(), &session.xuid)?;
+        if show.is_none() || session.mp.is_ok() {
+            let session = Rc::new(session);
+            global::<Login>().set(Some(session.clone()));
+            return Ok(session);
         }
-        check_login(generation)?;
     }
-
-    let (tokens, expected) = match renewed {
-        Some((tokens, xuid)) => (tokens, Some(xuid)),
-        None => (oauth::interactive(show.ok_or("auth.expired")?).await?, None),
-    };
+    let session = Rc::new(oauth::interactive(show.ok_or("auth.expired")?, generation).await?);
     check_login(generation)?;
-    let session = Rc::new(auth::exchange(&tokens.access, || !login_current(generation)).await?);
-    check_login(generation)?;
-    if expected.as_ref().is_some_and(|xuid| xuid != &session.xuid) {
-        vault::delete().await?;
-        return Err("account.mismatch".into());
-    }
-    check_account(&library::snapshot(), &session.xuid)?;
-    if expected.is_none() {
-        oauth::remember(&session.xuid, &tokens).await?;
-        check_login(generation)?;
+    if let Err(reason) = check_account(&library::snapshot(), &session.xuid) {
+        vault::delete(generation).await?;
+        return Err(reason);
     }
     global::<Login>().set(Some(session.clone()));
     Ok(session)
@@ -150,14 +137,14 @@ pub(crate) async fn silent_session() -> Result<Rc<Session>, String> {
     authorize(generation, None).await
 }
 
-/// Only the Microsoft authorization page and its redirect cross the UI bridge.
+/// Microsoft login and token capture cross the UI bridge.
 #[module]
 pub struct Xbox;
 
 #[module]
 impl Xbox {
-    /// Acquire a session on demand, retrying rejected or expired tickets once.
-    pub async fn connect(#[args(url)] show: Callback<String>) -> Result<Value, String> {
+    /// Acquire a session on demand, renewing rejected or expired tickets once.
+    pub async fn connect(#[args(url)] show: Callback<String>) -> Result<SyncResult, String> {
         let generation = cancel_pending();
         let session = authorize(generation, Some(&show)).await?;
         show.post(String::new());
@@ -166,17 +153,30 @@ impl Xbox {
             Err(reason) if matches!(reason.as_str(), "HTTP 401" | "auth.expired") => {
                 check_login(generation)?;
                 global::<Login>().set(None);
-                let session = authorize(generation, Some(&show)).await?;
-                show.post(String::new());
-                sync(session, false).await
+                match oauth::renew(generation).await {
+                    Ok(session) => {
+                        check_login(generation)?;
+                        check_account(&library::snapshot(), &session.xuid)?;
+                        let session = Rc::new(session);
+                        global::<Login>().set(Some(session.clone()));
+                        sync(session, false).await
+                    }
+                    Err(reason) if oauth::retain_grant(&reason) => Err(reason),
+                    Err(_) => {
+                        vault::delete(generation).await?;
+                        let session = authorize(generation, Some(&show)).await?;
+                        show.post(String::new());
+                        sync(session, false).await
+                    }
+                }
             }
             result => result,
         }
     }
 
-    /// Pass navigation events to the pending one-shot authorization.
-    pub async fn navigate(url: String) -> bool {
-        oauth::navigate(&url)
+    /// Pass captured Microsoft or Xbox session tokens.
+    pub async fn submit(data: String) -> bool {
+        oauth::submit(&data)
     }
 
     /// Close a pending sign-in without discarding a previously saved grant.
@@ -189,11 +189,11 @@ impl Xbox {
         current().is_some() || vault::present()
     }
 
-    /// Forget the protected refresh token and all live tickets.
+    /// Forget the protected Xbox tickets.
     pub async fn logout() -> Result<(), String> {
-        Self::cancel().await;
+        let generation = cancel_pending();
         global::<Login>().set(None);
-        vault::delete().await
+        vault::delete(generation).await
     }
 
     /// Resolve Xbox titles in the library's selected locale.
@@ -204,7 +204,7 @@ impl Xbox {
     }
 }
 
-async fn sync(session: Rc<Session>, can_renew: bool) -> Result<Value, String> {
+async fn sync(session: Rc<Session>, can_renew: bool) -> Result<SyncResult, String> {
     check_account(&library::snapshot(), &session.xuid)?;
     let generation = start_sync();
 
@@ -252,7 +252,7 @@ fn combine(
     owned: Result<Value, String>,
     minutes: Option<Value>,
     now: i64,
-) -> Result<(Value, Value), String> {
+) -> Result<(Value, SyncResult), String> {
     let previous = snapshot["games"]
         .as_array()
         .map(Vec::as_slice)
@@ -334,15 +334,15 @@ fn combine(
         sync.insert("totalMinutes".into(), json!(total));
     }
     let patch = json!({"account": account, "games": games, "sync": sync});
-    let summary = json!({
-        "owned": owned_count,
-        "played": played_count,
-        "added": added,
-        "hidden": hidden,
-        "total": total,
-        "purchases": purchases.is_some(),
-        "purchaseError": owned.as_ref().err(),
-    });
+    let summary = SyncResult {
+        owned: owned_count,
+        played: played_count,
+        added,
+        hidden,
+        total,
+        purchases: purchases.is_some(),
+        purchase_error: owned.as_ref().err().cloned(),
+    };
     Ok((patch, summary))
 }
 

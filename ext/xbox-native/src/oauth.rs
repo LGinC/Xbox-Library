@@ -1,221 +1,198 @@
 use std::{cell::Cell, time::Duration};
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_channel::oneshot;
 use futures_util::future::{Either, select};
 use nsh_core::prelude::*;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
-use url::form_urlencoded;
+use serde_json::{Value, json};
 
-use crate::{http, vault};
+use crate::{
+    auth, http,
+    urls::{LIVE_CLIENT, LIVE_SCOPE, LIVE_TOKEN, MP, SIGN_IN, USER_AUTH, XBL, XSTS},
+    vault,
+};
 
-const CLIENT: &str = "5750cc11-170a-4950-bc39-7b161f7b854d";
-const AUTHORIZE: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize";
-const TOKEN: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
-const REDIRECT: &str = "https://login.microsoftonline.com/common/oauth2/nativeclient";
-const SCOPE: &str = "XboxLive.signin offline_access";
-
-#[derive(Serialize, Deserialize)]
-pub(crate) struct Grant {
-    client: String,
-    pub(crate) xuid: String,
-    refresh: String,
-}
-
-pub(crate) struct Tokens {
-    pub(crate) access: String,
-    refresh: String,
-}
-
-pub(crate) async fn saved() -> Result<Option<Grant>, String> {
-    let Some(text) = vault::read().await? else {
+pub(crate) async fn saved(generation: u64) -> Result<Option<auth::Session>, String> {
+    let Some(text) = vault::read(generation).await? else {
         return Ok(None);
     };
-    let grant: Grant = serde_json::from_str(&text).map_err(|_| "auth.storage")?;
-    if grant.client != CLIENT || grant.refresh.is_empty() || grant.xuid.is_empty() {
-        return Err("auth.storage".into());
-    }
-    Ok(Some(grant))
-}
-
-pub(crate) async fn remember(xuid: &str, tokens: &Tokens) -> Result<(), String> {
-    let grant = Grant {
-        client: CLIENT.into(),
-        xuid: xuid.into(),
-        refresh: tokens.refresh.clone(),
-    };
-    let text = serde_json::to_string(&grant).map_err(|_| "auth.storage")?;
-    vault::write(&text).await
-}
-
-struct Challenge {
-    state: String,
-    verifier: String,
-}
-
-pub(crate) fn nonce() -> Result<String, String> {
-    let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(|_| "auth.start")?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
-}
-
-impl Challenge {
-    fn url(&self, locale: &str) -> String {
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_bytes()));
-        // Android WebViews share cookies even in NSH's incognito mode.
-        let prompt = if cfg!(target_os = "android") {
-            "login"
-        } else {
-            "select_account"
-        };
-        let query = form_urlencoded::Serializer::new(String::new())
-            .extend_pairs([
-                ("client_id", CLIENT),
-                ("response_type", "code"),
-                ("response_mode", "query"),
-                ("redirect_uri", REDIRECT),
-                ("scope", SCOPE),
-                ("ui_locales", locale),
-                ("state", &self.state),
-                ("code_challenge_method", "S256"),
-                ("code_challenge", &challenge),
-                ("prompt", prompt),
-            ])
-            .finish();
-        format!("{AUTHORIZE}?{query}")
-    }
-
-    fn code(&self, query: &str) -> Result<String, String> {
-        let (mut state, mut code, mut error) = (None, None, None);
-        for (key, value) in form_urlencoded::parse(query.as_bytes()) {
-            let field = match key.as_ref() {
-                "state" => &mut state,
-                "code" => &mut code,
-                "error" => &mut error,
-                _ => continue,
-            };
-            if field.replace(value).is_some() {
-                return Err("auth.url".into());
-            }
-        }
-        if state.as_deref() != Some(&self.state) {
-            return Err("auth.url".into());
-        }
-        match (error.as_deref(), code) {
-            (Some("access_denied"), _) => Err("auth.denied".into()),
-            (Some("unauthorized_client" | "invalid_client"), _) => Err("auth.client".into()),
-            (None, Some(value)) if !value.is_empty() => Ok(value.into_owned()),
-            _ => Err("auth.failed".into()),
+    match auth::parse(&text, 60) {
+        Ok(capture) => Ok(Some(capture.session)),
+        Err(reason) if reason == "auth.expired" => restore(&text, generation).await,
+        Err(_) => {
+            vault::delete(generation).await?;
+            Ok(None)
         }
     }
+}
+
+pub(crate) async fn renew(generation: u64) -> Result<auth::Session, String> {
+    let text = vault::read(generation).await?.ok_or("auth.expired")?;
+    let capture = refresh_tickets(&text).await?;
+    vault::write(&capture.stored, generation).await?;
+    Ok(capture.session)
+}
+
+async fn restore(text: &str, generation: u64) -> Result<Option<auth::Session>, String> {
+    match refresh_tickets(text).await {
+        Ok(capture) => {
+            vault::write(&capture.stored, generation).await?;
+            Ok(Some(capture.session))
+        }
+        Err(reason) if retain_grant(&reason) => Err(reason),
+        Err(_) => {
+            vault::delete(generation).await?;
+            Ok(None)
+        }
+    }
+}
+
+pub(crate) fn retain_grant(reason: &str) -> bool {
+    matches!(
+        reason,
+        "auth.cancelled" | "auth.offline" | "auth.storage" | "HTTP 429"
+    ) || reason.starts_with("HTTP 5")
+}
+
+async fn refresh_tickets(stored: &str) -> Result<auth::Capture, String> {
+    let refresh = auth::refresh_token(stored).ok_or("auth.expired")?;
+    let msa = refresh_msa(&refresh).await?;
+    exchange(&msa.access, &msa.refresh).await
 }
 
 type Pending = Cell<Option<oneshot::Sender<String>>>;
-
-fn callback_query(url: &str) -> Option<&str> {
-    let query = url.strip_prefix(REDIRECT)?.strip_prefix('?')?;
-    Some(query.split('#').next().unwrap_or_default())
-}
-
-pub(crate) fn navigate(url: &str) -> bool {
-    let Some(query) = callback_query(url) else {
-        return false;
-    };
-    global::<Pending>()
-        .with(Cell::take)
-        .is_some_and(|tx| tx.send(query.to_owned()).is_ok())
-}
 
 pub(crate) fn cancel() {
     global::<Pending>().with(Cell::take);
 }
 
-pub(crate) async fn interactive(show: &Callback<String>) -> Result<Tokens, String> {
-    let challenge = Challenge {
-        state: nonce()?,
-        verifier: nonce()?,
-    };
+fn usable(data: &str) -> bool {
+    matches!(
+        serde_json::from_str::<Value>(data),
+        Ok(value) if value["error"].as_str().is_some_and(|error| !error.is_empty())
+    ) || auth::parse(data, 120).is_ok()
+        || auth::msa(data).is_ok()
+}
+
+pub(crate) fn submit(data: &str) -> bool {
+    if !usable(data) {
+        return false;
+    }
+    global::<Pending>()
+        .with(Cell::take)
+        .is_some_and(|tx| tx.send(data.to_owned()).is_ok())
+}
+
+pub(crate) async fn interactive(
+    show: &Callback<String>,
+    generation: u64,
+) -> Result<auth::Session, String> {
+    crate::sync::check_login(generation)?;
     let (tx, rx) = oneshot::channel();
     global::<Pending>().with(|pending| pending.set(Some(tx)));
-    show.post(
-        challenge.url(
-            crate::library::snapshot()["lang"]
-                .as_str()
-                .unwrap_or("zh-CN"),
-        ),
-    );
+    show.post(SIGN_IN.into());
     let timeout = std::pin::pin!(timer(Duration::from_secs(600)));
-    let query = match select(rx, timeout).await {
+    let data = match select(rx, timeout).await {
         Either::Left((response, _)) => response.map_err(|_| "auth.cancelled")?,
         Either::Right(_) => {
+            crate::sync::check_login(generation)?;
             cancel();
             return Err("auth.expired".into());
         }
     };
-    let code = challenge.code(&query)?;
-    request(
-        &[
-            ("grant_type", "authorization_code"),
-            ("redirect_uri", REDIRECT),
-            ("code", &code),
-            ("code_verifier", &challenge.verifier),
-        ],
-        None,
-    )
-    .await
+    let capture = complete(&data).await?;
+    vault::write(&capture.stored, generation).await?;
+    Ok(capture.session)
 }
 
-pub(crate) async fn refresh(grant: &Grant) -> Result<Tokens, String> {
-    request(
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &grant.refresh),
-        ],
-        Some(&grant.refresh),
-    )
-    .await
-}
-
-async fn request(fields: &[(&str, &str)], previous: Option<&str>) -> Result<Tokens, String> {
-    let body = form_urlencoded::Serializer::new(String::new())
-        .append_pair("client_id", CLIENT)
-        .append_pair("scope", SCOPE)
-        .extend_pairs(fields.iter().copied())
-        .finish();
-    let request =
-        HttpRequest::post(TOKEN, body).header("Content-Type", "application/x-www-form-urlencoded");
-    let (status, data) = http::send(request).await.map_err(|_| "auth.offline")?;
-    parse_tokens(status, &data, previous)
-}
-
-fn parse_tokens(status: u16, data: &Value, previous: Option<&str>) -> Result<Tokens, String> {
-    if !(200..300).contains(&status) {
-        let reason = match data["error"].as_str() {
-            Some(
-                "invalid_grant" | "interaction_required" | "login_required" | "consent_required",
-            ) => "auth.expired",
-            Some("access_denied") => "auth.denied",
-            Some("invalid_client" | "unauthorized_client" | "invalid_scope") => "auth.client",
-            _ if status == 429 || status >= 500 => "auth.offline",
-            _ => "auth.failed",
-        };
-        return Err(reason.into());
+async fn complete(data: &str) -> Result<auth::Capture, String> {
+    if let Ok(capture) = auth::parse(data, 120) {
+        return Ok(capture);
     }
-    let access = data["access_token"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("auth.failed")?;
-    let refresh = data["refresh_token"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .or(previous)
-        .ok_or("auth.failed")?;
-    Ok(Tokens {
-        access: access.into(),
-        refresh: refresh.into(),
+    let msa = auth::msa(data)?;
+    exchange(&msa.access, &msa.refresh).await
+}
+
+fn rps_ticket(access: &str) -> String {
+    if access.starts_with("t=") || access.starts_with("d=") {
+        access.to_owned()
+    } else {
+        format!("t={access}")
+    }
+}
+
+pub(crate) fn user_body(access: &str) -> Value {
+    json!({
+        "RelyingParty": "http://auth.xboxlive.com",
+        "TokenType": "JWT",
+        "Properties": {
+            "AuthMethod": "RPS",
+            "SiteName": "user.auth.xboxlive.com",
+            "RpsTicket": rps_ticket(access),
+        },
     })
+}
+
+pub(crate) fn xsts_body(user: &str, relying_party: &str) -> Value {
+    json!({
+        "RelyingParty": relying_party,
+        "TokenType": "JWT",
+        "Properties": {
+            "UserTokens": [user],
+            "SandboxId": "RETAIL",
+        },
+    })
+}
+
+async fn refresh_msa(refresh: &str) -> Result<auth::Msa, String> {
+    let body = format!(
+        "client_id={}&grant_type=refresh_token&scope={}&refresh_token={}",
+        http::encode(LIVE_CLIENT),
+        http::encode(LIVE_SCOPE),
+        http::encode(refresh)
+    );
+    let request = HttpRequest::post(LIVE_TOKEN, body.into_bytes())
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Accept", "application/json");
+    match http::send(request).await {
+        Ok((200..=299, data)) => {
+            let access = data["access_token"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or("auth.failed")?;
+            let next = data["refresh_token"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .unwrap_or(refresh);
+            Ok(auth::Msa {
+                access: access.to_owned(),
+                refresh: next.to_owned(),
+            })
+        }
+        Ok((400 | 401, _)) => Err("auth.expired".into()),
+        Ok((status, _)) => Err(format!("HTTP {status}")),
+        Err(_) => Err("auth.offline".into()),
+    }
+}
+
+async fn xbox_auth(url: &str, body: Value) -> Result<Value, String> {
+    let request = HttpRequest::post(url, body.to_string().into_bytes())
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .header("x-xbl-contract-version", "1");
+    match http::send(request).await {
+        Ok((200..=299, data)) => Ok(data),
+        Ok((401, _)) => Err("auth.xbox".into()),
+        Ok((status, _)) => Err(format!("HTTP {status}")),
+        Err(_) => Err("auth.offline".into()),
+    }
+}
+
+async fn exchange(access: &str, refresh: &str) -> Result<auth::Capture, String> {
+    let user = xbox_auth(USER_AUTH, user_body(access)).await?;
+    let token = user["Token"].as_str().ok_or("auth.xbox")?;
+    let xbl = xbox_auth(XSTS, xsts_body(token, XBL)).await?;
+    let mp = xbox_auth(XSTS, xsts_body(token, MP)).await.ok();
+    auth::from_tokens(&xbl, mp.as_ref(), refresh)
 }
 
 #[cfg(test)]

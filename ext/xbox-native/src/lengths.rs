@@ -10,7 +10,7 @@ use crate::ratings;
 
 #[derive(Clone, Default)]
 struct Queue {
-    token: Option<(String, Instant)>,
+    token: Option<(ratings::HltbAuth, Instant)>,
     next: Option<Instant>,
     cancelled: bool,
 }
@@ -46,23 +46,26 @@ pub(crate) async fn search(query: &str) -> Result<Value, String> {
     let queue = global::<Queue>();
     for attempt in 0..3 {
         wait_turn().await?;
-        let token = queue.get().token.filter(|(_, until)| *until > now());
-        let result = if let Some((token, _)) = token {
-            ratings::hltb_search(query, &token).await
+        let cached = queue.get().token.filter(|(_, until)| *until > now());
+        let mut sessioned = cached.is_some();
+        let result = if let Some((auth, _)) = cached {
+            ratings::hltb_search(query, &auth).await
         } else {
             match ratings::hltb_init().await {
-                Ok(token) => {
+                Ok(auth) => {
+                    sessioned = true;
                     queue.update(|q| {
-                        q.token = Some((token.clone(), now() + Duration::from_secs(900)))
+                        q.token = Some((auth.clone(), now() + Duration::from_secs(900)))
                     });
                     wait_turn().await?;
-                    ratings::hltb_search(query, &token).await
+                    ratings::hltb_search(query, &auth).await
                 }
                 Err(error) => Err(error),
             }
         };
         match result.as_ref().map_err(String::as_str) {
             Err("HTTP 401") if attempt < 2 => queue.update(|q| q.token = None),
+            Err("HTTP 403") if attempt < 2 && sessioned => queue.update(|q| q.token = None),
             Err("HTTP 429") if attempt < 2 => {
                 queue.update(|q| q.next = Some(now() + Duration::from_secs(30)))
             }

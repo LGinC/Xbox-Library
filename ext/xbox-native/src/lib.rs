@@ -20,6 +20,7 @@ mod scores;
 mod summary;
 mod sync;
 mod trends;
+mod urls;
 mod vault;
 mod xbox;
 

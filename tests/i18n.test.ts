@@ -15,6 +15,9 @@ test("NSH locale changes format scores and preserve unknown Metacritic genres", 
   setLocale("tr");
   expect(nf(8.5, 1)).toBe("8,5");
   expect(genreName("Action")).toBe("Aksiyon");
+  expect(genreName("Console")).toBe("Konsol");
+  setLocale("zh-CN");
+  expect(genreName("Console")).toBe("主机");
   expect(genreName("New genre")).toBe("New genre");
   setLocale(null);
 });

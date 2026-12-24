@@ -9,6 +9,22 @@ use crate::{lengths, library, matching};
 const DAY: i64 = 86_400_000;
 const WORKERS: usize = 5;
 
+#[derive(JsObject)]
+pub struct ScoreProgress {
+    mc: usize,
+    mc_total: usize,
+    hl: usize,
+    hl_total: usize,
+    denied: bool,
+}
+
+#[derive(JsObject)]
+pub struct ScoreResult {
+    stopped: bool,
+    denied: bool,
+    errors: usize,
+}
+
 struct Job {
     id: String,
     name: String,
@@ -97,15 +113,15 @@ impl Scores {
     pub async fn refresh(
         force: bool,
         selected: Option<String>,
-        progress: Callback<Value>,
-    ) -> Result<Value, String> {
+        progress: Callback<ScoreProgress>,
+    ) -> Result<Option<ScoreResult>, String> {
         let mut data = library::snapshot();
         if !force && data["settings"]["online"] == false {
-            return Ok(Value::Null);
+            return Ok(None);
         }
         let jobs = plan(&data, force, selected.as_deref(), unix_ms() as i64);
         if jobs.is_empty() {
-            return Ok(Value::Null);
+            return Ok(None);
         }
         invalidate();
         let generation = global::<Run>().with(|r| r.0);
@@ -119,9 +135,13 @@ impl Scores {
         let (mut denied, mut timing) = (false, false);
         let mut tasks = FuturesUnordered::new();
         loop {
-            progress.post(
-                json!({"mc":done,"mcTotal":mc_total,"hl":timed,"hlTotal":h_total,"denied":denied}),
-            );
+            progress.post(ScoreProgress {
+                mc: done,
+                mc_total,
+                hl: timed,
+                hl_total: h_total,
+                denied,
+            });
             if lengths::cancelled() {
                 break;
             }
@@ -166,7 +186,7 @@ impl Scores {
             }
         }
         if global::<Run>().with(|r| r.0 != generation) {
-            return Ok(Value::Null);
+            return Ok(None);
         }
         let stopped = lengths::cancelled();
         data["sync"] = library::snapshot()["sync"].take();
@@ -181,7 +201,11 @@ impl Scores {
             .count();
         let changes = json!({"mc":data["mc"],"hltb":data["hltb"],"sync":data["sync"]});
         library::patch(changes)?;
-        Ok(json!({"stopped":stopped,"denied":denied,"errors":errors}))
+        Ok(Some(ScoreResult {
+            stopped,
+            denied,
+            errors,
+        }))
     }
 }
 

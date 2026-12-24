@@ -8,11 +8,12 @@ import process from "process";
 import { join } from "path";
 import { Library, Xbox, Scores } from "xbox-native";
 import { index, positions, query, subscribe, type Game } from "./core/state";
-import { csvLabels, progressLabel, resultLabel, syncLabel, type Progress, type Result, type Sync } from "./services/labels";
+import { csvLabels, progressLabel, resultLabel, syncLabel } from "./services/labels";
 
 export const languages = Object.fromEntries(availableLocales().map(tag => [tag, t("language.name", { locale: tag })]));
 export const dialog = signal("");
 export const selected = signal("");
+export const lengthDraft = signal<Record<string, string> | null>(null);
 export const busy = signal("");
 export const status = signal("");
 export const error = signal("");
@@ -36,12 +37,14 @@ export function close() {
   }
   dialog.set("");
   selected.set("");
+  lengthDraft.set(null);
 }
 export function show(name: string) {
   error.set("");
   dialog.set(name);
 }
 export function details(g: Game) {
+  lengthDraft.set(null);
   selected.set(g.id);
   show("details");
 }
@@ -56,10 +59,10 @@ export const switchPage = (view: string) => preference("view", view);
 export const resetFilters = () => preference("filters", {}, () => query.set(""));
 export const setLanguage = (lang: string) => preference("lang", lang, () => translateGames());
 
-async function translateGames(force = false) {
+async function translateGames(force = false, notice = "") {
   try {
     const warning = await Xbox.localize(force);
-    if (warning) status.set(t(warning as TranslationKey));
+    if (warning) status.set(notice + t(warning as TranslationKey));
   } catch (e) { fail(e); }
 }
 export async function start() {
@@ -70,17 +73,16 @@ export async function start() {
   } catch (e) { fail(e); }
 }
 
-export function updateScores(all = true, game?: Game) {
+export function updateScores(all = true, game?: Game, notice = "") {
   if (busy()) return;
   busy.set("scores");
   return attempt(async () => {
     try {
-      const result = await Scores.refresh(all, game?.id ?? null, value => {
-        const progress = value as Progress;
-        status.set(progressLabel(progress));
-      }) as Result | null;
+      const result = await Scores.refresh(all, game?.id ?? null, progress => {
+        status.set(notice + progressLabel(progress));
+      });
       if (result) {
-        status.set(resultLabel(result));
+        status.set(notice + resultLabel(result));
       }
     } finally { busy.set(""); }
   });
@@ -93,6 +95,7 @@ export function connect() {
   busy.set("xbox");
   status.set(t("authorizing"));
   return attempt(async () => {
+    let notice = "";
     try {
       const result = await Xbox.connect(url => {
         loginUrl.set(url);
@@ -101,9 +104,11 @@ export function connect() {
           if (dialog() === "xbox") dialog.set("");
           status.set(t("sync.played"));
         }
-      }) as Sync;
-      status.set(syncLabel(result));
-      translateGames(true);
+      });
+      const label = syncLabel(result);
+      if (!result.purchases) notice = label + " ";
+      status.set(label);
+      translateGames(true, notice);
     } catch (e) {
       status.set("");
       throw e;
@@ -112,7 +117,7 @@ export function connect() {
       loginUrl.set("");
       busy.set("");
     }
-    updateScores(false);
+    updateScores(false, undefined, notice);
   });
 }
 
@@ -124,8 +129,8 @@ export function signOut() {
   });
 }
 
-export async function navigateLogin(url: string) {
-  if (await Xbox.navigate(url)) loginUrl.set("");
+export async function captureSession(data: string) {
+  if (await Xbox.submit(data)) loginUrl.set("");
 }
 
 export function loginFailed(code?: string) {

@@ -1,7 +1,7 @@
 import { Image, safeArea, Scroll, signal, Text, View, WebView, windowSize } from "nsh";
 import { state, games } from "../core/state";
 import { t } from "nsh/i18n";
-import { add, busy, connect, loginFailed, loginUrl, navigateLogin, restore } from "../store";
+import { add, busy, captureSession, connect, loginFailed, loginUrl, restore } from "../store";
 import { Action, Caption, compact, Field, primary, Heading, Icon, pad, Toggle, wide } from "../ui/controls";
 import lookout from "../../assets/lookout.png";
 
@@ -21,6 +21,21 @@ export function Manual() {
   </View>;
 }
 
+const CAPTURE = `(function(){
+  const send = () => {
+    const params = new URLSearchParams((location.hash || location.search).replace(/^[#?]/, ""));
+    const error = params.get("error");
+    const access = params.get("access_token");
+    const refresh = params.get("refresh_token");
+    const tok = error ? JSON.stringify({ error })
+      : access && refresh ? JSON.stringify({ access_token: access, refresh_token: refresh })
+      : null;
+    if (tok && window.nsh) window.nsh.postMessage(tok);
+  };
+  send();
+  addEventListener("hashchange", send);
+})();`;
+
 export function Connect() {
   const loaded = signal(false);
   return <View class="gap-3">
@@ -29,8 +44,9 @@ export function Connect() {
       height: Math.max(160, Math.min(550, windowSize().height - safeArea().top - safeArea().bottom - 230)),
     }}>
       {!loaded() && <Caption text={t("authorizing")} />}
-      <WebView testID="microsoft-login" class="absolute inset-0 w-full h-full" incognito src={loginUrl()}
-        onLoadStart={e => navigateLogin(e.url)} onNavigationStateChange={e => navigateLogin(e.url)}
+      <WebView testID="microsoft-login" class="absolute inset-0 w-full h-full" src={loginUrl()}
+        injectedJavaScript={CAPTURE}
+        onMessage={e => captureSession(e.data)}
         onLoad={() => loaded.set(true)}
         onError={e => loginFailed(e.code)} />
     </View>}
