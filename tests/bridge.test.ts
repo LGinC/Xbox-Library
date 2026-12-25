@@ -1,8 +1,13 @@
-import { expect, test } from "nsh/test";
+import { beforeEach, expect, test } from "nsh/test";
+import { Storage } from "nsh";
 import { Library } from "xbox-native";
-import { subscribe, state, positions, index } from "../src/core/state";
+import { subscribe, state, positions, index, games, query } from "../src/core/state";
 import { csvLabels } from "../src/services/labels";
 import type { Summary } from "../src/services/report";
+import { edit, preference } from "../src/store";
+import { settingsDraft } from "../src/pages/Panels";
+
+beforeEach(async () => { await Storage.setItem("test.redb", "memory"); });
 
 const backup = JSON.stringify({ app: "xbox-metacritic", format: 1, data: {
   games: [
@@ -74,6 +79,92 @@ test("name sorting uses the translated title and changing a view keeps the libra
   expect(order()).toEqual([0]);
   await Library.edit("add", { text: "Hades", append: true, online: false });
   expect(order()).toEqual([3, 2, 1, 0]);
+});
+
+test("single-game edits preserve other game references and update filtered sorting", async () => {
+  await Library.restore(backup);
+  await Library.preference("sort", { key: "mine_rating", dir: "desc" });
+  await Library.preference("view", "later");
+  query.set("");
+  await subscribe();
+  const first = index();
+  const before = games();
+  expect(positions()).toEqual([0]);
+
+  await Library.edit("toggle", { id: "b", key: "later" });
+  const toggled = games();
+  expect(toggled[0] === before[0]).toBe(true);
+  expect(toggled[1] === before[1]).toBe(false);
+  expect(toggled[2] === before[2]).toBe(true);
+  expect(!!toggled[1].mark?.later).toBe(true);
+  expect(before[1].mark?.later).toBe(undefined);
+  expect(positions()).toEqual([0, 1]);
+  expect((first.summary(false) as Summary).later).toBe(1);
+
+  await Library.edit("rate", { id: "b", rating: 9 });
+  const rated = games();
+  expect(rated[0] === toggled[0]).toBe(true);
+  expect(rated[1] === toggled[1]).toBe(false);
+  expect(rated[2] === toggled[2]).toBe(true);
+  expect(rated[1].mark?.rating).toBe(9);
+  expect(toggled[1].mark?.rating).toBe(undefined);
+  expect(positions()).toEqual([1, 0]);
+
+  const order = positions();
+  await Library.edit("note", { id: "c", note: "first" });
+  await Library.edit("note", { id: "b", note: "second" });
+  const latest = games();
+  expect(latest[0] === rated[0]).toBe(true);
+  expect(positions() === order).toBe(true);
+  expect(latest[1].mark?.note).toBe("second");
+  expect(latest[2].mark?.note).toBe("first");
+  expect(rated[1].mark?.note).toBe(undefined);
+  expect(positions()).toEqual([1, 0]);
+  expect((first.summary(false) as Summary).later).toBe(1);
+});
+
+test("a second toggle uses the pending choice before the first write can run", async () => {
+  await Library.restore(backup);
+  await subscribe();
+  const { setting, setPref } = settingsDraft();
+  const first = setPref("rule", !setting("rule"));
+  expect(setting("rule")).toBe(false);
+  expect(state().settings.rule).toBe(true);
+  const second = setPref("rule", !setting("rule"));
+  expect(setting("rule")).toBe(true);
+  await Promise.all([first, second]);
+  expect(state().settings.rule).toBe(true);
+  await setPref("minPct", 101);
+  expect(setting("minPct")).toBe(state().settings.minPct);
+});
+
+test("a preference following queued edits observes the latest saved note", async () => {
+  await Library.restore(backup);
+  const writes = ["a", "ab", "abc"].map(note => edit("note", { id: "a", note }));
+  await preference("view", "stats");
+  const saved = JSON.parse(await Library.backup()).data;
+  await Promise.all(writes);
+  expect(saved.marks.a.note).toBe("abc");
+  expect(saved.view).toBe("stats");
+});
+
+test("rapid notes and preference changes save the last input in order", async () => {
+  await Library.restore(backup);
+  await subscribe();
+  const before = games();
+  await Promise.all([
+    edit("note", { id: "a", note: "try" }),
+    preference("layout", "grid"),
+    edit("note", { id: "a", note: "try b" }),
+    edit("rate", { id: "a", rating: 9 }),
+    preference("layout", "list"),
+    edit("note", { id: "a", note: "try bow" }),
+  ]);
+  expect(games()[1] === before[1]).toBe(true);
+  expect(games()[0].mark?.note).toBe("try bow");
+  const saved = JSON.parse(await Library.backup()).data;
+  expect(saved.marks.a).toEqual({ later: 1, rating: 9, note: "try bow" });
+  expect(saved.layout).toBe("list");
 });
 
 test("the CSV uses the visible ordering and translated labels, with formula-safe notes", async () => {

@@ -1,9 +1,10 @@
-import { Image, safeArea, Scroll, signal, Text, View, WebView, windowSize } from "nsh";
-import { state, games } from "../core/state";
+import { Image, openUrl, Scroll, signal, Text, View } from "nsh";
+import { state, hasGames } from "../core/state";
 import { t } from "nsh/i18n";
-import { add, busy, captureSession, connect, loginFailed, loginUrl, restore } from "../store";
+import { SIGN_IN } from "../core/urls";
+import { add, attempt, busy, connect, deviceCode, restore } from "../store";
 import { Action, Caption, compact, Field, primary, Heading, Icon, pad, Toggle, wide } from "../ui/controls";
-import lookout from "../../assets/lookout.png";
+import lookout from "../../assets/lookout.webp";
 
 export function Manual() {
   const titles = signal("");
@@ -12,7 +13,7 @@ export function Manual() {
   return <View class="gap-4">
     <Caption text={t("offline")} />
     <Field id="titles" label={t("setup.manualTitle")} hint={"Forza Horizon 5\nHalo Infinite\nHades"} value={titles()} edit={titles.set} lines={136} />
-    {games().length > 0 && <Toggle label={t("setup.append")} checked={append()} tap={() => append.set(!append())} />}
+    {hasGames() && <Toggle label={t("setup.append")} checked={append()} tap={() => append.set(!append())} />}
     <View class={compact() ? "gap-3" : "flex-row flex-wrap gap-3 items-center justify-between"}>
       <Toggle label={t("source")} checked={online()} tap={() => online.set(!online())} />
       <Action label={t("importTitle")} icon="plus" primary disabled={!titles().trim() || !!busy()} id="submit"
@@ -21,35 +22,14 @@ export function Manual() {
   </View>;
 }
 
-const CAPTURE = `(function(){
-  const send = () => {
-    const params = new URLSearchParams((location.hash || location.search).replace(/^[#?]/, ""));
-    const error = params.get("error");
-    const access = params.get("access_token");
-    const refresh = params.get("refresh_token");
-    const tok = error ? JSON.stringify({ error })
-      : access && refresh ? JSON.stringify({ access_token: access, refresh_token: refresh })
-      : null;
-    if (tok && window.nsh) window.nsh.postMessage(tok);
-  };
-  send();
-  addEventListener("hashchange", send);
-})();`;
-
 export function Connect() {
-  const loaded = signal(false);
-  return <View class="gap-3">
-    <Caption text={t(loginUrl() ? "accountHelp" : "authorizing")} />
-    {!!loginUrl() && <View class="justify-center items-center" style={{
-      height: Math.max(160, Math.min(550, windowSize().height - safeArea().top - safeArea().bottom - 230)),
-    }}>
-      {!loaded() && <Caption text={t("authorizing")} />}
-      <WebView testID="microsoft-login" class="absolute inset-0 w-full h-full" src={loginUrl()}
-        injectedJavaScript={CAPTURE}
-        onMessage={e => captureSession(e.data)}
-        onLoad={() => loaded.set(true)}
-        onError={e => loginFailed(e.code)} />
-    </View>}
+  return <View class="gap-4">
+    <Caption text={t("accountHelp")} />
+    <View class="rounded-xl bg-muted items-center py-5">
+      <Text role="status" testID="device-code" class="text-foreground font-bold" style={{ fontSize: 32 }}>{deviceCode()}</Text>
+    </View>
+    <Action id="open-microsoft" primary label="microsoft.com/link" tap={() => attempt(() => openUrl(SIGN_IN))} />
+    <Caption text={t("auth.waiting")} />
   </View>;
 }
 
@@ -63,7 +43,7 @@ export function Welcome() {
           <Text role="header" class="font-bold text-foreground" style={{ fontSize: wide() ? 34 : 24 }}>{t("welcome")}</Text>
           <Text class="text-secondary-foreground" style={{ fontSize: wide() ? 16 : 14 }}>{t("intro")}</Text>
           <View class="flex-row flex-wrap gap-3 mt-3">
-            <Action icon="pad" label={t("setup.connect")} primary disabled={!!busy()} tap={connect} />
+            <Action icon="pad" label={t("setup.connect")} primary tap={connect} />
             {wide() && <Action icon="restore" label={t("restore")} tap={restore} />}
           </View>
         </View>

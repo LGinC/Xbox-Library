@@ -1,10 +1,12 @@
 import { expect, open, test } from "nsh/test";
 
+import { auth, deviceCode } from "./fixtures/xbox";
+
 for (const platform of ["ios", "android"] as const) {
   const width = platform === "ios" ? 390 : 360;
   const height = platform === "ios" ? 844 : 740;
   const safeArea = platform === "ios" ? { top: 47, bottom: 24 } : { top: 35, bottom: 48 };
-  const device = { platform, width, height, safeArea };
+  const device = { platform, width, height, safeArea, network: { [deviceCode]: auth[deviceCode] } };
 
   test(`${platform} keeps sign-in and library actions inside the safe area`, async () => {
     const app = await open("../App.tsx", device);
@@ -17,8 +19,9 @@ for (const platform of ["ios", "android"] as const) {
     visible("settings");
     await app.press("连接 Xbox");
     visible("close");
-    visible("microsoft-login");
-    expect(app.layout("id:microsoft-login")!.width >= 310).toBe(true);
+    await app.waitFor("id:device-code");
+    visible("device-code");
+    visible("open-microsoft");
     await app.press("id:close");
     expect(app.storage()["xbox.xbl"]).toBe(undefined);
     await app.press("查询 Metacritic 评分和 HowLongToBeat 时长");
@@ -33,9 +36,11 @@ for (const platform of ["ios", "android"] as const) {
     await app.press("id:close");
     await app.press("id:settings");
     await app.press("连接 Xbox");
-    visible("microsoft-login");
+    await app.waitFor("id:device-code");
+    visible("device-code");
+    visible("open-microsoft");
     await app.press("id:close");
-    expect(app.requests().length).toBe(0);
+    expect(app.requests().map(r => r.url)).toEqual([deviceCode.slice(5), deviceCode.slice(5)]);
   });
 }
 
@@ -44,7 +49,7 @@ test("mobile exports send the generated file to the system share sheet", async (
   const written: string[] = [];
   const shared: string[] = [];
   const app = await open("../App.tsx", {
-    platform: "android", width: 390, height: 844, storage: { library },
+    platform: "android", width: 390, height: 844, storage: { testLibrary: library },
     modules: {
       process: { default: { dataDir: "/app" } },
       "fs/promises": { writeFile: (path: string) => written.push(path) },

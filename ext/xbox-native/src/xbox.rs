@@ -1,15 +1,89 @@
-use std::collections::HashSet;
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::OnceLock,
+};
 
-use nsh_core::prelude::HttpRequest;
+use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+use nsh_core::prelude::{Callback, HttpRequest};
+use regex::Regex;
 use serde_json::{Map, Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     auth::Session,
-    http, truthy,
-    urls::{COLLECTIONS_QUERY, DISPLAY_CATALOG, PLAY, PLAY_REFERER, TITLEHUB, USERSTATS_BATCH},
+    backcompat, http, merge,
+    sync::{SyncProgress, report},
+    truthy,
+    urls::{COLLECTIONS_QUERY, DISPLAY_CATALOG, PLAY, PLAY_REFERER},
 };
 
 const MARKET: &str = "US";
+
+// shortcut: both generations share the 360 package prefix, update these Store IDs when the original Xbox catalog expands.
+const ORIGINAL_XBOX: &[&str] = &[
+    "9MX4QJ415BCV",
+    "9MZ08F46GC5Z",
+    "9MZ93MFG08SR",
+    "9N0RPHXHHM4T",
+    "9N167659F1GG",
+    "9N2KKPLP5G0G",
+    "9N51S9QZMSB6",
+    "9NFC6HB55Z2G",
+    "9NH8V72VTJ5K",
+    "9NJBX726M8J9",
+    "9NKMR9BW2G2K",
+    "9NLQMZP1CVTV",
+    "9NM7PHG3FH42",
+    "9NN3VX0L45VL",
+    "9NP7Q2SSS81W",
+    "9NTGH3ZZ3PX3",
+    "9P3L7ZQDFJS5",
+    "9P8MQ0X518GC",
+    "9PF8WJTVFDFL",
+    "9PGJX8S0ZXD9",
+    "9PHCKKLP981Q",
+    "9PMVZJS9ZBV0",
+    "BPF0679N8FFN",
+    "BPK3L1W8N5GW",
+    "BPV56ZX2B8PJ",
+    "BQ4GD4LDGLTB",
+    "BQR5K462GR3M",
+    "BRG51C5MWFSG",
+    "BRJB0RMH33T2",
+    "BS7CR1KN2W1H",
+    "BS7SQNNRB28W",
+    "BS8LFD7729CL",
+    "BSRKCPSS0QTD",
+    "BT3QT07V2TGC",
+    "BTCS0LP052HL",
+    "BTFJZ37GDLKK",
+    "BTHC2G28X9H4",
+    "BVFB8CBS75R6",
+    "BW1PR6CD4S5Z",
+    "BW6GCCJ41VM6",
+    "BWV6WF6XMFZX",
+    "BX3K6CDNQK97",
+    "BX5CP6DSFW55",
+    "BXV0G44K5JVM",
+    "BXVCFBJBNS17",
+    "BZSWRLXJM182",
+    "C01MSK2X5HPQ",
+    "C02H769DRLQX",
+    "C0KB8NGFN0TS",
+    "C12N0W3G401J",
+    "C17KKS83S9GS",
+    "C2P985H1H42H",
+    "C3BGK0R0KP38",
+    "C3DR0Z8LB53L",
+    "C3LNP2Q4422J",
+    "C3R4Z5101DZ4",
+    "C40FNR9XDVK5",
+    "C46H5R7GT7X9",
+    "C4B8XR1LCXR5",
+    "C4HZPD19R8B8",
+    "C4ZP7QZGKC7D",
+    "C5HHPG1TXDNG",
+];
 
 fn site(request: HttpRequest) -> HttpRequest {
     request
@@ -17,43 +91,38 @@ fn site(request: HttpRequest) -> HttpRequest {
         .header("Referer", PLAY_REFERER)
 }
 
-fn live(request: HttpRequest, authorization: &str) -> HttpRequest {
-    site(request)
-        .header("Authorization", authorization)
-        .header("x-xbl-contract-version", "2")
-        .header("Accept", "application/json")
+pub(crate) fn store_request(
+    request: HttpRequest,
+    session: &Session,
+) -> Result<HttpRequest, String> {
+    let mut bytes = [0; 12];
+    getrandom::fill(&mut bytes).map_err(|_| "auth.start")?;
+    Ok(site(request)
+        .header("Authorization", &session.mp)
+        .header("MS-CV", format!("{}.1", STANDARD_NO_PAD.encode(bytes)))
+        .header("Accept", "application/json"))
 }
 
-async fn xbox_json(request: HttpRequest) -> Result<Value, String> {
+pub(crate) async fn xbox_json(request: HttpRequest) -> Result<Value, String> {
     match http::json(request).await {
+        Err(reason) if matches!(reason.as_str(), "Invalid JSON response" | "HTTP 206") => {
+            Err("sync.incomplete".into())
+        }
         Err(reason) if !reason.starts_with("HTTP ") => Err("auth.offline".into()),
         result => result,
     }
 }
 
-fn string(value: &Value) -> String {
-    value
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| value.to_string())
-}
-
-fn number(value: &Value) -> Value {
-    let parsed = value
-        .as_f64()
-        .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
-        .unwrap_or(0.0);
-    if !parsed.is_finite() {
-        json!(0)
-    } else if parsed.fract() == 0.0 && parsed >= i64::MIN as f64 && parsed < i64::MAX as f64 {
-        json!(parsed as i64)
-    } else {
-        json!(parsed)
-    }
-}
-
 fn array(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+
+fn catalog_objects(value: &Value) -> Result<&[Value], String> {
+    match value {
+        Value::Null => Ok(&[]),
+        Value::Array(items) if items.iter().all(Value::is_object) => Ok(items),
+        _ => Err("sync.incomplete".into()),
+    }
 }
 
 fn first<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
@@ -62,66 +131,70 @@ fn first<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
         .find(|value| truthy(value))
 }
 
-fn parse_titles(response: &Value) -> Result<Value, String> {
-    let titles = response
-        .get("titles")
-        .or_else(|| {
-            response
-                .get("content")
-                .and_then(|content| content.get("titles"))
-        })
-        .or_else(|| response.is_array().then_some(response))
-        .and_then(Value::as_array)
-        .ok_or("Xbox title history is missing titles")?;
-    Ok(Value::Array(titles.iter().filter_map(|title| {
-        let name = title.get("name").filter(|value| truthy(value))?;
-        let achievement = title.get("achievement").filter(|value| truthy(value));
-        Some(json!({
-            "id": string(first(title, &["titleId", "modernTitleId", "pfn", "name"]).unwrap_or(name)),
-            "name": name,
-            "type": first(title, &["type"]),
-            "devices": title.get("devices").and_then(Value::as_array).cloned().unwrap_or_default(),
-            "img": first(title, &["displayImage"]),
-            "lastPlayed": title.get("titleHistory").and_then(|history| first(history, &["lastTimePlayed"])),
-            "gamePass": title.get("gamePass").and_then(|pass| pass.get("isGamePass")).is_some_and(truthy),
-            "progress": achievement.and_then(|ach| ach.get("progressPercentage")),
-            "ach": achievement.map(|ach| json!({
-                "cur": number(&ach["currentAchievements"]),
-                "total": number(&ach["totalAchievements"]),
-                "gs": number(&ach["currentGamerscore"]),
-                "gsTotal": number(&ach["totalGamerscore"]),
-            })),
-        }))
-    }).collect()))
+pub(crate) fn product_id(value: &Value) -> Result<String, String> {
+    value
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(str::to_ascii_uppercase)
+        .ok_or_else(|| "sync.incomplete".into())
 }
 
-fn parse_collection(items: &[Value]) -> Vec<Value> {
-    let mut seen = HashSet::new();
-    items
-        .iter()
-        .filter_map(|item| {
-            if item["productKind"] != "Game"
-                || item["status"] != "Active"
-                || item["isTrial"] == true
-                || item["skuType"] == "Trial"
-            {
-                return None;
-            }
-            let id = item
-                .get("productId")
-                .filter(|value| truthy(value))
-                .map(string)?
-                .to_uppercase();
-            if id.starts_with("CFQ7TTC0") || !seen.insert(id.clone()) {
-                return None;
-            }
-            Some(json!({
-                "productId": id,
-                "acquired": first(item, &["acquiredDate"]),
-                "titleId": first(item, &["productTitleId"]).map(string),
-            }))
-        })
-        .collect()
+pub(crate) fn sku_id(value: &Value) -> Result<Option<String>, String> {
+    if value.is_null() || value == "" {
+        return Ok(None);
+    }
+    product_id(value).map(Some)
+}
+
+fn collect_page(
+    grants: &mut Map<String, Value>,
+    response: &Value,
+) -> Result<Option<String>, String> {
+    let items = response["items"].as_array().ok_or("sync.incomplete")?;
+    for item in items {
+        let kind = item["productKind"].as_str().ok_or("sync.incomplete")?;
+        if !matches!(kind, "Game" | "Durable" | "Consumable")
+            || item["status"].as_str().ok_or("sync.incomplete")? != "Active"
+            || item["isTrial"] == true
+            || item["isDemo"] == true
+            || matches!(
+                item["skuType"].as_str(),
+                Some("Trial" | "Demo" | "Subscription")
+            )
+            || matches!(
+                item["acquisitionType"].as_str(),
+                Some("Recurring" | "GamePass")
+            )
+            || item["isGamePass"] == true
+        {
+            continue;
+        }
+        let id = product_id(&item["productId"])?;
+        if id.starts_with("CFQ7TTC0") {
+            continue;
+        }
+        let gold = item["licensingRequired"] == true;
+        if grants
+            .get(&id)
+            .is_some_and(|prior| prior["gold"] != true || gold)
+        {
+            continue;
+        }
+        grants.insert(
+            id,
+            json!({
+                "kind":kind, "gold":gold,
+                "titleId":crate::history::title_id(&item["productTitleId"]),
+                "acquired":item["acquiredDate"].as_str(),
+            }),
+        );
+    }
+    match &response["continuationToken"] {
+        Value::Null => Ok(None),
+        Value::String(s) if s.is_empty() => Ok(None),
+        Value::String(s) => Ok(Some(s.clone())),
+        _ => Err("sync.incomplete".into()),
+    }
 }
 
 fn image(images: &Value) -> Option<String> {
@@ -150,7 +223,7 @@ fn image(images: &Value) -> Option<String> {
     None
 }
 
-fn locale_parts(locale: &str) -> Option<(String, String)> {
+pub(crate) fn locale_parts(locale: &str) -> Option<(String, String)> {
     let parts: Vec<_> = locale.split('-').collect();
     let language = parts.first()?.to_ascii_lowercase();
     if !(2..=8).contains(&language.len())
@@ -196,6 +269,62 @@ fn locale_parts(locale: &str) -> Option<(String, String)> {
     Some((language, script))
 }
 
+pub(crate) fn supported_language<'a>(languages: &Value, locale: &'a str) -> Option<&'a str> {
+    // Related languages are a reading hint only. Never use them to select store translations.
+    const RELATED: &[&[&str]] = &[
+        &["tr", "az"],
+        &["cs", "sk"],
+        &["id", "ms"],
+        &["bs", "hr", "sr"],
+        &["no", "nb", "nn", "da", "sv"],
+    ];
+    let tags = languages.as_array().filter(|tags| !tags.is_empty())?;
+    let (language, script) = locale_parts(locale)?;
+    let related = RELATED
+        .iter()
+        .find(|group| group.contains(&language.as_str()));
+    let mut alternative = None;
+    for tag in tags.iter().filter_map(Value::as_str) {
+        let base = tag.split('-').next().unwrap_or_default();
+        if base.eq_ignore_ascii_case(&language) {
+            if let Some((_, available)) = locale_parts(tag) {
+                if available == script {
+                    return Some(locale);
+                }
+                if language == "zh" {
+                    alternative = match available.as_str() {
+                        "hant" => Some("zh-Hant"),
+                        "hans" => Some("zh-Hans"),
+                        _ => alternative,
+                    };
+                }
+            }
+        } else if alternative.is_none()
+            && let Some(group) = related
+            && let Some(&code) = group.iter().find(|code| code.eq_ignore_ascii_case(base))
+            && locale_parts(tag).is_some_and(|(_, available)| available == script)
+        {
+            alternative = Some(code);
+        }
+    }
+    alternative
+}
+
+fn sku_languages(sku: &Value) -> BTreeSet<String> {
+    let declared = array(&sku["MarketProperties"])
+        .iter()
+        .flat_map(|market| array(&market["SupportedLanguages"]));
+    let packaged = array(&sku["Properties"]["Packages"])
+        .iter()
+        .flat_map(|package| array(&package["Languages"]));
+    declared
+        .chain(packaged)
+        .filter_map(Value::as_str)
+        .map(|tag| tag.trim().to_ascii_lowercase().replace('_', "-"))
+        .filter(|tag| tag != "neutral" && locale_parts(tag).is_some())
+        .collect()
+}
+
 fn has_script(value: &str, script: &str) -> bool {
     value.chars().any(|character| {
         let value = character as u32;
@@ -234,34 +363,169 @@ fn has_script(value: &str, script: &str) -> bool {
     })
 }
 
+fn platforms(product: &Value, skus: &[Value]) -> Vec<&'static str> {
+    let properties = &product["Properties"];
+    let original = product["ProductId"].as_str().is_some_and(|id| {
+        ORIGINAL_XBOX
+            .iter()
+            .any(|known| id.eq_ignore_ascii_case(known))
+    });
+    if !original
+        && properties["PackageFamilyName"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("Xbox360BackwardCompatibil."))
+    {
+        return vec!["Xbox360"];
+    }
+    let mut windows = false;
+    let mut xbox = false;
+    for dependency in skus
+        .iter()
+        .filter(|v| v["Sku"]["Properties"]["IsTrial"] != true)
+        .flat_map(|v| array(&v["Sku"]["Properties"]["Packages"]))
+        .flat_map(|p| array(&p["PlatformDependencies"]))
+    {
+        match dependency["PlatformName"].as_str() {
+            Some("Windows.Desktop" | "Windows.Universal") => windows = true,
+            Some("Windows.Xbox") => xbox = true,
+            _ => (),
+        }
+    }
+    let mut devices = Vec::new();
+    if windows {
+        devices.push("PC");
+    }
+    if original {
+        devices.push("XboxOriginal");
+    } else if xbox {
+        let generations = array(&properties["XboxConsoleGenCompatible"]);
+        let one = generations.iter().any(|v| v == "ConsoleGen8");
+        let series = generations.iter().any(|v| v == "ConsoleGen9");
+        if one {
+            devices.push("XboxOne");
+        }
+        if series {
+            devices.push("XboxSeries");
+        }
+        if !one && !series {
+            devices.push("Xbox");
+        }
+    }
+    devices
+}
+
+pub(crate) fn localized_property<'a>(
+    props: &'a [Value],
+    locale: &str,
+    target: &(String, String),
+) -> Option<&'a Value> {
+    props
+        .iter()
+        .find(|property| {
+            property["Language"]
+                .as_str()
+                .is_some_and(|language| language.eq_ignore_ascii_case(locale))
+        })
+        .or_else(|| {
+            props.iter().find(|property| {
+                property["Language"]
+                    .as_str()
+                    .and_then(locale_parts)
+                    .as_ref()
+                    == Some(target)
+            })
+        })
+}
+
+fn looks_like_description(text: &str) -> bool {
+    // shortcut: ShortTitle can contain ad copy, use a dedicated localized name if the catalog adds one.
+    static PROSE: OnceLock<Regex> = OnceLock::new();
+    let prose = PROSE.get_or_init(|| {
+        Regex::new(
+            r"(?x) [\r\n\x85\p{Zl}\p{Zp}]
+                 | \p{Sentence_Terminal}[\p{Pe}\p{Pf}]*$
+                 | \p{Nd}\s*[\p{Dash}~～〜]\s*\p{Nd}",
+        )
+        .unwrap()
+    });
+    let text = text.trim();
+    text.chars().count() > 64 || text.split_whitespace().count() > 10 || prose.is_match(text)
+}
+
+// Short game names are often mentioned verbatim in the store description.
+const MIN_EXCERPT: usize = 10;
+
+fn excerpt_chars(text: &str) -> impl Iterator<Item = char> {
+    text.nfkc()
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
+}
+
+pub(crate) fn needs_title_check(name: &str, lang: &str) -> bool {
+    locale_parts(lang).is_some_and(|(_, script)| has_script(name, &script))
+        && (looks_like_description(name) || excerpt_chars(name).nth(MIN_EXCERPT - 1).is_some())
+}
+
+fn description_excerpt(property: &Value, short: &str) -> bool {
+    let title: Vec<_> = excerpt_chars(short).collect();
+    if title.len() < MIN_EXCERPT {
+        return false;
+    }
+    let mut descriptions = ["ShortDescription", "ProductDescription"]
+        .into_iter()
+        .filter_map(|key| property[key].as_str());
+    static QUOTED: OnceLock<Regex> = OnceLock::new();
+    let quoted = QUOTED.get_or_init(|| {
+        Regex::new(r#"[\p{Ps}\p{Pi}"]([^\p{Ps}\p{Pe}\p{Pi}\p{Pf}"\r\n]+)[\p{Pe}\p{Pf}"]"#).unwrap()
+    });
+    if descriptions.clone().any(|text| {
+        quoted
+            .captures_iter(text)
+            .any(|m| excerpt_chars(&m[1]).eq(title.iter().copied()))
+    }) {
+        return false;
+    }
+    descriptions.any(|description| {
+        // A zero first column lets the edit-distance match start anywhere in the description.
+        let mut row: Vec<_> = (0..=title.len()).collect();
+        excerpt_chars(description).any(|ch| {
+            let mut diagonal = 0;
+            for (i, &expected) in title.iter().enumerate() {
+                let above = row[i + 1];
+                row[i + 1] = (diagonal + usize::from(expected != ch)).min(1 + above.min(row[i]));
+                diagonal = above;
+            }
+            row[title.len()] <= title.len() / 10
+        })
+    })
+}
+
+fn localized_short_title<'a>(property: &'a Value, script: &str) -> Option<&'a str> {
+    let short = property["ShortTitle"].as_str()?.trim();
+    if !has_script(short, script) {
+        return None;
+    }
+    let confirmed = ["SortTitle", "VoiceTitle", "FriendlyTitle"]
+        .iter()
+        .any(|key| property[key].as_str().map(str::trim) == Some(short));
+    (confirmed || (!looks_like_description(short) && !description_excerpt(property, short)))
+        .then_some(short)
+}
+
+pub(crate) fn release_date(markets: &[Value]) -> Option<&str> {
+    markets
+        .iter()
+        .find_map(|market| crate::auth::text(&market["OriginalReleaseDate"]))
+        .map(str::trim)
+}
+
 fn parse_catalog(products: &[Value], locale: &str) -> Result<Map<String, Value>, String> {
     let target = locale_parts(locale).ok_or("Invalid catalog locale")?;
     let mut results = Map::new();
     for product in products {
-        let Some(id) = product
-            .get("ProductId")
-            .filter(|value| truthy(value))
-            .map(string)
-        else {
-            continue;
-        };
+        let id = product_id(&product["ProductId"])?;
         let props = array(&product["LocalizedProperties"]);
-        let localized = props
-            .iter()
-            .find(|property| {
-                property["Language"]
-                    .as_str()
-                    .is_some_and(|language| language.eq_ignore_ascii_case(locale))
-            })
-            .or_else(|| {
-                props.iter().find(|property| {
-                    property["Language"]
-                        .as_str()
-                        .and_then(locale_parts)
-                        .as_ref()
-                        == Some(&target)
-                })
-            });
+        let localized = localized_property(props, locale, &target);
         let fallback = Value::Null;
         let property = localized
             .or_else(|| {
@@ -269,6 +533,7 @@ fn parse_catalog(products: &[Value], locale: &str) -> Result<Map<String, Value>,
                     !truthy(&property["Language"]) || property["Language"] == "neutral"
                 })
             })
+            .or_else(|| (locale == "en-US").then(|| props.first()).flatten())
             .unwrap_or(&fallback);
         let mut name = first(property, &["ProductTitle"])
             .cloned()
@@ -276,183 +541,253 @@ fn parse_catalog(products: &[Value], locale: &str) -> Result<Map<String, Value>,
         if localized.is_some()
             && target.1 != "latn"
             && !has_script(name.as_str().unwrap_or(""), &target.1)
-            && let Some(short) = property["ShortTitle"]
-                .as_str()
-                .filter(|short| has_script(short, &target.1))
+            && let Some(short) = localized_short_title(property, &target.1)
         {
-            name = json!(short.trim());
+            name = json!(short);
         }
-        let alternate = array(&product["AlternateIds"])
-            .iter()
-            .find(|alternate| alternate["IdType"] == "XboxTitleId");
+        let markets = catalog_objects(&product["MarketProperties"])?;
+        let release_date = release_date(markets);
+        let mut genres = Vec::new();
+        for value in array(&product["Properties"]["Categories"]).iter().chain([
+            &product["Properties"]["Category"],
+            &product["Properties"]["Subcategory"],
+        ]) {
+            if let Some(genre) = crate::auth::text(value).map(str::trim)
+                && !genres.contains(&genre)
+            {
+                genres.push(genre);
+            }
+        }
+        let mut parent = None;
+        for market in markets {
+            if let Some(relation) = catalog_objects(&market["RelatedProducts"])?
+                .iter()
+                .find(|r| r["RelationshipType"] == "addOnParent")
+            {
+                parent = Some(product_id(&relation["RelatedProductId"])?);
+                break;
+            }
+        }
+        let skus = catalog_objects(&product["DisplaySkuAvailabilities"])?;
+        let mut bundles = Vec::new();
+        let mut sku_devices = Map::new();
+        let mut languages = BTreeSet::new();
+        let mut by_sku = Map::new();
+        for availability in skus {
+            let sku = &availability["Sku"];
+            let sku_id = sku_id(&sku["SkuId"])?;
+            if let Some(id) = &sku_id {
+                let devices = if sku["Properties"]["IsTrial"] == true {
+                    Value::Null
+                } else {
+                    json!(platforms(product, std::slice::from_ref(availability)))
+                };
+                sku_devices.insert(id.clone(), devices);
+            }
+            if sku["Properties"]["IsTrial"] == true {
+                continue;
+            }
+            let supported = sku_languages(sku);
+            if let Some(id) = &sku_id {
+                by_sku.insert(id.clone(), json!(supported));
+            }
+            languages.extend(supported);
+            for part in catalog_objects(&sku["Properties"]["BundledSkus"])? {
+                let child = product_id(&part["BigId"])?;
+                bundles.push(json!({"id":child, "skuId":sku_id}));
+            }
+        }
         results.insert(
-            id.to_uppercase(),
+            id,
             json!({
-                "name": name,
-                "titleId": alternate.and_then(|alternate| alternate.get("Value")).map(string),
+                "name": name, "parent":parent, "bundles":bundles,
+                "titleId": array(&product["AlternateIds"]).iter()
+                    .find(|item| item["IdType"] == "XboxTitleId")
+                    .and_then(|item| crate::history::title_id(&item["Value"])),
+                "devices": platforms(product, skus), "skuDevices": (!skus.is_empty()).then_some(sku_devices),
+                "supportedLanguages": languages, "skuLanguages": by_sku,
+                "demo": product["Properties"]["IsDemo"] == true || (!skus.is_empty() &&
+                    skus.iter().all(|s| s["Sku"]["Properties"]["IsTrial"] == true)),
                 "img": image(&property["Images"]),
                 "kind": first(product, &["ProductKind", "ProductType"]),
+                "genres": genres,
+                "developer": crate::auth::text(&property["DeveloperName"]).map(str::trim),
+                "publisher": crate::auth::text(&property["PublisherName"]).map(str::trim),
+                "releaseDate": release_date,
             }),
         );
     }
     Ok(results)
 }
 
-fn check_xuid(session: &Session) -> Result<(), String> {
-    if session.xuid.is_empty() || !session.xuid.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err("Invalid Xbox user ID".to_owned());
-    }
-    Ok(())
-}
-
-pub(crate) async fn played(session: &Session, locale: &str) -> Result<Value, String> {
-    check_xuid(session)?;
-    locale_parts(locale).ok_or("Invalid Xbox locale")?;
-    let url = format!(
-        "{TITLEHUB}/users/xuid({})/titles/titleHistory/decoration/achievement,image,gamepass?maxItems=10000",
-        session.xuid
-    );
-    let request = live(HttpRequest::get(url), &session.xbl).header("Accept-Language", locale);
-    parse_titles(&xbox_json(request).await?)
-}
-
-pub(crate) async fn playtime(session: &Session, ids: Vec<String>) -> Result<Value, String> {
-    check_xuid(session)?;
-    let mut seen = HashSet::new();
-    let ids: Vec<_> = ids
-        .into_iter()
-        .filter(|id| {
-            !id.is_empty()
-                && id.bytes().all(|byte| byte.is_ascii_digit())
-                && seen.insert(id.clone())
-        })
-        .collect();
-    let mut result = Map::new();
-    for chunk in ids.chunks(100) {
-        let stats: Vec<_> = chunk
-            .iter()
-            .map(|id| json!({"name": "MinutesPlayed", "titleid": id}))
-            .collect();
-        let body = json!({"arrangebyfield": "xuid", "xuids": [&session.xuid], "stats": stats});
-        let request = live(
-            HttpRequest::post(USERSTATS_BATCH, body.to_string().into_bytes()),
-            &session.xbl,
-        )
-        .header("Content-Type", "application/json");
-        let response = xbox_json(request).await?;
-        let collections = response
-            .get("statlistscollection")
-            .and_then(Value::as_array)
-            .ok_or("Xbox playtime response is missing statistics")?;
-        for collection in collections {
-            for stat in array(&collection["stats"]) {
-                let Some(id) = stat
-                    .get("titleid")
-                    .filter(|value| truthy(value))
-                    .map(string)
-                else {
-                    continue;
-                };
-                let minutes = number(&stat["value"]);
-                if minutes.as_f64().is_some_and(|value| value > 0.0) {
-                    result.insert(id, minutes);
-                }
-            }
-        }
-    }
-    Ok(Value::Object(result))
-}
-
-pub(crate) async fn catalog(ids: Vec<String>, locale: &str) -> Result<Value, String> {
+pub(crate) async fn catalog_products(ids: &[String], locale: &str) -> Result<Vec<Value>, String> {
     locale_parts(locale).ok_or("Invalid catalog locale")?;
     let languages = if locale.eq_ignore_ascii_case("en-US") {
         "en-us,neutral".to_owned()
     } else {
         format!("{},en-us,neutral", locale.to_ascii_lowercase())
     };
-    let mut result = Map::new();
-    for chunk in ids.chunks(20) {
-        let ids = chunk
+    let query = ids
+        .iter()
+        .map(|id| http::encode(id))
+        .collect::<Vec<_>>()
+        .join(",");
+    let url =
+        format!("{DISPLAY_CATALOG}/products?bigIds={query}&market={MARKET}&languages={languages}");
+    let mut response = xbox_json(site(
+        HttpRequest::get(url).header("Accept", "application/json"),
+    ))
+    .await?;
+    let Value::Array(products) = response["Products"].take() else {
+        return Err("sync.incomplete".into());
+    };
+    for product in &products {
+        let id = product["ProductId"].as_str().ok_or("sync.incomplete")?;
+        if !ids
             .iter()
-            .map(|id| http::encode(id))
-            .collect::<Vec<_>>()
-            .join(",");
-        let url = format!(
-            "{DISPLAY_CATALOG}/products?bigIds={ids}&market={MARKET}&languages={languages}"
-        );
-        let response = xbox_json(site(
-            HttpRequest::get(url).header("Accept", "application/json"),
-        ))
-        .await?;
-        let products = response
-            .get("Products")
-            .and_then(Value::as_array)
-            .ok_or("Xbox catalog response is missing products")?;
-        result.extend(parse_catalog(products, locale)?);
+            .any(|requested| id.eq_ignore_ascii_case(requested))
+        {
+            return Err("sync.incomplete".into());
+        }
     }
-    Ok(Value::Object(result))
+    Ok(products)
 }
 
-pub(crate) async fn owned(session: &Session) -> Result<Value, String> {
-    let authorization = session.mp.as_ref().map_err(Clone::clone)?;
-    check_xuid(session)?;
+async fn catalog_page(ids: &[String], locale: &str) -> Result<Map<String, Value>, String> {
+    let request = crate::media::generation();
+    let products = catalog_products(ids, locale).await?;
+    let catalog = parse_catalog(&products, locale)?;
+    crate::media::remember(&products, locale, request).await?;
+    Ok(catalog)
+}
+
+pub(crate) async fn catalog(
+    ids: &[String],
+    locale: &str,
+    progress: Option<(&Callback<SyncProgress>, &str)>,
+) -> Result<Map<String, Value>, String> {
+    let mut result = Map::new();
+    for (i, chunk) in ids.chunks(20).enumerate() {
+        if let Some((progress, stage)) = progress {
+            report(progress, stage, i * 20, ids.len());
+        }
+        result.extend(catalog_page(chunk, locale).await?);
+        if chunk.len() > 1 && locale == "en-US" {
+            for id in chunk {
+                if !result.contains_key(id) {
+                    result.extend(catalog_page(std::slice::from_ref(id), locale).await?);
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+async fn collections(
+    session: &Session,
+    progress: &Callback<SyncProgress>,
+) -> Result<Map<String, Value>, String> {
     let mut body = json!({
         "maxPageSize": 1000, "excludeDuplicates": true, "market": MARKET, "validityType": "All",
         "beneficiaries": [{"identityType": "xuid", "identityValue": session.xuid, "localTicketReference": "xbox-metacritic"}],
     });
-    let mut items = Vec::new();
-    for page in 0..30 {
-        let request = live(
+    let mut grants = Map::new();
+    let mut seen = HashSet::new();
+    loop {
+        report(progress, "collections", seen.len() + 1, 0);
+        let request = store_request(
             HttpRequest::post(COLLECTIONS_QUERY, body.to_string().into_bytes()),
-            authorization,
-        )
+            session,
+        )?
         .header("Content-Type", "application/json");
         let response = xbox_json(request).await?;
-        let page_items = response
-            .get("items")
-            .and_then(Value::as_array)
-            .ok_or("Xbox collection response is missing items")?;
-        items.extend(page_items.iter().cloned());
-        let continuation = response
-            .get("continuationToken")
-            .filter(|value| truthy(value));
-        if continuation.is_none() {
-            break;
-        }
-        if page == 29 {
-            return Err("Xbox collection exceeded the 30-page limit".to_owned());
-        }
-        body["continuationToken"] = continuation.cloned().unwrap_or(Value::Null);
-    }
-    // A valid Store ticket can still yield an empty, app-scoped collection.
-    if items.is_empty() {
-        return Err("sync.purchasesEmpty".into());
-    }
-    let mut entries = parse_collection(&items);
-    if entries.is_empty() {
-        return Ok(Value::Array(entries));
-    }
-    let ids = entries
-        .iter()
-        .filter_map(|entry| entry["productId"].as_str().map(str::to_owned))
-        .collect();
-    let catalog = catalog(ids, "en-US").await?;
-    entries.retain_mut(|entry| {
-        let Some(details) = entry["productId"].as_str().and_then(|id| catalog.get(id)) else {
-            return false;
+        let Some(token) = collect_page(&mut grants, &response)? else {
+            return Ok(grants);
         };
-        entry["name"] = details["name"].clone();
-        if truthy(&details["titleId"]) {
-            entry["titleId"] = details["titleId"].clone();
+        if !seen.insert(token.clone()) || seen.len() >= 100 {
+            return Err("sync.incomplete".into());
         }
-        entry["img"] = details["img"].clone();
-        truthy(&entry["name"])
-    });
-    // Missing catalog metadata must not clear a previously synced collection.
-    if entries.is_empty() {
-        return Err("Microsoft Store · DisplayCatalog".into());
+        body["continuationToken"] = Value::String(token);
     }
-    Ok(Value::Array(entries))
+}
+
+pub(crate) async fn owned(
+    session: &Session,
+    progress: &Callback<SyncProgress>,
+) -> Result<merge::Inventory, String> {
+    let mut grants = collections(session, progress).await?;
+    let (played, mut orders) = backcompat::add_owned(session, &mut grants, progress).await?;
+    let mut requested = HashSet::new();
+    let mut children = HashSet::new();
+    let mut direct = true;
+    let mut products = Map::new();
+    let mut pending: Vec<_> = grants.keys().cloned().collect();
+    while !pending.is_empty() {
+        let ids: Vec<_> = pending
+            .iter()
+            .filter(|id| requested.insert((*id).clone()))
+            .cloned()
+            .collect();
+        let stage = if direct { "catalog" } else { "bundles" };
+        products.extend(catalog(&ids, "en-US", Some((progress, stage))).await?);
+        let mut next = Vec::new();
+        for id in pending {
+            let Some(product) = products.get(&id) else {
+                continue;
+            };
+            let grant = if direct { grants.get(&id) } else { None };
+            for child in merge::parts(product, grant) {
+                if !child.starts_with("CFQ7TTC0") && children.insert(child.to_owned()) {
+                    next.push(child.to_owned());
+                }
+            }
+        }
+        pending = next;
+        direct = false;
+    }
+    let mut inventory = merge::inventory(&grants, &products)?;
+    let missing: Vec<_> = inventory
+        .extras
+        .iter()
+        .filter_map(|extra| extra["parentProductId"].as_str())
+        .filter(|id| requested.insert(id.to_string()))
+        .map(str::to_owned)
+        .collect();
+    products.extend(catalog(&missing, "en-US", Some((progress, "bundles"))).await?);
+    for order in &mut orders {
+        for line in order["orderLineItems"].as_array_mut().unwrap() {
+            if let Some(product) = line["productId"].as_str().and_then(|id| products.get(id))
+                && crate::auth::text(&product["name"]).is_some()
+            {
+                line["title"] = product["name"].clone();
+            }
+        }
+    }
+    inventory.orders = orders;
+    for extra in &mut inventory.extras {
+        if let Some(parent) = extra["parentProductId"]
+            .as_str()
+            .and_then(|id| products.get(id))
+        {
+            extra["parentName"] = parent["name"].clone();
+            if extra["devices"].as_array().is_none_or(Vec::is_empty) {
+                let game = inventory
+                    .games
+                    .iter()
+                    .find(|game| game["productId"] == extra["parentProductId"])
+                    .unwrap_or(parent);
+                extra["devices"] = game["devices"].clone();
+            }
+        }
+    }
+    report(progress, "extras", 0, 0);
+    crate::igdb::classify(&mut inventory.extras).await?;
+    merge::filter_consumables(&mut inventory);
+    crate::history::merge(&mut inventory.games, played, &products, &grants);
+    inventory.time_unavailable = crate::history::playtime(session, &mut inventory.games, progress)
+        .await
+        .is_err();
+    Ok(inventory)
 }
 
 #[cfg(test)]

@@ -1,149 +1,305 @@
-use crate::truthy;
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use regex::Regex;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::matching::{clean_title, normalize};
+#[derive(Default, Debug)]
+pub(crate) struct Inventory {
+    pub(crate) games: Vec<Value>,
+    pub(crate) orders: Vec<Value>,
+    pub(crate) extras: Vec<Value>,
+    pub(crate) unknown: HashSet<String>,
+    pub(crate) time_unavailable: bool,
+}
 
-fn value_string(value: &Value) -> String {
+fn sku_ids(grant: Option<&Value>) -> Option<&Vec<Value>> {
+    grant?["skuIds"].as_array().filter(|ids| !ids.is_empty())
+}
+
+pub(crate) fn parts<'a>(
+    product: &'a Value,
+    grant: Option<&'a Value>,
+) -> impl Iterator<Item = &'a str> {
+    let skus = sku_ids(grant);
+    product["bundles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |part| skus.is_none_or(|ids| ids.contains(&part["skuId"])))
+        .filter_map(|part| part["id"].as_str())
+}
+
+fn strings(value: &Value) -> impl Iterator<Item = &str> {
     value
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| value.to_string())
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
 }
 
-fn extra(name: &str) -> bool {
-    static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| Regex::new(r"(?i)(?-u:\b)(?:add-?on|upgrade|soundtrack|artbook|season pass|expansion pass|friend'?s pass|dlc|demo|beta|test server|trial|playtest)(?-u:\b)").unwrap()).is_match(name)
+pub(crate) fn supported_languages(product: &Value, ids: &Value) -> Value {
+    if let Some(ids) = ids.as_array().filter(|ids| !ids.is_empty())
+        && let Some(variants) = product["skuLanguages"]
+            .as_object()
+            .filter(|map| !map.is_empty())
+    {
+        let tags: BTreeSet<_> = ids
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|id| variants.get(id))
+            .flat_map(strings)
+            .collect();
+        return json!(tags);
+    }
+    product["supportedLanguages"].clone()
 }
 
-fn name_key(name: &str) -> String {
-    normalize(&clean_title(name))
+pub(crate) fn copy_metadata(target: &mut Value, source: &Value) {
+    for key in [
+        "genres",
+        "developer",
+        "publisher",
+        "releaseDate",
+        "supportedLanguages",
+    ] {
+        let present = |value: &Value| match value {
+            Value::String(value) => !value.trim().is_empty(),
+            Value::Array(value) => !value.is_empty(),
+            _ => false,
+        };
+        if !target.get(key).is_some_and(present)
+            && let Some(value) = source.get(key).filter(|value| present(value))
+        {
+            target[key] = value.clone();
+        }
+    }
 }
 
-pub(crate) fn merge_library(owned: &[Value], played: &[Value]) -> Vec<Value> {
-    let mut games: Vec<Value> = Vec::new();
-    let mut by_title: HashMap<String, usize> = HashMap::new();
-    let mut by_name: HashMap<String, usize> = HashMap::new();
+fn store_game(id: &str, product: &Value, grant: &Value, gold: bool) -> Value {
+    let mut game = json!({
+        "id": format!("p:{id}"), "productId": id, "name": product["name"],
+        "source":"xbox", "type":"Game", "owned": !gold,
+        "img": product["img"], "acquired": grant["acquired"], "devices": product["devices"],
+        "supportedLanguages": product["supportedLanguages"],
+    });
+    copy_metadata(&mut game, product);
+    if gold {
+        game["subscription"] = json!("GamesWithGold");
+    }
+    game
+}
 
-    for item in owned {
-        let Some(name) = item["name"].as_str().filter(|name| !name.is_empty()) else {
+// Only explicit Store relationships establish equivalence, never similar names.
+pub(crate) fn deduplicate(games: &mut Vec<Value>) {
+    let products: HashMap<_, _> = games
+        .iter()
+        .enumerate()
+        .filter(|(_, game)| game["source"] == "xbox")
+        .filter_map(|(i, game)| Some((game["productId"].as_str()?.to_owned(), i)))
+        .collect();
+    let mut skip = HashSet::new();
+    for &i in products.values() {
+        let Some(bases) = games[i]["baseProductIds"].as_array() else {
             continue;
         };
-        if extra(name) {
-            continue;
-        }
-        let key = name_key(name);
-        let title_id = item
-            .get("titleId")
-            .filter(|value| truthy(value))
-            .map(value_string);
-        let existing = title_id
-            .as_ref()
-            .and_then(|id| by_title.get(id))
-            .or_else(|| by_name.get(&key))
-            .copied();
-        if let Some(index) = existing {
-            if !truthy(&games[index]["img"]) && truthy(&item["img"]) {
-                games[index]["img"] = item["img"].clone();
+        if bases.len() > 1 {
+            // Keep an older cached pack when its individual games are not yet available.
+            if bases
+                .iter()
+                .all(|base| base.as_str().is_some_and(|id| products.contains_key(id)))
+            {
+                skip.insert(i);
             }
             continue;
         }
-        let id = title_id
-            .as_ref()
-            .map(|id| format!("t:{id}"))
-            .unwrap_or_else(|| {
-                format!(
-                    "p:{}",
-                    item.get("productId")
-                        .map(value_string)
-                        .unwrap_or_else(|| "undefined".to_owned())
-                )
-            });
-        let index = games.len();
-        games.push(json!({
-            "id": id, "name": name, "titleId": title_id, "productId": item.get("productId"),
-            "type": "Game", "devices": [], "img": item.get("img").filter(|value| truthy(value)),
-            "lastPlayed": null, "gamePass": false, "progress": null, "owned": true,
-            "acquired": item.get("acquired").filter(|value| truthy(value)), "source": "xbox"
-        }));
-        if let Some(id) = title_id {
-            by_title.insert(id, index);
-        }
-        by_name.insert(key, index);
-    }
-
-    for item in played {
-        if item
-            .get("type")
-            .is_some_and(|value| truthy(value) && value != "Game")
+        let Some(&j) = bases
+            .first()
+            .and_then(Value::as_str)
+            .and_then(|id| products.get(id))
+        else {
+            continue;
+        };
+        if games[j]["baseProductIds"]
+            .as_array()
+            .is_some_and(|ids| ids.contains(&games[i]["productId"]))
         {
             continue;
         }
-        let Some(name) = item["name"].as_str().filter(|name| !name.is_empty()) else {
-            continue;
+        // A temporary edition must not displace a permanently owned base game.
+        let (keep, remove) = if games[i]["owned"] == false && games[j]["owned"] == true {
+            (j, i)
+        } else {
+            (i, j)
         };
-        let id = item
-            .get("id")
-            .filter(|value| truthy(value))
-            .map(value_string);
-        let title_id = id.filter(|id| id.bytes().all(|byte| byte.is_ascii_digit()));
-        let key = name_key(name);
-        let existing = title_id
-            .as_ref()
-            .and_then(|id| by_title.get(id))
-            .or_else(|| by_name.get(&key))
-            .copied();
-        if let Some(index) = existing {
-            let game = &mut games[index];
-            for field in ["devices", "lastPlayed", "ach"] {
-                if item.get(field).is_some_and(truthy) {
-                    game[field] = item[field].clone();
+        let metadata = games[remove].clone();
+        copy_metadata(&mut games[keep], &metadata);
+        if games[remove]["played"] == true && games[keep]["played"] != true {
+            for key in [
+                "titleId",
+                "played",
+                "lastPlayed",
+                "minutes",
+                "ach",
+                "progress",
+                "gamePass",
+            ] {
+                if let Some(value) = games[remove].get(key) {
+                    games[keep][key] = value.clone();
                 }
             }
-            if item.get("progress").is_some_and(|value| !value.is_null()) {
-                game["progress"] = item["progress"].clone();
-            }
-            if !truthy(&game["gamePass"]) && item.get("gamePass").is_some_and(truthy) {
-                game["gamePass"] = item["gamePass"].clone();
-            }
-            if !truthy(&game["img"]) && item.get("img").is_some_and(truthy) {
-                game["img"] = item["img"].clone();
-            }
-            game["played"] = json!(true);
-            if !truthy(&game["titleId"])
-                && let Some(id) = title_id
-            {
-                game["titleId"] = json!(id);
-                by_title.insert(id, index);
-            }
-            continue;
         }
-        if extra(name) {
-            continue;
-        }
-        let id = title_id
-            .as_ref()
-            .map(|id| format!("t:{id}"))
-            .unwrap_or_else(|| format!("n:{key}"));
-        let index = games.len();
-        games.push(json!({
-            "id": id, "name": name, "titleId": title_id, "type": "Game",
-            "devices": item.get("devices").filter(|value| truthy(value)).cloned().unwrap_or_else(|| json!([])),
-            "img": item.get("img").filter(|value| truthy(value)),
-            "lastPlayed": item.get("lastPlayed").filter(|value| truthy(value)),
-            "gamePass": item.get("gamePass").is_some_and(truthy),
-            "progress": item.get("progress"), "ach": item.get("ach").filter(|value| truthy(value)),
-            "owned": false, "played": true, "source": "xbox"
-        }));
-        if let Some(id) = title_id {
-            by_title.insert(id, index);
-        }
-        by_name.insert(key, index);
+        skip.insert(remove);
     }
-    games
+    for i in skip {
+        games[i] = Value::Null;
+    }
+    games.retain(|game| !game.is_null());
+}
+
+pub(crate) fn inventory(
+    grants: &Map<String, Value>,
+    catalog: &Map<String, Value>,
+) -> Result<Inventory, String> {
+    let mut inventory = Inventory::default();
+    let mut extras = Map::new();
+    let mut games = Map::new();
+    for (id, grant) in grants {
+        let gold = grant["gold"] == true;
+        let mut stack = vec![id.as_str()];
+        let mut seen = HashSet::new();
+        let mut bases = Vec::new();
+        let mut game_devices = BTreeSet::new();
+        let mut bound_skus = Vec::new();
+        let mut missing_part = false;
+        while let Some(key) = stack.pop() {
+            if !seen.insert(key) || key.starts_with("CFQ7TTC0") {
+                continue;
+            }
+            let Some(entry) = catalog.get(key) else {
+                inventory.unknown.insert(key.to_owned());
+                missing_part = true;
+                continue;
+            };
+            let entitlement = grants.get(key);
+            let kind = entry["kind"]
+                .as_str()
+                .or_else(|| entitlement?["kind"].as_str())
+                .ok_or("sync.incomplete")?;
+            if entry["demo"] == true || !matches!(kind, "Game" | "Durable" | "Consumable") {
+                continue;
+            }
+            let name = entry["name"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("sync.incomplete")?;
+            // A separately owned SKU of a child does not restrict the edition's contents.
+            let direct = (key == id).then_some(grant);
+            let mut platforms = BTreeSet::new();
+            if let Some(ids) = sku_ids(direct) {
+                for sku in ids {
+                    let sku = sku.as_str().ok_or("sync.incomplete")?;
+                    if let Some(variants) = entry["skuDevices"].as_object() {
+                        let variant = variants.get(sku).ok_or("sync.incomplete")?;
+                        if variant.is_null() {
+                            continue;
+                        }
+                        platforms.extend(strings(variant));
+                    } else {
+                        platforms.extend(strings(&entry["devices"]));
+                    }
+                    bound_skus.push(sku);
+                }
+                if bound_skus.is_empty() {
+                    continue;
+                }
+            } else {
+                platforms.extend(strings(&entry["devices"]));
+            }
+            stack.extend(parts(entry, direct));
+            if let Some(parent) = entry["parent"].as_str() {
+                if extras
+                    .get(key)
+                    .is_none_or(|existing| existing["owned"] != true)
+                {
+                    let mut extra = json!({
+                        "productId": key, "name": name, "parentProductId": parent, "owned": !gold,
+                        "consumable": kind == "Consumable", "devices": platforms,
+                    });
+                    copy_metadata(&mut extra, entry);
+                    if gold {
+                        extra["subscription"] = json!("GamesWithGold");
+                    }
+                    extras.insert(key.to_owned(), extra);
+                }
+            } else if kind == "Game"
+                && (entry["bundles"].as_array().is_none_or(Vec::is_empty) || !platforms.is_empty())
+            {
+                bases.push(key);
+                game_devices.extend(platforms);
+            }
+        }
+        if bases.is_empty() || grant["kind"] != "Game" {
+            if missing_part {
+                inventory.unknown.insert(id.clone());
+            }
+            continue;
+        }
+        let product = &catalog[id];
+        if !product["parent"].is_null() {
+            continue;
+        }
+        bases.retain(|base| *base != id);
+        if bases.len() > 1 {
+            // A multi-game SKU grants its constituent games even without individual grants.
+            for base in bases {
+                if let Some(game) = games.get_mut(base) {
+                    if !gold {
+                        game["owned"] = json!(true);
+                        game.as_object_mut().unwrap().remove("subscription");
+                    }
+                    continue;
+                }
+                games.insert(
+                    base.to_owned(),
+                    store_game(base, &catalog[base], grant, gold),
+                );
+            }
+            continue;
+        }
+        let gold = gold
+            && games
+                .get(id)
+                .is_none_or(|existing| existing["owned"] != true);
+        let mut game = store_game(id, product, grant, gold);
+        if !bound_skus.is_empty() {
+            game["skuIds"] = json!(bound_skus);
+            game["supportedLanguages"] = supported_languages(product, &game["skuIds"]);
+        }
+        if let Some(base) = bases.first().and_then(|base| catalog.get(*base)) {
+            copy_metadata(&mut game, base);
+        }
+        game["devices"] = json!(game_devices);
+        if (grant["xbox360"] == true && !game_devices.contains("XboxOriginal"))
+            || product["devices"] == json!(["Xbox360"])
+        {
+            game["devices"] = json!(["Xbox360"]);
+        }
+        if !bases.is_empty() {
+            game["baseProductIds"] = json!(bases);
+        }
+        games.insert(id.clone(), game);
+    }
+    inventory.games = games.into_values().collect();
+    deduplicate(&mut inventory.games);
+    inventory.extras = extras.into_iter().map(|(_, extra)| extra).collect();
+    Ok(inventory)
+}
+
+pub(crate) fn filter_consumables(inventory: &mut Inventory) {
+    inventory.extras.retain_mut(|extra| {
+        let consumable =
+            extra.as_object_mut().unwrap().remove("consumable") == Some(Value::Bool(true));
+        !consumable || extra["igdbId"].is_number()
+    });
 }
 
 #[cfg(test)]

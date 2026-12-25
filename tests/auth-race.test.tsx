@@ -1,21 +1,13 @@
 import { expect, open, test, type StubRequest, type StubResponse } from "nsh/test";
+import { auth, owned, token } from "./fixtures/xbox";
 
-function tickets(request: StubRequest) {
-  const live = JSON.parse(request.body || "{}").RelyingParty === "http://xboxlive.com";
-  return { body: {
-    Token: live ? "live-token" : "store-token",
-    NotAfter: "2099-01-01T00:00:00Z",
-    DisplayClaims: { xui: [live ? { uhs: "live", xid: "456" } : { uhs: "store" }] },
-  } };
-}
-
-test("canceling sign-in during token exchange does not save a session", async () => {
+test("canceling device sign-in during token exchange does not save a session", async () => {
   const app = await open("./fixtures/AuthRace.tsx", {
     network: {
+      ...auth, ...owned,
       "POST https://user.auth.xboxlive.com/user/authenticate": {
         delay: 1000, body: { Token: "user-token" },
       },
-      "POST https://xsts.auth.xboxlive.com/xsts/authorize": tickets,
     },
   });
   await app.waitFor("ready");
@@ -26,23 +18,18 @@ test("canceling sign-in during token exchange does not save a session", async ()
   expect(app.storage()["xbox.xbl"]).toBe(undefined);
 });
 
-function openForRenewal(refresh: () => StubResponse) {
-  let history = 0;
+function openForRenewal(refresh: (request: StubRequest) => StubResponse) {
   return open("./fixtures/AuthRace.tsx", {
     network: {
-      "POST https://user.auth.xboxlive.com/user/authenticate": { body: { Token: "user-token" } },
-      "POST https://xsts.auth.xboxlive.com/xsts/authorize": tickets,
-      "GET https://titlehub.xboxlive.com/*": () => ++history === 1
-        ? { body: { titles: [{ titleId: "1", name: "Ori" }] } }
-        : { status: 401 },
-      "POST https://collections.mp.microsoft.com/*": { body: { items: [] } },
-      "POST https://userstats.xboxlive.com/*": { body: { statlistscollection: [] } },
-      "POST https://login.live.com/oauth20_token.srf": refresh,
+      ...auth, ...owned,
+      [token]: (request: StubRequest) => request.body?.includes("grant_type=refresh_token")
+        ? refresh(request)
+        : { body: { access_token: "msa-access", refresh_token: "msa-refresh" } },
     },
   });
 }
 
-test("logout during ticket renewal cannot restore the old session", async () => {
+test("logout during renewal cannot restore the old session", async () => {
   const app = await openForRenewal(() => ({
     delay: 1000, body: { access_token: "next-access", refresh_token: "next-refresh" },
   }));
@@ -51,7 +38,7 @@ test("logout during ticket renewal cannot restore the old session", async () => 
   await app.waitFor("connected");
   expect(!!app.storage()["xbox.xbl"]).toBe(true);
   await app.press("id:connect");
-  await app.waitUntil(() => app.requests().some(request => request.url.includes("oauth20_token.srf")));
+  await app.waitUntil(() => app.requests().some(request => request.body?.includes("grant_type=refresh_token")));
   await app.press("id:logout");
   await app.waitFor("signed out");
   await app.waitFor("auth.cancelled");
@@ -72,4 +59,23 @@ test("temporary renewal failures retain the saved grant for another attempt", as
     await app.waitFor("HTTP " + failure);
     expect(app.storage()["xbox.xbl"] === grant).toBe(true);
   }
+});
+
+test("each sync rotates the grant and an invalid grant ends the connection", async () => {
+  let round = 0;
+  const app = await openForRenewal(() => ++round === 1
+    ? { body: { access_token: "next-access", refresh_token: "next-refresh" } }
+    : { status: 400, body: { error: "invalid_grant" } });
+  await app.waitFor("ready");
+  await app.press("id:connect");
+  await app.waitFor("connected");
+  await app.press("id:connect");
+  await app.waitFor("connected");
+  await app.press("id:connect");
+  await app.waitFor("auth.expired");
+  const renewals = app.requests().filter(request => request.body?.includes("grant_type=refresh_token"));
+  expect(renewals.length).toBe(2);
+  expect(renewals[0].body).toContain("refresh_token=msa-refresh");
+  expect(renewals[1].body).toContain("refresh_token=next-refresh");
+  expect(app.storage()["xbox.xbl"]).toBe(undefined);
 });

@@ -1,5 +1,6 @@
 import { expect, open, test, type StubRequest } from "nsh/test";
 import { PLAY } from "../src/core/urls";
+import { auth, owned, game, catalog, deviceCode, token, collections, orders, titleHistory, productActions, productId } from "./fixtures/xbox";
 
 const library = {
   games: ["Hades", "Ori"].map(name => ({ id: name, name, source: "manual" })),
@@ -7,20 +8,21 @@ const library = {
   hltb: { Hades: { status: "ok", main: 22, ts: 1 } },
 };
 const init = "GET https://howlongtobeat.com/api/search/site/init*";
+const igdb = "POST https://api.igdb.com/v4/games";
 
 test("a denied length request preserves the cached time and stops the batch", async () => {
   const app = await open("../App.tsx", {
-    storage: { library: JSON.stringify(library) },
+    storage: { testLibrary: JSON.stringify(library) },
     network: { [init]: { status: 403, body: "Forbidden" } },
   });
   await app.waitFor("HowLongToBeat 暂不可用（HTTP 403）。已保留原有时长，也可在详情中手动填写。");
   expect(app.requests().length).toBe(1);
-  expect(JSON.parse(app.storage().library).hltb.Hades.main).toBe(22);
+  expect(JSON.parse(app.storage().testLibrary).hltb.Hades.main).toBe(22);
 });
 
 test("stop interrupts a HowLongToBeat rate limit wait", async () => {
   const app = await open("../App.tsx", {
-    storage: { library: JSON.stringify(library) },
+    storage: { testLibrary: JSON.stringify(library) },
     network: { [init]: { status: 429, body: "Too Many Requests" } },
   });
   await app.waitUntil(() => app.requests().length === 1);
@@ -32,7 +34,7 @@ test("stop interrupts a HowLongToBeat rate limit wait", async () => {
 test("sign out works while scores are refreshing", async () => {
   const app = await open("../App.tsx", {
     width: 1000, height: 740,
-    storage: { library: JSON.stringify(library), "xbox.xbl": "session" },
+    storage: { testLibrary: JSON.stringify(library), "xbox.xbl": "session" },
     network: { [init]: { status: 429, body: "Too Many Requests" } },
   });
   await app.waitUntil(() => app.requests().length === 1);
@@ -41,147 +43,298 @@ test("sign out works while scores are refreshing", async () => {
   await app.waitUntil(() => app.storage()["xbox.xbl"] === undefined);
 });
 
-test("closing Microsoft sign-in cancels without requesting a device code or saving a grant", async () => {
-  const app = await open("../App.tsx", { width: 960, height: 720 });
+test("device sign-in shows the code and can be canceled", async () => {
+  const app = await open("../App.tsx", {
+    width: 960, height: 720,
+    network: { ...auth, [token]: { delay: 5000, body: { access_token: "msa-access", refresh_token: "msa-refresh" } } },
+  });
   await app.press("连接 Xbox");
-  expect(app.shows("id:client")).toBe(false);
-  expect(app.shows("id:microsoft-login")).toBe(true);
+  await app.waitFor("id:device-code");
+  expect(app.texts().join(" ")).toContain("ABCD-EFGH");
+  expect(app.texts().join(" ")).toContain("microsoft.com/link");
+  const request = app.requests().find(item => item.url === deviceCode.slice(5));
+  expect(request!.body).toContain("client_id=1f907974-e22b-4810-a9de-d9647380c97e");
   await app.press("id:close");
-  expect(app.requests().length).toBe(0);
   expect(app.shows("id:titles")).toBe(true);
   expect(app.storage()["xbox.xbl"]).toBe(undefined);
 });
 
-test("a Store ticket can be retried independently of Game Pass history", async () => {
-  let catalogAvailable = true;
-  let emptyStore = false;
-  const continuationToken = '{ "entitlementContinuationToken": "fictional token", "EntitlementsSharing": true }';
-  const app = await open("./fixtures/Store.tsx", {
-    width: 1000, height: 740, locale: "zh-CN", storage: { library: '{"settings":{"online":false}}' },
+test("collection paging includes history-only games and an incomplete refresh keeps the old library", async () => {
+  let failSecondPage = false;
+  const continuationToken = "fixture-next-page";
+  const app = await open("../App.tsx", {
+    width: 1000, height: 740, storage: { testLibrary: '{"settings":{"online":false}}' },
     network: {
-      "GET https://titlehub.xboxlive.com/*": { body: { titles: [
-        { titleId: "1", name: "Ori", gamePass: { isGamePass: true } },
-      ] } },
-      "POST https://userstats.xboxlive.com/*": { body: { statlistscollection: [] } },
-      "POST https://collections.mp.microsoft.com/v7.0/collections/query": req => {
-        if (emptyStore) return { body: { items: [] } };
-        if (!JSON.parse(req.body!).continuationToken) return { body: { items: [], continuationToken } };
-        return { body: { items: [
-          { productId: "P2", productTitleId: "2", productKind: "Game", status: "Active" },
-        ] } };
+      ...auth, ...owned,
+      [collections]: (request: StubRequest) => {
+        if (!JSON.parse(request.body!).continuationToken) return { body: { items: [], continuationToken } };
+        if (failSecondPage) return { status: 400 };
+        return { body: { items: [{ productId, productKind: "Game", status: "Active" }] } };
       },
-      "GET https://displaycatalog.mp.microsoft.com/*": () => ({ body: { Products: catalogAvailable ? [
-        { ProductId: "P2", LocalizedProperties: [{ Language: "en-US", ProductTitle: "Hades" }] },
-      ] : [] } }),
+      [titleHistory]: { body: { titles: [{ titleId: "1", name: "Only played", devices: ["XboxOne"] }] } },
     },
   });
   await app.press("连接 Xbox");
-  await app.waitFor("Ori");
-  const requests = (host: string) => app.requests().filter(r => r.url.includes(host));
-  expect(requests("collections.mp.microsoft.com").length).toBe(0);
-  expect(app.texts().join(" ")).toContain("未获 Xbox 游戏库访问权限");
-  expect(JSON.parse(app.storage().library).games[0].owned).toBe(false);
-
-  await app.press("id:settings");
-  await app.press("从 Xbox 刷新");
-  await app.waitFor("Hades");
-  const [collection, next] = requests("collections.mp.microsoft.com");
+  await app.waitFor("极限竞速");
+  const requests = (host: string) => app.requests().filter(request => request.url.includes(host));
+  const [first, next] = requests("collections.mp.microsoft.com");
   const body = {
     maxPageSize: 1000, excludeDuplicates: true, market: "US", validityType: "All",
-    beneficiaries: [{ identityType: "xuid", identityValue: "42", localTicketReference: "xbox-metacritic" }],
+    beneficiaries: [{ identityType: "xuid", identityValue: "456", localTicketReference: "xbox-metacritic" }],
   };
-  expect(JSON.parse(collection.body!)).toEqual(body);
+  expect(JSON.parse(first.body!)).toEqual(body);
   expect(JSON.parse(next.body!)).toEqual({ ...body, continuationToken });
-  expect(Object.values(collection.headers)).toContain("XBL3.0 x=store;store-ticket");
-  expect(Object.values(collection.headers)).toContain(PLAY);
-  expect(Object.values(requests("titlehub.xboxlive.com")[0].headers)).toContain("XBL3.0 x=live;live-ticket");
-  expect(requests("displaycatalog.mp.microsoft.com")[0].url).toContain("market=US");
-  const games = JSON.parse(app.storage().library).games;
-  expect(games.map((game: { name: string; owned: boolean }) => [game.name, game.owned])).toEqual([
-    ["Hades", true], ["Ori", false],
-  ]);
+  expect(Object.values(first.headers)).toContain("XBL3.0 x=store;store-token");
+  expect(Object.values(first.headers)).toContain(PLAY);
+  expect(Object.keys(first.headers).some(key => key.toLowerCase() === "ms-cv")).toBe(true);
+  const games = JSON.parse(app.storage().testLibrary).games;
+  expect(games.length).toBe(2);
+  expect(games[0].productId).toBe(productId);
+  expect(games[1].owned).toBe(false);
+  expect(app.shows("Only played")).toBe(true);
 
-  catalogAvailable = false;
+  failSecondPage = true;
   await app.press("id:settings");
   await app.press("从 Xbox 刷新");
-  await app.waitUntil(() => app.texts().some(text => text.includes("DisplayCatalog")));
-  expect(JSON.parse(app.storage().library).games[0].owned).toBe(true);
-  emptyStore = true;
-  const before = requests("collections.mp.microsoft.com").length;
-  await app.press("id:settings");
-  await app.press("从 Xbox 刷新");
-  await app.waitUntil(() => app.texts().some(text => text.includes("商店返回 0 条购买记录")));
-  expect(requests("collections.mp.microsoft.com").length).toBe(before + 1);
-  expect(JSON.parse(app.storage().library).games).toEqual(games);
-  await app.press("id:filters");
-  await app.press("已拥有 + Game Pass");
-  await app.press("仅已拥有");
-  await app.press("id:apply");
-  expect(app.shows("id:game-t:2")).toBe(true);
-  expect(app.shows("id:game-t:1")).toBe(false);
+  await app.waitUntil(() => app.texts().some(text => text.includes("HTTP 400")));
+  expect(JSON.parse(app.storage().testLibrary).games).toEqual(games);
 });
 
-test("a rejected Xbox ticket recaptures once and expired tickets return to Xbox sign-in", async () => {
-  let history = 0;
-  const app = await open("./fixtures/Microsoft.tsx", {
-    width: 1000, height: 740,
-    storage: { library: JSON.stringify({ mc: { "t:1": { status: "ok", genres: [], ts: Date.now() } } }) },
+test("an unknown Store ID is retried alone and never removes a previously imported game", async () => {
+  const unknown = "9NBLGGH4R320";
+  let missing = false;
+  const app = await open("./fixtures/AuthRace.tsx", {
     network: {
-      [init]: { status: 403 },
-      "GET https://titlehub.xboxlive.com/*": () => ++history === 1
-        ? { status: 401 } : { body: { titles: [{ titleId: "1", name: "Ori" }] } },
-      "POST https://collections.mp.microsoft.com/*": { body: { items: [] } },
-      "POST https://userstats.xboxlive.com/*": { body: { statlistscollection: [] } },
+      ...auth, ...owned,
+      [collections]: { body: { items: [
+        { productKind: "Game", productId, status: "Active" },
+        { productKind: "Durable", productId: unknown, status: "Active", quantity: 1 },
+      ] } },
+      [catalog]: request => ({ body: {
+        Products: !missing && request.url.includes("bigIds=" + productId + "&") ? [game] : [],
+      } }),
+    },
+  });
+  await app.waitFor("ready");
+  await app.press("id:connect");
+  await app.waitFor("connected");
+  const saved = app.storage().testLibrary;
+  expect(JSON.parse(saved).games[0].productId).toBe(productId);
+  const lookups = app.requests().filter(r => r.url.includes("displaycatalog.mp.microsoft.com"));
+  expect(lookups.length).toBe(3);
+  expect(lookups.some(r => r.url.includes("bigIds=" + unknown + "&"))).toBe(true);
+  expect(lookups.every(r => !Object.keys(r.headers).some(k => k.toLowerCase() === "authorization"))).toBe(true);
+  missing = true;
+  await app.press("id:connect");
+  await app.waitFor("sync.incomplete");
+  expect(app.storage().testLibrary).toBe(saved);
+});
+
+test("an edition inherits base platforms and links a separately listed add-on only once", async () => {
+  const edition = "9MTLKM2DJMZ2", base = "9NNX1VVR3KNQ", dlc = "9PCR7TSM1S96";
+  const products = [
+    { ProductId: edition, ProductKind: "Game", LocalizedProperties: [{ ProductTitle: "Forza Horizon 5 Premium Edition" }],
+      DisplaySkuAvailabilities: ["0010", "0017"].map(SkuId => ({ Sku: { SkuId, Properties: {
+        BundledSkus: SkuId === "0010" ? [{ BigId: base }, { BigId: dlc }] : [{ BigId: "UNOWNED" }],
+      } } })) },
+    { ProductId: base, ProductKind: "Game", LocalizedProperties: [{ ProductTitle: "Forza Horizon 5" }],
+      Properties: { XboxConsoleGenCompatible: ["ConsoleGen8", "ConsoleGen9"] },
+      DisplaySkuAvailabilities: [{ Sku: { Properties: { Packages: [
+        { PlatformDependencies: [{ PlatformName: "Windows.Desktop" }, { PlatformName: "Windows.Xbox" }] },
+      ] } } }] },
+    { ProductId: dlc, ProductKind: "Durable", LocalizedProperties: [{ ProductTitle: "Rally Adventure" }],
+      MarketProperties: [{ RelatedProducts: [{ RelationshipType: "addOnParent", RelatedProductId: base }] }] },
+  ];
+  const app = await open("../App.tsx", {
+    width: 1000, height: 740,
+    storage: { testLibrary: '{"settings":{"online":false},"lang":"en"}' },
+    network: {
+      ...auth, ...owned,
+      [collections]: { body: { items: [
+        { productKind: "Game", productId: edition, status: "Active" },
+        { productKind: "Durable", productId: dlc, status: "Active", licensingRequired: true },
+      ] } },
+      [orders]: { body: { items: [{ orderState: "Purchased", orderLineItems: [
+        { productType: "Game", productId: edition, skuId: "0010", billingState: "Charged" },
+      ] }] } },
+      [catalog]: request => ({ body: { Products: products.filter(item => request.url.includes(item.ProductId)) } }),
+      [igdb]: { body: [] },
+    },
+  });
+  await app.waitFor("Connect with Xbox");
+  await app.press("Connect with Xbox");
+  await app.waitFor("Forza Horizon 5 Premium Edition");
+  const data = JSON.parse(app.storage().testLibrary);
+  expect(data.games.length).toBe(1);
+  expect(data.games[0].productId).toBe(edition);
+  expect(data.games[0].skuIds).toEqual(["0010"]);
+  expect(app.requests().some(r => r.url.includes("UNOWNED"))).toBe(false);
+  expect(data.games[0].baseProductIds).toEqual([base]);
+  expect(data.games[0].devices).toEqual(["PC", "XboxOne", "XboxSeries"]);
+  expect(data.extras.length).toBe(1);
+  expect(data.extras[0].owned).toBe(true);
+  expect(data.extras[0].parentName).toBe("Forza Horizon 5");
+  expect(data.extras[0].devices).toEqual(data.games[0].devices);
+  expect(app.requests().filter(r => r.url.includes(base)).length).toBe(1);
+  await app.press("id:game-p:" + edition);
+  await app.waitFor("Rally Adventure");
+  await app.press("id:close");
+  await app.press("id:settings");
+  await app.press("Add-ons (1)");
+  await app.waitFor("Forza Horizon 5  ·  Rally Adventure");
+});
+
+test("a parent lookup does not grant the base game and only IGDB can confirm a consumable DLC", async () => {
+  const dlc = "9NBLGGH4R330", credits = "9NBLGGH4R331";
+  const app = await open("./fixtures/AuthRace.tsx", {
+    network: {
+      ...auth, ...owned,
+      [collections]: { body: { items: [dlc, credits].map(id => ({
+        productKind: "Consumable", productId: id, status: "Active",
+      })) } },
+      [catalog]: request => ({ body: { Products: request.url.includes(productId) ? [game] :
+        [dlc, credits].map(id => ({
+          ProductId: id, ProductKind: "Consumable",
+          LocalizedProperties: [{ ProductTitle: id === dlc ? "Island" : "Season Pass Credits" }],
+          MarketProperties: [{ RelatedProducts: [{ RelationshipType: "addOnParent", RelatedProductId: productId }] }],
+        })),
+      } }),
+      [igdb]: { body: [{ name: "Forza", expansions: [{ id: 42, name: "Forza: Island" }] }] },
+    },
+  });
+  await app.waitFor("ready");
+  await app.press("id:connect");
+  await app.waitFor("connected");
+  const data = JSON.parse(app.storage().testLibrary);
+  expect(data.games.length).toBe(0);
+  expect(app.requests().filter(r => r.url.includes(productId)).length).toBe(1);
+  const queries = app.requests().filter(r => r.url.includes("api.igdb.com"));
+  if (queries.length) {
+    expect(queries.length).toBe(1);
+    expect(queries[0].body).toContain('where name = ("Forza")');
+    expect(data.extras.length).toBe(1);
+    expect(data.extras[0].productId).toBe(dlc);
+    expect(data.extras[0].igdbId).toBe(42);
+  } else {
+    expect(data.extras).toEqual([]);
+  }
+});
+
+test("a failed Xbox 360 ownership check preserves the existing library", async () => {
+  let include360 = false;
+  const app = await open("../App.tsx", {
+    width: 1000, height: 740, storage: { testLibrary: '{"settings":{"online":false}}' },
+    network: {
+      ...auth, ...owned,
+      [titleHistory]: () => ({ body: { titles: include360 ? [{
+        titleId: "360", name: "Old game", devices: ["Xbox360", "XboxOne", "XboxSeries"],
+        detail: { availabilities: [{ ProductId: "9NBLGGH4R316" }] },
+      }] : [] } }),
+      [productActions]: { status: 400 },
     },
   });
   await app.press("连接 Xbox");
-  await app.waitFor("Ori");
-  await app.waitUntil(() => app.texts().some(text => text.includes("HowLongToBeat 暂不可用")));
-  expect(app.texts().join(" ")).toContain("商店返回 0 条购买记录");
-  expect(app.requests().filter(r => r.url.includes("titlehub.xboxlive.com")).length >= 2).toBe(true);
-
-  const reopened = await open("../App.tsx", {
-    width: 1000, height: 740, storage: app.storage(),
-    network: {
-      [init]: { status: 403 },
-      "GET https://titlehub.xboxlive.com/*": { status: 401 },
-    },
-  });
-  await reopened.press("id:settings");
-  await reopened.press("从 Xbox 刷新");
-  await reopened.waitFor("id:microsoft-login");
-  expect(reopened.storage()["xbox.xbl"]).toBe(undefined);
-  await reopened.press("id:close");
-  expect(reopened.shows("Ori")).toBe(true);
+  await app.waitFor("极限竞速");
+  const games = JSON.parse(app.storage().testLibrary).games;
+  include360 = true;
+  await app.press("id:settings");
+  await app.press("从 Xbox 刷新");
+  await app.waitUntil(() => app.texts().some(text => text.includes("HTTP 400")));
+  expect(app.requests().some(request => request.url.includes("emerald.xboxservices.com"))).toBe(true);
+  expect(JSON.parse(app.storage().testLibrary).games).toEqual(games);
 });
 
-test("a stored Microsoft refresh grant renews Xbox tickets after 401", async () => {
-  let history = 0;
-  const xsts = (req: StubRequest) => {
-    const rp = JSON.parse(req.body || "{}").RelyingParty;
-    if (rp === "http://xboxlive.com") {
-      return { body: { Token: "live-token", NotAfter: "2099-01-01T00:00:00Z", DisplayClaims: { xui: [{ uhs: "live", xid: "456", gtg: "Player" }] } } };
-    }
-    return { body: { Token: "store-token", NotAfter: "2099-01-01T00:00:00Z", DisplayClaims: { xui: [{ uhs: "store" }] } } };
-  };
-  const app = await open("./fixtures/Msa.tsx", {
-    width: 1000, height: 740,
-    storage: { library: JSON.stringify({ settings: { online: false } }) },
+test("an expired refresh grant asks for sign-in and keeps the library", async () => {
+  const app = await open("../App.tsx", {
+    width: 1000, height: 740, storage: { testLibrary: '{"settings":{"online":false}}' },
     network: {
-      [init]: { status: 403 },
-      "POST https://user.auth.xboxlive.com/user/authenticate": { body: { Token: "user-token" } },
-      "POST https://xsts.auth.xboxlive.com/xsts/authorize": xsts,
-      "POST https://login.live.com/oauth20_token.srf": { body: { access_token: "msa-access-2", refresh_token: "msa-refresh-2" } },
-      "GET https://titlehub.xboxlive.com/*": () => ++history === 1
-        ? { status: 401 } : { body: { titles: [{ titleId: "1", name: "Ori" }] } },
-      "POST https://collections.mp.microsoft.com/*": { body: { items: [] } },
-      "POST https://userstats.xboxlive.com/*": { body: { statlistscollection: [] } },
+      ...auth, ...owned,
+      [token]: (request: StubRequest) => request.body?.includes("grant_type=refresh_token")
+        ? { status: 400, body: { error: "invalid_grant" } }
+        : { body: { access_token: "msa-access", refresh_token: "msa-refresh" } },
     },
   });
   await app.press("连接 Xbox");
-  await app.waitFor("Ori");
-  expect(app.requests().some(r => r.url.includes("login.live.com/oauth20_token.srf"))).toBe(true);
-  expect(app.requests().filter(r => r.url.includes("titlehub.xboxlive.com")).length >= 2).toBe(true);
-  expect(app.shows("id:microsoft-login")).toBe(false);
-  expect(!!app.storage()["xbox.xbl"]).toBe(true);
+  await app.waitFor("极限竞速");
+  const games = JSON.parse(app.storage().testLibrary).games;
+  await app.press("id:settings");
+  await app.press("从 Xbox 刷新");
+  await app.waitFor("登录已过期，请重新登录。");
+  expect(app.storage()["xbox.xbl"]).toBe(undefined);
+  expect(JSON.parse(app.storage().testLibrary).games).toEqual(games);
+});
+
+test("approval after a pending poll imports only confirmed Xbox 360 purchases and separates Gold and extras", async () => {
+  const bought = "9NBLGGH4R316", disc = "9NBLGGH4R317", pack = "9NBLGGH4R318", extra = "9NBLGGH4R319";
+  let polls = 0;
+  const app = await open("../App.tsx", {
+    width: 1000, height: 740,
+    storage: { testLibrary: '{"settings":{"online":false},"lang":"en"}' },
+    network: {
+      ...auth,
+      [token]: () => ++polls === 1 ? { status: 400, body: { error: "authorization_pending" } } : auth[token],
+      [collections]: { body: { items: [
+        { productKind: "Game", productId, status: "Active", licensingRequired: true },
+        { productKind: "Game", productId: pack, status: "Active" },
+        { productKind: "Durable", productId: extra, status: "Active" },
+      ] } },
+      [orders]: { body: { items: [] } },
+      [titleHistory]: { body: { titles: [
+        ...[bought, disc].map(id => ({
+          devices: ["Xbox360", "XboxOne"], detail: { availabilities: [{ ProductId: id }] },
+        })),
+        { titleId: "360-only", devices: ["Xbox360"] },
+      ] } },
+      [productActions]: request => ({ body: { productActions: [{
+        productActions: [{ actionType: "Install" }],
+        skuActionsBySkuId: { "001": request.url.includes(disc) ? [{ actionType: "BuyToOwn" }] : [] },
+      }] } }),
+      [igdb]: { body: [] },
+      [catalog]: { body: { Products: [
+        game, { ...game, ProductId: bought, LocalizedProperties: [{ ProductTitle: "Classic" }] },
+        { ProductId: pack, ProductKind: "Game", LocalizedProperties: [{ ProductTitle: "Car Pack" }],
+          DisplaySkuAvailabilities: [{ Sku: { Properties: { BundledSkus: [{ BigId: extra }] } } }] },
+        { ProductId: extra, ProductKind: "Durable", LocalizedProperties: [{ ProductTitle: "Rally Adventure" }],
+          MarketProperties: [{ RelatedProducts: [{ RelationshipType: "addOnParent", RelatedProductId: productId }] }] },
+      ] } },
+    },
+  });
+  await app.waitFor("Connect with Xbox");
+  await app.press("Connect with Xbox");
+  await app.waitFor("Classic");
+  expect(polls).toBe(2);
+  const data = JSON.parse(app.storage().testLibrary);
+  expect(data.games.length).toBe(2);
+  expect(data.games[0].subscription).toBe("GamesWithGold");
+  expect(data.games[0].owned).toBe(false);
+  expect(data.games[1].devices).toEqual(["Xbox360"]);
+  expect(data.games[1].owned).toBe(true);
+  expect(data.extras.length).toBe(1);
+  expect(data.extras[0].productId).toBe(extra);
+  const header = (request: StubRequest, name: string) => Object.entries(request.headers)
+    .find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
+  const history = app.requests().filter(r => r.url.includes("titlehub.xboxlive.com"));
+  expect(history.length).toBe(1);
+  expect(history[0].url).toBe("https://titlehub.xboxlive.com/users/xuid(456)/titles/titlehistory/decoration/detail,achievement,image,gamepass?maxItems=5000");
+  expect(header(history[0], "Authorization")).toBe("XBL3.0 x=live;live-token");
+  expect(header(history[0], "x-xbl-contract-version")).toBe("2");
+  const checks = app.requests().filter(r => r.url.includes("emerald.xboxservices.com"));
+  expect(checks.length).toBe(2);
+  expect(checks.map(r => r.url).sort()).toEqual([bought, disc].map(id =>
+    `https://emerald.xboxservices.com/xboxcomfd/productActions/${id}?locale=en-US`).sort());
+  for (const check of checks) {
+    expect(header(check, "Authorization")).toBe("XBL3.0 x=store;store-token");
+    expect(header(check, "x-ms-api-version")).toBe("1.0");
+  }
+  const orderRequests = app.requests().filter(r => r.url.includes("purchase.mp.microsoft.com"));
+  expect(orderRequests.length).toBe(1);
+  expect(orderRequests[0].url).toBe("https://purchase.mp.microsoft.com/v7.0/users/me/orders");
+  expect(header(orderRequests[0], "Authorization")).toBe("XBL3.0 x=store;store-token");
+  const storeRequests = app.requests().filter(r => r.url.includes("collections.mp.microsoft.com") || r.url.includes("purchase.mp.microsoft.com") || r.url.includes("emerald.xboxservices.com"));
+  const correlationIds = storeRequests.map(request => header(request, "MS-CV"));
+  expect(storeRequests.length).toBe(4);
+  expect(correlationIds.every(value => typeof value === "string" && value.trim().length > 0)).toBe(true);
+  expect(new Set(correlationIds).size).toBe(correlationIds.length);
+  await app.press("id:game-p:" + productId);
+  await app.waitFor("Rally Adventure");
 });

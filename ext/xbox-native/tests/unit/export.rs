@@ -13,7 +13,7 @@ fn quotes_localized_values_and_deduplicates_devices() {
         "mc":{"g":{"status":"ok","title":"Game","user":8.25,"userCount":4,"meta":91,"genres":["Action"],"slug":"game"}},
         "hltb":{"g":{"status":"ok","main":12.5,"plus":20,"full":30}}
     });
-    let rows = vec![json!({"id":"g","played":true,"year":2024})];
+    let rows = vec![json!({"id":"g","played":true,"year":2024,"prog":0})];
     let result = csv(&data, &rows, &[0], &labels("zh-CN")).unwrap();
     assert!(result.starts_with('\u{feff}'));
     assert!(result.contains("\"游戏\",\"Game\",\"8.3\",\"4\",\"91\",\"2024\",\"动作\""));
@@ -53,7 +53,7 @@ fn missing_statuses_and_invalid_indices_are_safe() {
     assert!(!result.contains("Ignored"));
     assert!(!result.contains("not-a-date"));
     assert!(csv(&data, &rows, &[1], &labels("en")).is_err());
-    assert!(csv(&data, &[], &[0], &labels("en")).is_err());
+    assert!(csv(&data, &[] as &[Value], &[0], &labels("en")).is_err());
     assert!(csv(&data, &[json!({"id":"other"})], &[0], &labels("en")).is_err());
 }
 
@@ -63,4 +63,12 @@ fn decimals_match_javascript_rounding() {
     assert_eq!(decimal(Some(1.15), false), "1.1");
     assert_eq!(decimal(Some(-1.25), true), "-1,3");
     assert_eq!(decimal(Some(-0.01), false), "-0.0");
+}
+
+#[test]
+fn exports_store_genres_without_a_metacritic_match() {
+    let data = json!({"games":[{"id":"g","name":"Game","genres":["Action"]}]});
+    let rows = vec![json!({"id":"g","genres":["Action"]})];
+    let result = csv(&data, &rows, &[0], &labels("zh-CN")).unwrap();
+    assert!(result.contains("\"动作\""));
 }

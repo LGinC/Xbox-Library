@@ -7,6 +7,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 const FIELDS: &[&str] = &[
     "account",
     "games",
+    "extras",
     "mc",
     "hltb",
     "overrides",
@@ -16,6 +17,8 @@ const FIELDS: &[&str] = &[
     "sort",
     "filters",
     "view",
+    "libraryView",
+    "home",
     "layout",
     "sync",
     "statsPrefs",
@@ -66,9 +69,20 @@ fn valid_game(game: &Value) -> bool {
         return false;
     }
     if !optional_strings(game.get("devices"))
-        || ["img", "productId", "titleId"]
-            .iter()
-            .any(|key| !optional_text(game.get(*key)))
+        || !optional_strings(game.get("genres"))
+        || !optional_strings(game.get("supportedLanguages"))
+        || !optional_strings(game.get("skuIds"))
+        || !optional_strings(game.get("baseProductIds"))
+        || [
+            "img",
+            "productId",
+            "titleId",
+            "developer",
+            "publisher",
+            "releaseDate",
+        ]
+        .iter()
+        .any(|key| !optional_text(game.get(*key)))
     {
         return false;
     }
@@ -84,12 +98,33 @@ fn valid_game(game: &Value) -> bool {
     })
 }
 
+pub(crate) fn valid_extras(value: &Value) -> bool {
+    value.as_array().is_some_and(|extras| {
+        extras.iter().all(|extra| {
+            ["name", "productId", "parentProductId"]
+                .iter()
+                .all(|key| extra[key].as_str().is_some_and(|s| !s.trim().is_empty()))
+                && optional_text(extra.get("parentName"))
+                && optional_strings(extra.get("devices"))
+                && optional_strings(extra.get("genres"))
+                && optional_strings(extra.get("supportedLanguages"))
+                && ["developer", "publisher", "releaseDate"]
+                    .iter()
+                    .all(|key| optional_text(extra.get(*key)))
+                && extra.get("igdbId").is_none_or(Value::is_u64)
+        })
+    })
+}
+
 fn filtered(data: &Value) -> Map<String, Value> {
     let mut result = Map::new();
     for field in FIELDS {
         if let Some(value) = data.get(*field) {
             result.insert((*field).to_string(), value.clone());
         }
+    }
+    if let Some(Value::Object(account)) = result.get_mut("account") {
+        account.retain(|key, _| matches!(key.as_str(), "xuid" | "gamertag"));
     }
     result
 }
@@ -115,6 +150,12 @@ pub(crate) fn parse(text: &str) -> Result<Value, String> {
         .get("games")
         .and_then(Value::as_array)
         .ok_or_else(invalid)?;
+    if data
+        .get("extras")
+        .is_some_and(|extras| !valid_extras(extras))
+    {
+        return Err(invalid());
+    }
     let mut ids = HashSet::new();
     for game in games {
         if !valid_game(game) || !ids.insert(game["id"].as_str().ok_or_else(invalid)?) {
@@ -170,7 +211,7 @@ pub(crate) fn parse(text: &str) -> Result<Value, String> {
                 if !optional_text(entry.get("name")) {
                     return Err(invalid());
                 }
-                if let Some(game) = entry.get("game").filter(|game| truthy(game))
+                if let Some(game) = entry.get("game").filter(|game| !game.is_null())
                     && (!valid_game(game) || game["id"].as_str() != Some(id.as_str()))
                 {
                     return Err(invalid());

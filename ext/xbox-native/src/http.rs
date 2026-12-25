@@ -49,6 +49,7 @@ pub(crate) async fn send(mut request: HttpRequest) -> Result<(u16, Value), Strin
 pub(crate) async fn json(request: HttpRequest) -> Result<Value, String> {
     for attempt in 1..=3 {
         match send(request.clone()).await {
+            Ok((206, _)) => return Err("HTTP 206".into()),
             Ok((200..=299, data)) => return Ok(data),
             Ok((429 | 500..=599, _)) | Err(_)
                 if attempt < 3 && !request.url.starts_with(HLTB_REFERER) =>

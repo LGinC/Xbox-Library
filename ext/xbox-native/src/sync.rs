@@ -1,88 +1,94 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    future::Future,
+    rc::Rc,
+};
 
+use futures_channel::oneshot;
+use futures_util::future::{Either, select};
+use futures_util::lock::Mutex;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
-use time::OffsetDateTime;
 
-use crate::{auth::Session, library, localize, merge::merge_library, oauth, vault, xbox};
+use crate::{achievements, auth, library, localize, merge::Inventory, oauth, vault, xbox};
 
-type Login = Option<Rc<Session>>;
+#[derive(JsObject)]
+pub struct SyncProgress {
+    stage: String,
+    current: usize,
+    total: usize,
+}
+
+pub(crate) fn report(progress: &Callback<SyncProgress>, stage: &str, current: usize, total: usize) {
+    progress.post(SyncProgress {
+        stage: stage.into(),
+        current,
+        total,
+    });
+}
 
 #[derive(Debug, PartialEq, JsObject)]
 pub struct SyncResult {
     owned: usize,
-    played: usize,
+    gold: usize,
+    history: usize,
+    time_unavailable: bool,
+    extras: usize,
     added: usize,
     hidden: usize,
-    total: Option<f64>,
-    purchases: bool,
-    purchase_error: Option<String>,
 }
 
-#[derive(Clone, Default)]
-struct Generations {
-    login: u64,
-    sync: u64,
+#[derive(Default)]
+struct Login {
+    generation: Cell<u64>,
+    pending: Cell<Option<oneshot::Sender<()>>>,
+    gate: Rc<Mutex<()>>,
 }
 
-impl Generations {
-    fn start_login(&mut self) -> u64 {
-        self.login = self.login.wrapping_add(1);
-        self.sync = self.sync.wrapping_add(1);
-        self.login
-    }
+// History and achievements share the account's live ticket until sign-out.
+type LiveTicket = Option<(String, String)>;
 
-    fn start_sync(&mut self) -> u64 {
-        self.sync = self.sync.wrapping_add(1);
-        self.sync
-    }
-
-    fn sync_current(
-        &self,
-        generation: u64,
-        session: &Rc<Session>,
-        active: Option<&Rc<Session>>,
-    ) -> bool {
-        self.sync == generation && active.is_some_and(|active| Rc::ptr_eq(active, session))
-    }
-}
-
-fn current() -> Option<Rc<Session>> {
-    global::<Login>()
-        .with(Clone::clone)
-        .filter(|session| session.expires_at > OffsetDateTime::now_utc().unix_timestamp() + 60)
+pub(crate) fn live_ticket(xuid: &str) -> Option<String> {
+    global::<LiveTicket>().with(|value| {
+        value
+            .as_ref()
+            .filter(|(id, _)| id == xuid)
+            .map(|(_, ticket)| ticket.clone())
+    })
 }
 
 fn cancel_pending() -> u64 {
-    oauth::cancel();
     localize::cancel();
-    global::<Generations>().update(|state| {
-        state.start_login();
-    });
-    global::<Generations>().with(|state| state.login)
+    global::<LiveTicket>().set(None);
+    global::<Login>().with(|login| {
+        login.pending.take();
+        let next = login.generation.get().wrapping_add(1);
+        login.generation.set(next);
+        next
+    })
 }
 
-fn start_sync() -> u64 {
-    global::<Generations>().update(|state| {
-        state.start_sync();
-    });
-    global::<Generations>().with(|state| state.sync)
-}
-
-fn login_current(generation: u64) -> bool {
-    global::<Generations>().with(|state| state.login == generation)
-}
-
-fn check_sync(generation: u64, session: &Rc<Session>) -> Result<(), String> {
-    let active = global::<Login>().with(Clone::clone);
-    let valid = global::<Generations>()
-        .with(|state| state.sync_current(generation, session, active.as_ref()));
-    if !valid {
-        Err("auth.cancelled".into())
-    } else if session.expires_at <= OffsetDateTime::now_utc().unix_timestamp() {
-        Err("auth.expired".into())
-    } else {
+pub(crate) fn check_login(generation: u64) -> Result<(), String> {
+    if global::<Login>().with(|login| login.generation.get() == generation) {
         Ok(())
+    } else {
+        Err("auth.cancelled".into())
+    }
+}
+
+// Only network work can be dropped. A keyring write must finish or roll back.
+async fn request<T>(
+    generation: u64,
+    work: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    check_login(generation)?;
+    let (tx, rx) = oneshot::channel();
+    global::<Login>().with(|login| login.pending.set(Some(tx)));
+    let work = std::pin::pin!(work);
+    match select(rx, work).await {
+        Either::Left(_) => Err("auth.cancelled".into()),
+        Either::Right((result, _)) => result,
     }
 }
 
@@ -95,226 +101,365 @@ fn check_account(snapshot: &Value, xuid: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn check_login(generation: u64) -> Result<(), String> {
-    if login_current(generation) {
-        Ok(())
-    } else {
-        Err("auth.cancelled".into())
+fn check_catalog(snapshot: &Value, inventory: &Inventory) -> Result<(), String> {
+    if inventory.unknown.is_empty() {
+        return Ok(());
     }
+    let hidden = snapshot["hidden"]
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.values())
+        .map(|entry| &entry["game"]);
+    let mut previous = snapshot["games"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(hidden)
+        .chain(snapshot["extras"].as_array().into_iter().flatten());
+    let unknown = |id: &Value| id.as_str().is_some_and(|id| inventory.unknown.contains(id));
+    if previous.any(|item| {
+        unknown(&item["productId"])
+            || item["baseProductIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(unknown)
+    }) {
+        return Err("sync.incomplete".into());
+    }
+    Ok(())
 }
 
 async fn authorize(
     generation: u64,
     show: Option<&Callback<String>>,
-) -> Result<Rc<Session>, String> {
-    check_login(generation)?;
-    // Retry a missing Store ticket on the next interactive refresh, not during title localization.
-    if let Some(session) = current().filter(|session| show.is_none() || session.mp.is_ok()) {
-        check_account(&library::snapshot(), &session.xuid)?;
-        return Ok(session);
-    }
-    if let Some(session) = oauth::saved(generation).await? {
-        check_login(generation)?;
-        check_account(&library::snapshot(), &session.xuid)?;
-        if show.is_none() || session.mp.is_ok() {
-            let session = Rc::new(session);
-            global::<Login>().set(Some(session.clone()));
-            return Ok(session);
+) -> Result<auth::Session, String> {
+    let refresh = vault::read(generation).await?;
+    let grant = if let Some(token) = &refresh {
+        match request(generation, oauth::refresh(token)).await {
+            Err(reason) if matches!(reason.as_str(), "auth.expired" | "auth.denied") => {
+                vault::delete(generation).await?;
+                return Err("auth.expired".into());
+            }
+            result => result?,
         }
+    } else {
+        request(generation, oauth::interactive(show.ok_or("auth.expired")?)).await?
+    };
+    if refresh.is_some() {
+        vault::write(&grant.refresh, generation).await?;
     }
-    let session = Rc::new(oauth::interactive(show.ok_or("auth.expired")?, generation).await?);
-    check_login(generation)?;
-    if let Err(reason) = check_account(&library::snapshot(), &session.xuid) {
-        vault::delete(generation).await?;
+    let session = request(generation, oauth::exchange(&grant.access)).await?;
+    if let Some(Err(reason)) = library::read(|index| check_account(&index.meta, &session.xuid)) {
+        if refresh.is_some() {
+            vault::delete(generation).await?;
+        }
         return Err(reason);
     }
-    global::<Login>().set(Some(session.clone()));
+    if refresh.is_none() {
+        vault::write(&grant.refresh, generation).await?;
+    }
     Ok(session)
 }
 
-pub(crate) async fn silent_session() -> Result<Rc<Session>, String> {
-    let generation = global::<Generations>().with(|state| state.login);
-    authorize(generation, None).await
-}
-
-/// Microsoft login and token capture cross the UI bridge.
+/// Microsoft device sign-in and Store inventory sync.
 #[module]
 pub struct Xbox;
 
 #[module]
 impl Xbox {
-    /// Acquire a session on demand, renewing rejected or expired tickets once.
-    pub async fn connect(#[args(url)] show: Callback<String>) -> Result<SyncResult, String> {
+    /// Only the short user code crosses the UI bridge.
+    pub async fn connect(
+        #[args(code)] show: Callback<String>,
+        progress: Callback<SyncProgress>,
+    ) -> Result<SyncResult, String> {
         let generation = cancel_pending();
+        let gate = global::<Login>().with(|login| login.gate.clone());
+        let _guard = gate.lock().await;
         let session = authorize(generation, Some(&show)).await?;
+        check_login(generation)?;
         show.post(String::new());
-        let result = sync(session, true).await;
-        match result {
-            Err(reason) if matches!(reason.as_str(), "HTTP 401" | "auth.expired") => {
-                check_login(generation)?;
-                global::<Login>().set(None);
-                match oauth::renew(generation).await {
-                    Ok(session) => {
-                        check_login(generation)?;
-                        check_account(&library::snapshot(), &session.xuid)?;
-                        let session = Rc::new(session);
-                        global::<Login>().set(Some(session.clone()));
-                        sync(session, false).await
-                    }
-                    Err(reason) if oauth::retain_grant(&reason) => Err(reason),
-                    Err(_) => {
-                        vault::delete(generation).await?;
-                        let session = authorize(generation, Some(&show)).await?;
-                        show.post(String::new());
-                        sync(session, false).await
-                    }
-                }
-            }
-            result => result,
-        }
+        let inventory = request(generation, xbox::owned(&session, &progress)).await?;
+        let write = library::lock().await;
+        check_login(generation)?;
+        report(&progress, "saving", 0, 0);
+        let snapshot = library::snapshot();
+        check_account(&snapshot, &session.xuid)?;
+        check_catalog(&snapshot, &inventory)?;
+        let account = json!({"xuid":session.xuid, "gamertag":session.gamertag});
+        let (patch, summary) = combine(
+            &snapshot,
+            account,
+            inventory,
+            nsh_core::time::unix_ms() as i64,
+        );
+        localize::cancel();
+        let mut next = snapshot.clone();
+        let Value::Object(fields) = patch else {
+            return Err("backup.invalid".into());
+        };
+        next.as_object_mut().ok_or("backup.invalid")?.extend(fields);
+        library::commit(write, snapshot, next).await?;
+        check_login(generation)?;
+        global::<LiveTicket>().set(Some((session.xuid, session.xbl)));
+        Ok(summary)
     }
 
-    /// Pass captured Microsoft or Xbox session tokens.
-    pub async fn submit(data: String) -> bool {
-        oauth::submit(&data)
-    }
-
-    /// Close a pending sign-in without discarding a previously saved grant.
+    /// Cancel pending authorization and inventory requests.
     pub async fn cancel() {
         cancel_pending();
     }
 
-    /// Check for a session or a local grant without prompting to unlock the keyring.
+    /// Check for a saved grant without unlocking the keyring.
     pub async fn signed_in() -> bool {
-        current().is_some() || vault::present()
+        vault::present()
     }
 
-    /// Forget the protected Xbox tickets.
+    /// Forget the protected refresh token.
     pub async fn logout() -> Result<(), String> {
-        let generation = cancel_pending();
-        global::<Login>().set(None);
-        vault::delete(generation).await
+        vault::delete(cancel_pending()).await
     }
 
-    /// Resolve Xbox titles in the library's selected locale.
-    pub async fn localize(force: bool) -> Result<String, String> {
-        let snapshot = library::snapshot();
-        let lang = snapshot["lang"].as_str().unwrap_or("zh-CN").to_owned();
-        localize::run(&lang, force).await
+    /// Load one game's achievements without starting interactive sign-in or a library sync.
+    pub async fn achievements(
+        title_id: String,
+        lang: String,
+    ) -> Result<Vec<achievements::Achievement>, String> {
+        let title = title_id
+            .parse::<u32>()
+            .ok()
+            .filter(|id| *id != 0)
+            .ok_or("sync.incomplete")?;
+        let locale = localize::region(&lang)?;
+        let xuid =
+            library::read(|index| auth::text(&index.meta["account"]["xuid"]).map(str::to_owned))
+                .flatten()
+                .ok_or("auth.expired")?;
+        let (generation, gate) =
+            global::<Login>().with(|login| (login.generation.get(), login.gate.clone()));
+        // A silent renewal must not replace the pending sync request or rotate its grant twice.
+        let _guard = gate.lock().await;
+        check_login(generation)?;
+        if let Some(xbl) = live_ticket(&xuid) {
+            let result = request(generation, achievements::load(&xuid, &xbl, title, locale)).await;
+            if !matches!(&result, Err(reason) if reason == "HTTP 401") {
+                return result;
+            }
+            global::<LiveTicket>().set(None);
+        }
+        let session = authorize(generation, None).await?;
+        check_login(generation)?;
+        global::<LiveTicket>().set(Some((session.xuid, session.xbl.clone())));
+        request(
+            generation,
+            achievements::load(&xuid, &session.xbl, title, locale),
+        )
+        .await
+    }
+
+    /// Public Store details for the selected game. No account ticket is sent.
+    pub async fn media(
+        product_id: String,
+        lang: String,
+    ) -> Result<crate::media::StoreMedia, String> {
+        crate::media::load(product_id, localize::region(&lang)?).await
+    }
+
+    /// Resolve product titles in the selected language.
+    pub async fn localize(force: bool, progress: Callback<SyncProgress>) -> Result<String, String> {
+        let lang = library::read(|index| index.meta["lang"].clone()).unwrap_or_default();
+        localize::run(lang.as_str().unwrap_or("zh-CN"), force, &progress).await
     }
 }
 
-async fn sync(session: Rc<Session>, can_renew: bool) -> Result<SyncResult, String> {
-    check_account(&library::snapshot(), &session.xuid)?;
-    let generation = start_sync();
-
-    let history = xbox::played(&session, "en-US").await;
-    check_sync(generation, &session)?;
-    let history = history?;
-    let history = history.as_array().ok_or("sync.empty")?;
-
-    let owned = xbox::owned(&session).await;
-    check_sync(generation, &session)?;
-    if can_renew && owned.as_ref().is_err_and(|e| e == "HTTP 401") {
-        return Err("auth.expired".into());
+fn merge_marks(target: &mut Value, source: Value) {
+    let (Value::Object(target), Value::Object(mark)) = (target, source) else {
+        return;
+    };
+    for (field, mut value) in mark {
+        if matches!(field.as_str(), "played" | "unplayed") {
+            if ["played", "unplayed"]
+                .into_iter()
+                .any(|key| target.get(key).and_then(Value::as_u64) > value.as_u64())
+            {
+                continue;
+            }
+            target.remove("played");
+            target.remove("unplayed");
+        }
+        if field == "note"
+            && let Some(existing) = target.get("note").and_then(Value::as_str)
+            && let Some(note) = value.as_str()
+            && existing != note
+        {
+            value = json!(format!("{existing}\n\n{note}"));
+        }
+        target.insert(field, value);
     }
-    let ids = history
-        .iter()
-        .filter(|game| game["type"].is_null() || game["type"] == "Game")
-        .filter_map(|game| game["id"].as_str().map(str::to_owned))
-        .collect();
-    let minutes = xbox::playtime(&session, ids).await;
-    check_sync(generation, &session)?;
+}
 
-    if can_renew && minutes.as_ref().is_err_and(|e| e == "HTTP 401") {
-        return Err("auth.expired".into());
+fn move_personal_data(snapshot: &Value, patch: &mut Value, from: &str, to: &str) {
+    for key in ["marks", "overrides", "mc", "hltb", "hidden"] {
+        // The cache belongs to the chosen Metacritic match, even when it is still empty.
+        let move_match = key == "mc" && snapshot["overrides"].get(from).is_some();
+        if snapshot[key].get(from).is_none() && !(move_match && snapshot[key].get(to).is_some()) {
+            continue;
+        }
+        if patch.get(key).is_none() {
+            patch[key] = snapshot[key].clone();
+        }
+        let Some(entries) = patch[key].as_object_mut() else {
+            continue;
+        };
+        if move_match {
+            entries.remove(to);
+        }
+        let Some(source) = entries.remove(from) else {
+            continue;
+        };
+        if key == "mc" && !move_match && snapshot["overrides"].get(to).is_some() {
+            continue;
+        }
+        let Some(target) = entries.get_mut(to) else {
+            entries.insert(to.to_owned(), source);
+            continue;
+        };
+        // The source is the active game. Its edits take precedence over an inactive ID.
+        match key {
+            "marks" => merge_marks(target, source),
+            "overrides" => *target = source,
+            "hltb"
+                if source["manual"] == true
+                    && (target["manual"] != true
+                        || source["ts"].as_u64() >= target["ts"].as_u64()) =>
+            {
+                *target = source
+            }
+            _ => {}
+        }
     }
-    let snapshot = library::snapshot();
-    check_account(&snapshot, &session.xuid)?;
-    let account = json!({"xuid": session.xuid, "gamertag": session.gamertag});
-    let (patch, summary) = combine(
-        &snapshot,
-        &account,
-        history,
-        owned,
-        minutes.ok(),
-        nsh_core::time::unix_ms() as i64,
-    )?;
-    localize::cancel();
-    library::patch(patch)?;
-    Ok(summary)
+    if snapshot["home"]["challenge"]["base"].is_array() {
+        if patch.get("home").is_none() {
+            patch["home"] = snapshot["home"].clone();
+        }
+        for id in patch["home"]["challenge"]["base"].as_array_mut().unwrap() {
+            if id == from {
+                *id = json!(to);
+            }
+        }
+    }
 }
 
 fn combine(
     snapshot: &Value,
-    account: &Value,
-    history: &[Value],
-    owned: Result<Value, String>,
-    minutes: Option<Value>,
+    account: Value,
+    inventory: Inventory,
     now: i64,
-) -> Result<(Value, SyncResult), String> {
+) -> (Value, SyncResult) {
+    let Inventory {
+        mut games,
+        orders,
+        extras,
+        time_unavailable,
+        ..
+    } = inventory;
     let previous = snapshot["games"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let purchases = owned.as_ref().ok().and_then(Value::as_array);
-    let cached;
-    let items = match purchases {
-        Some(items) => items,
-        None => {
-            cached = previous
-                .iter()
-                .filter(|game| game["source"] == "xbox" && game["owned"] == true)
-                .cloned()
-                .collect();
-            &cached
+    let mut patch =
+        json!({"account": account, "sync":snapshot["sync"], "hidden":snapshot["hidden"]});
+    // Unhiding must never restore a revoked product from a stale snapshot.
+    if let Some(hidden) = patch["hidden"].as_object_mut() {
+        for entry in hidden.values_mut() {
+            if entry["game"]["source"] == "xbox" {
+                entry["game"] = Value::Null;
+            }
         }
-    };
-    let mut games = merge_library(items, history);
-    if games.is_empty() {
-        return Err("sync.empty".into());
     }
-    let by_id: HashMap<_, _> = previous
+    let mut added = 0;
+    let before_hidden = games.len();
+    let old: HashMap<_, _> = previous
         .iter()
         .filter_map(|game| Some((game["id"].as_str()?, game)))
         .collect();
-    for game in &mut games {
-        let old = by_id.get(game["id"].as_str().unwrap_or_default());
-        let played = minutes
-            .as_ref()
-            .and_then(|map| map.get(game["titleId"].as_str()?));
-        if let Some(value) = played.or_else(|| old?.get("minutes")) {
-            game["minutes"] = value.clone();
-        }
-        if let Some(localized) = old
-            .filter(|game_before| game_before["productId"] == game["productId"])
-            .and_then(|game_before| game_before.get("localized"))
+    // A played title can gain or lose a Store license. Only match a unique Xbox title ID.
+    let current: HashSet<_> = games
+        .iter()
+        .filter_map(|game| game["id"].as_str().map(str::to_owned))
+        .collect();
+    let mut by_title = HashMap::new();
+    let hidden = snapshot["hidden"].as_object().into_iter().flatten();
+    for game in previous
+        .iter()
+        .chain(hidden.clone().map(|(_, entry)| &entry["game"]))
+    {
+        if game["source"] == "xbox"
+            && let Some(title) = game["titleId"].as_str()
+            && let Some(id) = game["id"].as_str()
         {
-            game["localized"] = localized.clone();
+            by_title
+                .entry(title)
+                .and_modify(|value| *value = None)
+                .or_insert(Some((id, game)));
         }
     }
-
-    let before_hidden = games.len();
-    games.retain(|game| {
-        !game["id"]
-            .as_str()
-            .and_then(|id| snapshot["hidden"].get(id))
-            .is_some_and(crate::truthy)
+    for (id, entry) in hidden {
+        if entry["game"].is_null()
+            && let Some(title) = id.strip_prefix("t:")
+        {
+            by_title.entry(title).or_insert(Some((id, &Value::Null)));
+        }
+    }
+    games.retain_mut(|game| {
+        let id = game["id"].as_str().unwrap();
+        let previous = old
+            .get(id)
+            .copied()
+            .or_else(|| snapshot["hidden"][id].get("game").filter(|g| g.is_object()))
+            .or_else(|| {
+                let (from, prior) = by_title.get(game["titleId"].as_str()?).copied().flatten()?;
+                if current.contains(from) || from.starts_with("t:") == id.starts_with("t:") {
+                    return None;
+                }
+                move_personal_data(snapshot, &mut patch, from, id);
+                Some(prior)
+            });
+        let hidden = patch["hidden"].get_mut(id);
+        if let Some(previous) = previous {
+            if let Some(localized) = previous.get("localized") {
+                game["localized"] = localized.clone();
+            }
+            crate::merge::copy_metadata(game, previous);
+            if time_unavailable
+                && game["titleId"] == previous["titleId"]
+                && previous["minutes"].is_number()
+            {
+                game["minutes"] = previous["minutes"].clone();
+            }
+        }
+        if let Some(entry) = hidden.and_then(Value::as_object_mut) {
+            entry.insert("game".into(), game.take());
+            return false;
+        }
+        if previous.is_none() && !old.is_empty() {
+            added += 1;
+        }
+        true
     });
-    let hidden = before_hidden - games.len();
-    let owned_count = games.iter().filter(|game| game["owned"] == true).count();
-    let played_count = games.len() - owned_count;
-    let added = if previous.is_empty() {
-        0
-    } else {
-        games
-            .iter()
-            .filter(|game| {
-                game["id"]
-                    .as_str()
-                    .is_some_and(|id| !by_id.contains_key(id))
-            })
-            .count()
+    let owned = games.iter().filter(|game| game["owned"] == true).count();
+    let gold = games
+        .iter()
+        .filter(|game| game["subscription"] == "GamesWithGold")
+        .count();
+    let summary = SyncResult {
+        owned,
+        gold,
+        history: games.len() - owned - gold,
+        time_unavailable,
+        extras: extras.len(),
+        added,
+        hidden: before_hidden - games.len(),
     };
     games.extend(
         previous
@@ -322,28 +467,11 @@ fn combine(
             .filter(|game| game["source"] == "manual")
             .cloned(),
     );
-
-    let total = minutes
-        .as_ref()
-        .and_then(Value::as_object)
-        .map(|map| map.values().filter_map(Value::as_f64).sum::<f64>());
-    let mut sync = snapshot["sync"].as_object().cloned().unwrap_or_default();
-    sync.insert("libAt".into(), json!(now));
-    if let Some(total) = total {
-        sync.insert("playAt".into(), json!(now));
-        sync.insert("totalMinutes".into(), json!(total));
-    }
-    let patch = json!({"account": account, "games": games, "sync": sync});
-    let summary = SyncResult {
-        owned: owned_count,
-        played: played_count,
-        added,
-        hidden,
-        total,
-        purchases: purchases.is_some(),
-        purchase_error: owned.as_ref().err().cloned(),
-    };
-    Ok((patch, summary))
+    patch["games"] = Value::Array(games);
+    patch["orders"] = Value::Array(orders);
+    patch["extras"] = Value::Array(extras);
+    patch["sync"]["libAt"] = json!(now);
+    (patch, summary)
 }
 
 #[cfg(test)]

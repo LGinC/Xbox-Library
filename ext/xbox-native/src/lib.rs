@@ -1,19 +1,27 @@
 //! Native operations shared by the Xbox Library screens.
+mod achievements;
 mod auth;
 mod awards;
+mod backcompat;
 mod backup;
 mod browse;
+mod database;
 mod edits;
 mod export;
+mod history;
 mod http;
+mod igdb;
+mod image_cache;
 mod index;
 mod lengths;
 mod library;
 mod localize;
 mod matching;
+mod media;
 mod merge;
 mod model;
 mod oauth;
+mod playlist;
 mod profile;
 mod ratings;
 mod scores;
@@ -43,5 +51,6 @@ fn native(registry: &mut Registry) {
         .module::<library::Library>()
         .module::<sync::Xbox>()
         .module::<scores::Scores>()
+        .class::<playlist::TrailerPlaylist>()
         .class::<index::GameIndex>();
 }

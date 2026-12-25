@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn cached_bundles_and_editions_resolve_only_when_their_games_are_present() {
+    let data = open(json!({"games":[
+        {"id":"p:P","name":"Pack","source":"xbox","productId":"P","baseProductIds":["A","B"]},
+        {"id":"p:A","name":"First","source":"xbox","productId":"A","played":true,"titleId":"77","minutes":120},
+        {"id":"p:B","name":"Second","source":"xbox","productId":"B"},
+        {"id":"p:E","name":"Deluxe","source":"xbox","productId":"E","baseProductIds":["A"],"skuIds":["0002"]},
+        {"id":"p:Q","name":"Other pack","source":"xbox","productId":"Q","baseProductIds":["X","Y"]},
+        {"id":"m:first","name":"First","source":"manual"}
+    ]})).unwrap();
+    let games = data["games"].as_array().unwrap();
+    assert_eq!(
+        games
+            .iter()
+            .map(|game| game["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["p:B", "p:E", "p:Q", "m:first"]
+    );
+    assert_eq!(games[1]["minutes"], 120);
+    assert_eq!(games[1]["titleId"], "77");
+    assert_eq!(games[1]["skuIds"], json!(["0002"]));
+}
+
+#[test]
+fn local_orders_are_separate_from_library_tabs_and_portable_backups() {
+    let data = open(json!({"view":"orders","libraryView":"later","orders":[{
+        "orderId":"private-order", "orderDate":"2025-01-01", "orderState":"Purchased",
+        "orderLineItems":[{"productId":"b123", "skuId":"0012","billingState":"Charged",
+            "paymentInstrument":"private-payment","title":"Bundle"}]
+    }]}))
+    .unwrap();
+    assert_eq!(data["libraryView"], "later");
+    assert_eq!(data["view"], "orders");
+    assert_eq!(data["orders"][0]["orderLineItems"][0]["skuId"], "0012");
+    assert!(!data.to_string().contains("private-"));
+    assert_eq!(open(data.clone()).unwrap()["orders"], data["orders"]);
+    let backup = crate::backup::create(&data);
+    assert!(!backup.contains("Bundle"));
+}
+
+#[test]
 fn old_client_id_is_discarded_without_losing_library_data() {
     let model = open(json!({
         "clientId":"00000000-0000-0000-0000-000000000001",
@@ -49,4 +89,24 @@ fn preferences_cannot_replace_library_fields_or_set_invalid_values() {
     preference(&mut data, "view", json!("later")).unwrap();
     preference(&mut data, "view", json!("stats")).unwrap();
     assert_eq!(data["libraryView"], "later");
+}
+
+#[test]
+fn generic_xbox_filter_survives_reopening() {
+    let mut data = open(json!({})).unwrap();
+    preference(&mut data, "filters", json!({"device":"Xbox"})).unwrap();
+    assert_eq!(open(data).unwrap()["filters"]["device"], "Xbox");
+}
+
+#[test]
+fn original_xbox_filter_survives_reopening() {
+    let mut data = open(json!({})).unwrap();
+    preference(&mut data, "filters", json!({"device":"XboxOriginal"})).unwrap();
+    assert_eq!(
+        open(data.clone()).unwrap()["filters"]["device"],
+        "XboxOriginal"
+    );
+    let backup = crate::backup::create(&data);
+    let restored = crate::backup::parse(&backup).unwrap();
+    assert_eq!(open(restored).unwrap()["filters"]["device"], "XboxOriginal");
 }

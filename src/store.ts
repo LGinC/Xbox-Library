@@ -6,24 +6,26 @@ import { revealPath } from "nsh/desktop";
 import { writeFile } from "fs/promises";
 import process from "process";
 import { join } from "path";
-import { Library, Xbox, Scores } from "xbox-native";
+import { Library, Xbox, Scores, type SyncProgress } from "xbox-native";
 import { index, positions, query, subscribe, type Game } from "./core/state";
 import { csvLabels, progressLabel, resultLabel, syncLabel } from "./services/labels";
 
 export const languages = Object.fromEntries(availableLocales().map(tag => [tag, t("language.name", { locale: tag })]));
 export const dialog = signal("");
 export const selected = signal("");
+export const fixing = signal(false);
 export const lengthDraft = signal<Record<string, string> | null>(null);
 export const busy = signal("");
 export const status = signal("");
+export const progress = signal<number | null>(null);
 export const error = signal("");
 export const undo = signal<{ id: string; title: string } | null>(null);
-export const loginUrl = signal("");
+export const deviceCode = signal("");
 
 function fail(e: unknown) {
   const reason = e instanceof Error ? e.message : String(e);
   if (reason === "auth.cancelled") return;
-  const key = /^(auth\.[a-zA-Z]+|backup\.invalid|account\.mismatch|sync\.(empty|stopped)|quota|invalidLength|duplicate|match\.invalidUrl)$/.test(reason);
+  const key = /^(auth\.[a-zA-Z]+|backup\.invalid|account\.mismatch|sync\.(empty|stopped|incomplete|igdbFailed)|storage\.failed|invalidLength|duplicate|match\.invalidUrl)$/.test(reason);
   error.set(key ? t(reason as TranslationKey) : reason);
 }
 export async function attempt(fn: () => Promise<unknown>) {
@@ -32,7 +34,7 @@ export async function attempt(fn: () => Promise<unknown>) {
 }
 export function close() {
   if (dialog() === "xbox") {
-    loginUrl.set("");
+    deviceCode.set("");
     Xbox.cancel().catch(fail);
   }
   dialog.set("");
@@ -44,13 +46,21 @@ export function show(name: string) {
   dialog.set(name);
 }
 export function details(g: Game) {
+  fixing.set(false);
   lengthDraft.set(null);
   selected.set(g.id);
   show("details");
 }
 
+// The native write lock does not guarantee that rapid edits acquire it in input order.
+let pendingEdit = Promise.resolve();
+function enqueueEdit(write: () => Promise<void>) {
+  pendingEdit = pendingEdit.then(() => attempt(write));
+  return pendingEdit;
+}
+
 export function preference(key: string, value: unknown, done?: () => void) {
-  return attempt(async () => {
+  return enqueueEdit(async () => {
     await Library.preference(key, value);
     done?.();
   });
@@ -59,62 +69,94 @@ export const switchPage = (view: string) => preference("view", view);
 export const resetFilters = () => preference("filters", {}, () => query.set(""));
 export const setLanguage = (lang: string) => preference("lang", lang, () => translateGames());
 
+const stages = ["collections", "history", "orders", "verify", "catalog", "bundles", "extras", "playtime", "saving", "localizing"];
+function syncProgress({ stage, current, total }: SyncProgress) {
+  if (busy() !== "xbox") return;
+  const step = stages.indexOf(stage);
+  if (step < 0) return;
+  const fraction = (step + 1 + (total ? current / total : 0)) / (stages.length + 1);
+  progress.set(Math.max(progress() ?? 0, fraction));
+  switch (stage) {
+    case "collections": case "history": case "orders":
+      status.set(t(`sync.${stage}`, { page: current }));
+      break;
+    case "verify": case "catalog": case "bundles": case "localizing": case "playtime":
+      status.set(t(`sync.${stage}`, { current, total }));
+      break;
+    case "extras": case "saving":
+      status.set(t(`sync.${stage}`));
+  }
+}
+
 async function translateGames(force = false, notice = "") {
   try {
-    const warning = await Xbox.localize(force);
-    if (warning) status.set(notice + t(warning as TranslationKey));
+    const warning = await Xbox.localize(force, force ? syncProgress : () => {});
+    if (notice || warning) status.set(notice + (warning ? t(warning as TranslationKey) : ""));
   } catch (e) { fail(e); }
 }
 export async function start() {
   try {
     await subscribe();
+    if (await Library.initialSync()) return connect();
     translateGames();
     updateScores(false);
   } catch (e) { fail(e); }
 }
 
+let activeTask: Promise<void> | undefined;
+let restarting = false;
+
 export function updateScores(all = true, game?: Game, notice = "") {
-  if (busy()) return;
+  if (busy() || restarting) return;
   busy.set("scores");
-  return attempt(async () => {
+  return activeTask = attempt(async () => {
     try {
-      const result = await Scores.refresh(all, game?.id ?? null, progress => {
-        status.set(notice + progressLabel(progress));
+      const result = await Scores.refresh(all, game?.id ?? null, p => {
+        const total = p.mcTotal + (p.denied ? p.hl : p.hlTotal);
+        if (total) progress.set((p.mc + p.hl) / total);
+        status.set(notice + progressLabel(p));
       });
       if (result) {
         status.set(notice + resultLabel(result));
       }
-    } finally { busy.set(""); }
+    } finally { progress.set(null); busy.set(""); }
   });
 }
 export const stopScores = () => Scores.stop().catch(fail);
 
-export function connect() {
-  if (busy()) return;
+export async function connect() {
+  if (restarting) return;
   close();
+  if (busy()) {
+    restarting = true;
+    try {
+      // Wait for the old task to save completed results and clear its progress.
+      await Promise.all([activeTask, busy() === "scores" ? Scores.stop() : Xbox.cancel()]);
+    } catch (e) { fail(e); return; }
+    finally { restarting = false; }
+  }
   busy.set("xbox");
   status.set(t("authorizing"));
-  return attempt(async () => {
+  return activeTask = attempt(async () => {
     let notice = "";
     try {
-      const result = await Xbox.connect(url => {
-        loginUrl.set(url);
-        if (url) show("xbox");
-        else {
-          if (dialog() === "xbox") dialog.set("");
-          status.set(t("sync.played"));
-        }
-      });
+      const result = await Xbox.connect(code => {
+        deviceCode.set(code);
+        if (code) show("xbox");
+        else if (dialog() === "xbox") dialog.set("");
+      }, syncProgress);
+      if (restarting) return;
       const label = syncLabel(result);
-      if (!result.purchases) notice = label + " ";
+      notice = label + " ";
       status.set(label);
-      translateGames(true, notice);
+      await translateGames(true, notice);
     } catch (e) {
       status.set("");
       throw e;
     } finally {
       if (dialog() === "xbox") dialog.set("");
-      loginUrl.set("");
+      deviceCode.set("");
+      progress.set(null);
       busy.set("");
     }
     updateScores(false, undefined, notice);
@@ -129,15 +171,6 @@ export function signOut() {
   });
 }
 
-export async function captureSession(data: string) {
-  if (await Xbox.submit(data)) loginUrl.set("");
-}
-
-export function loginFailed(code?: string) {
-  if (!loginUrl()) return;
-  close();
-  error.set(t(code === "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM" ? "auth.start" : "auth.offline"));
-}
 async function confirmAction(title: string, description: string, label: string) {
   const result = await AlertDialog.show({ title, description, closeOnEscape: true, actions: [
     { id: "cancel", label: t("common.cancel"), role: "cancel" },
@@ -146,7 +179,7 @@ async function confirmAction(title: string, description: string, label: string) 
   return result.action === "ok";
 }
 export function edit(action: string, args: Record<string, unknown>, done?: () => void) {
-  return attempt(async () => {
+  return enqueueEdit(async () => {
     await Library.edit(action, args);
     done?.();
   });
@@ -178,9 +211,17 @@ function reopen() {
   undo.set(null);
   query.set("");
 }
+export function clearCache() {
+  return attempt(async () => {
+    if (!await confirmAction(t("cache.confirm"), t("cache.help"), t("cache.clear"))) return;
+    try { await Library.clearCache(); }
+    catch { error.set(t("cache.failed")); }
+  });
+}
 export function clearData(reset: boolean) {
   attempt(async () => {
     if (!await confirmAction(t(reset ? "reset.confirm" : "clear.confirm"), t(reset ? "resetHelp" : "clearList"), t(reset ? "reset.accept" : "clear.accept"))) return;
+    await pendingEdit;
     await Library.clear(reset);
     reopen();
   });
@@ -193,12 +234,14 @@ export function restore() {
     const text = await picked.file.text();
     const count = Library.inspectBackup(text);
     if (!await confirmAction(t("backup.confirmRestore"), t("restoreWarn", { count }), t("backup.restore"))) return;
+    await pendingEdit;
     await Library.restore(text);
     reopen();
   });
 }
 export function download(csv: boolean) {
   attempt(async () => {
+    await pendingEdit;
     const text = csv ? index().csv(positions(), csvLabels()) : await Library.backup();
     if (!process.dataDir) throw new Error(t("backup.readError"));
     const path = join(process.dataDir, "Xbox-Library-" + Date.now() + (csv ? ".csv" : ".json"));

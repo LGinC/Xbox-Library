@@ -1,0 +1,355 @@
+import { cleanup, Clipboard, computed, Image, openUrl, platform, type Resource, safeArea, Scroll, signal, Text, Video, type VideoRef, View, windowSize } from "nsh";
+import { Button, Dialog, Slider } from "nsh/base";
+import { t } from "nsh/i18n";
+import { TrailerPlaylist, type StoreMedia as Media, type Trailer, type TrailerQuality } from "xbox-native";
+import { StoreFacts } from "./StoreFacts";
+import { storeImage as sized } from "../core/urls";
+import { attempt } from "../store";
+import { Action, Caption, Choice, compact, Heading, Icon, ink } from "../ui/controls";
+
+const availableWidth = () => windowSize().width - 2 * Math.max(8, safeArea().left, safeArea().right);
+const viewerWidth = () => Math.min(1600, availableWidth());
+const thumbWidth = () => compact() ? 144 : 192;
+const thumbSize = () => ({ width: thumbWidth(), height: thumbWidth() * 9 / 16 });
+const videoCdn = "https://cdn.trailers.xboxservices.com/";
+const viewerHeight = (bars: number, width = viewerWidth()) => Math.max(0, Math.min(width * 9 / 16,
+  windowSize().height - 2 * Math.max(16, safeArea().top, safeArea().bottom) - bars));
+
+function Gallery(p: { urls: string[] }) {
+  const current = signal(-1);
+  const source = signal("");
+  const resolution = signal("");
+  function select(index: number) {
+    resolution.set("");
+    source.set(p.urls[index] ?? "");
+    current.set(index);
+  }
+  function failed() {
+    const fallback = sized(source(), compact() ? 1280 : 1920);
+    resolution.set("");
+    source.set(fallback === source() ? "" : fallback);
+  }
+  const label = (i: number) => t("details.screenshot", { current: i + 1, total: p.urls.length });
+  // NSH 0.10.1 skips opacity(1). A non-identity filter keeps the strip in one clipped Direct2D layer.
+  const stripStyle = platform.os === "windows" ? { filter: "opacity(0.999)" } : undefined;
+  return <View class="gap-2">
+    <Heading text={t("details.screenshots")} />
+    <Scroll horizontal class="w-full" style={stripStyle} contentClass="flex-row gap-2 pb-2">
+      {p.urls.map((url, i) => <Button testID={"screenshot-" + i} accessibilityLabel={label(i)}
+          class="rounded-md overflow-hidden bg-muted items-center justify-center hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
+          style={thumbSize()} onPress={() => select(i)}>
+        <Caption text={label(i)} />
+        <Image src={sized(url, 400)} class="absolute inset-0 w-full h-full" style={{ objectFit: "cover" }} />
+      </Button>)}
+    </Scroll>
+    {current() >= 0 && <Dialog testID="screenshot-viewer" animation="fade" accessibilityLabel={label(current())}
+        onOpenChange={e => { if (!e.open) select(-1); }} backdropClass="bg-scrim/95"
+        class="m-auto bg-background rounded-xl overflow-hidden" style={{ width: availableWidth() }}>
+      <View class="items-center justify-center" style={{ height: viewerHeight(72, availableWidth()) }}>
+        {!resolution() && <Image testID="screenshot-preview" src={sized(p.urls[current()], 400)}
+          class="absolute inset-0 w-full h-full" style={{ objectFit: "contain" }} />}
+        {!source() ? <Action id="screenshot-retry" label={t("details.retry")} tap={() => select(current())} /> :
+          <Image testID="screenshot-full" src={source()} accessibilityLabel={label(current())}
+            class="w-full h-full" style={{ objectFit: "contain" }} onError={failed}
+            onLoad={e => resolution.set(e.size.width + " × " + e.size.height)} />}
+        {!!source() && !resolution() && <Text role="status" class="absolute bottom-3 text-sm text-foreground bg-scrim/75 rounded-md p-2">
+          {t("details.mediaLoading")}
+        </Text>}
+      </View>
+      <View class="flex-row items-center justify-between gap-1 px-2 py-3">
+        <Caption text={compact() ? (current() + 1) + " / " + p.urls.length :
+          label(current()) + (resolution() ? "  ·  " + resolution() : "")} />
+        {p.urls.length > 1 && <View class="flex-row gap-1">
+          <Action id="screenshot-previous" label={t("details.previous")} tap={() => select((current() + p.urls.length - 1) % p.urls.length)} />
+          <Action id="screenshot-next" label={t("details.next")} tap={() => select((current() + 1) % p.urls.length)} />
+        </View>}
+        <Action id="screenshot-close" flat iconOnly icon="close" label={t("common.close")} tap={() => select(-1)} />
+      </View>
+    </Dialog>}
+  </View>;
+}
+
+async function manifest(url: string, cache: Map<string, string>, signal: AbortSignal) {
+  const saved = cache.get(url);
+  if (saved) return saved;
+  const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), redirect: "error" });
+  if (!response.ok) return "";
+  const text = await response.text();
+  if (text.length > 256 * 1024 || signal.aborted) return "";
+  cache.set(url, text);
+  return text;
+}
+
+function FirstFrame(p: { url: string; index: number; cache: Map<string, string> }) {
+  const track = signal("");
+  const request = new AbortController();
+  const timer = setTimeout(async () => {
+    try {
+      const text = await manifest(p.url, p.cache, request.signal);
+      if (text && !request.signal.aborted) track.set(TrailerPlaylist.preview(p.url, text) ?? "");
+    } catch { /* The screenshot or placeholder stays visible. */ }
+  }, 800);
+  cleanup(() => { clearTimeout(timer); request.abort(); });
+  return <View class="absolute inset-0" style={{ pointerEvents: "none" }}>
+    {!!track() && <Video testID={"trailer-frame-" + p.index} class="w-full h-full" src={track()} paused muted
+      style={{ objectFit: "cover" }} onError={() => track.set("")} />}
+  </View>;
+}
+
+function TrailerPreview(p: { item: Trailer; index: number; fallback?: string; visible: boolean; cache: Map<string, string> }) {
+  const failed = signal(false);
+  const poster = () => failed() ? undefined : p.item.poster;
+  return <View class="absolute inset-0" style={{ pointerEvents: "none" }}>
+    {poster() ? <Image testID={"trailer-poster-" + p.index} class="w-full h-full" src={sized(poster()!, 400)}
+      style={{ objectFit: "cover" }} onError={() => failed.set(true)} /> :
+      <View class="w-full h-full">
+        {!!p.fallback && <Image testID={"trailer-fallback-" + p.index} class="w-full h-full"
+          src={sized(p.fallback, 400)} style={{ objectFit: "cover" }} />}
+        {p.visible && p.item.url.startsWith(videoCdn) && p.item.url.split("?")[0].endsWith(".m3u8") &&
+          <FirstFrame url={p.item.url} index={p.index} cache={p.cache} />}
+      </View>}
+  </View>;
+}
+
+function playbackSources(item: Trailer) {
+  const urls = [item.url, item.dash ?? ""].filter(url => url.startsWith(videoCdn));
+  return platform.os === "windows" ? urls.reverse() : urls;
+}
+
+function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; copy: (url: string) => void; copied: string; cache: Map<string, string> }) {
+  const sources = playbackSources(p.item);
+  const source = signal(sources[0]);
+  const other = () => source() === sources[0] ? sources[1] : sources[0];
+  const volume = signal(100);
+  let audible = 100;
+  const mounted = signal(false);
+  const loading = signal(true);
+  const tracks = signal<TrailerQuality[]>([]);
+  const quality = signal("auto");
+  const selected = computed(() => tracks().find(track => track.height + "p" === quality()));
+  const options = computed(() => ({
+    ...Object.fromEntries(tracks().map(track => [track.height + "p", track.height + "p"])),
+    auto: t("details.qualityAuto"),
+  }));
+  const copyUrl = () => selected()?.url ?? source();
+  const copyLabel = () => {
+    if (p.copied === copyUrl()) return t("details.copied");
+    const track = selected();
+    if (!track) return t("details.copyUrl");
+    return t(track.source === track.url ? "details.copyQuality" : "details.copyVideoTrack", { quality: quality() });
+  };
+  const small = () => viewerWidth() < 760;
+  const target = () => other() === p.item.dash ? "DASH" : "HLS";
+  const status = signal(t("details.trailerLoading"));
+  let canFallback = sources.length > 1;
+  let frame: number | undefined;
+  let player: VideoRef | undefined;
+  let position = 0;
+  let resume = 0;
+  let preference = "";
+  let playlist: TrailerPlaylist | undefined;
+  let request: AbortController | undefined;
+  function release() {
+    cancelAnimationFrame(frame);
+    request?.abort();
+    playlist?.dispose();
+    playlist = undefined;
+  }
+  cleanup(release);
+  async function load(url: string) {
+    const switching = !!request;
+    release();
+    mounted.set(false);
+    loading.set(true);
+    status.set(t("details.trailerLoading"));
+    tracks.set([]);
+    source.set(url);
+    const controller = new AbortController();
+    request = controller;
+    if (/\.(m3u8|mpd)$/i.test(url.split("?")[0])) {
+      try {
+        const text = await manifest(url, p.cache, controller.signal);
+        if (controller.signal.aborted) return;
+        if (text) {
+          const opened = await TrailerPlaylist.open(url, text);
+          if (controller.signal.aborted) return opened.dispose();
+          playlist = opened;
+          tracks.set(opened.tracks());
+        }
+      } catch { /* The native player can still open the original master. */ }
+    }
+    if (controller.signal.aborted) return;
+    const best = tracks()[0];
+    quality.set(preference in options() ? preference : best ? best.height + "p" : "auto");
+    loading.set(false);
+    if (switching) replay(true);
+    else mounted.set(true);
+  }
+  void load(source());
+  function replay(keepPosition = false) {
+    // A stalled native seek can ignore further seek calls. Reopen the source on a fresh player.
+    resume = keepPosition ? position : 0;
+    if (!keepPosition) position = 0;
+    mounted.set(false);
+    status.set(t("details.trailerLoading"));
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => mounted.set(true));
+  }
+  function switchSource() {
+    canFallback = false;
+    void load(other());
+  }
+  function failed() {
+    if (!mounted()) return;
+    if (selected()) {
+      replay(true);
+      quality.set("auto");
+      return;
+    }
+    if (canFallback) return switchSource();
+    mounted.set(false);
+    status.set(t("details.trailerFailed"));
+  }
+  return <Dialog testID="trailer-viewer" animation="fade" accessibilityLabel={p.title}
+      onOpenChange={e => { if (!e.open) p.close(); }} backdropClass="bg-scrim/95"
+      class="m-auto bg-background rounded-xl overflow-hidden" style={{ width: viewerWidth() }}>
+    <View class="flex-row items-center gap-2 pl-4 pr-2 py-2">
+      <Text class="flex-1 text-foreground font-semibold line-clamp-1">{p.title}</Text>
+      <Action id="trailer-mute" flat iconOnly icon={volume() ? "volume" : "muted"}
+        label={t(volume() ? "details.mute" : "details.unmute")} tap={() => volume.set(volume() ? 0 : audible)} />
+      <Slider testID="trailer-volume" accessibilityLabel={t("details.volume")} value={volume()}
+        style={{ width: compact() ? 88 : 140 }} trackClass="h-10 justify-center px-2"
+        indicatorClass="h-1.5 rounded-full bg-track" rangeClass="rounded-full bg-primary"
+        thumbClass="size-4 rounded-full bg-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        onChange={e => {
+          if (typeof e.value !== "number") return;
+          if (e.value > 0) audible = e.value;
+          volume.set(e.value);
+        }} />
+      <Text class="w-11 text-sm text-secondary-foreground text-right">{volume() + "%"}</Text>
+      <Action id="trailer-close" flat iconOnly icon="close" label={t("common.close")} tap={p.close} />
+    </View>
+    <View class="bg-scrim items-center justify-center" style={{ height: viewerHeight(viewerWidth() < 340 ? 164 : 120) }}>
+      {mounted() && <Video testID="trailer-video" accessibilityLabel={p.title} class="w-full h-full" ref={node => { player = node; }}
+        src={selected()?.source ?? source()} poster={p.item.poster ? sized(p.item.poster, 400) : undefined} controls
+        volume={volume() / 100} muted={volume() === 0}
+        onLoad={e => {
+          // Media Foundation can advance an audio-only stream without reporting a playback error.
+          if (platform.os === "windows" && !e.size.width && !e.size.height) return failed();
+          if (resume > 0 && resume < e.duration) player?.seek(resume);
+          resume = 0;
+          status.set("");
+        }}
+        onProgress={e => {
+          position = e.currentTime;
+          if (status() && position > 0 && position < e.duration) status.set("");
+        }}
+        onBuffer={e => status.set(e.isBuffering ? t("details.trailerBuffering") : "")}
+        onEnd={() => { position = 0; status.set(t("details.trailerEnded")); }}
+        onError={failed} />}
+      {!!status() && <View style={{ pointerEvents: "none" }} class="absolute inset-0 items-center justify-center px-4">
+        <Text role="status" class="text-sm text-center text-foreground bg-background/90 rounded-md p-3">{status()}</Text>
+      </View>}
+    </View>
+    <View class="flex-row flex-wrap justify-center gap-2 p-2">
+      <Action id="trailer-replay" icon="sync" iconOnly={small()} disabled={loading()} label={t("details.replayTrailer")} tap={() => replay()} />
+      {tracks().length > 0 && <Choice id="trailer-quality" label={t("details.quality")} width={108}
+        value={quality()} options={options()} change={value => {
+          if (value === quality()) return;
+          replay(true);
+          preference = value;
+          quality.set(value);
+        }} />}
+      {sources.length > 1 && <Action id="trailer-switch" tap={switchSource}
+        hint={t("details.switchSource") + " → " + target()}
+        label={small() ? "→ " + target() : t("details.switchSource") + " → " + target()} />}
+      <Action id="trailer-copy" icon={p.copied === copyUrl() ? "check" : "copy"} iconOnly={small()} disabled={loading()}
+        label={copyLabel()} tap={() => p.copy(copyUrl())} />
+    </View>
+    {p.copied === "failed" && <Text role="alert" class="text-sm text-destructive text-center pb-2">{t("details.copyFailed")}</Text>}
+  </Dialog>;
+}
+
+function Trailers(p: { items: Trailer[]; screenshots: string[] }) {
+  const cache = new Map<string, string>();
+  const current = signal(-1);
+  const offset = signal(0);
+  const width = signal(0);
+  const visible = (i: number) => {
+    const x = i * (thumbWidth() + 8) - offset();
+    return current() < 0 && x < width() && x + thumbWidth() > 0;
+  };
+  const title = (i: number) => p.items[i].caption || t("details.trailerTitle", { number: i + 1 });
+  const copied = signal("");
+  async function copy(url: string) {
+    try {
+      copied.set(await Clipboard.writeText(url) === "failed" ? "failed" : url);
+    } catch { copied.set("failed"); }
+  }
+  return <View class="gap-2">
+    <Heading text={t("details.trailer", { count: p.items.length })} />
+    <Scroll testID="trailers" horizontal class="w-full" contentClass="flex-row gap-2 pb-2"
+        onLayout={e => width.set(e.bounds.size.width)} onScroll={e => offset.set(e.offset.x)}>
+      {p.items.map((item, i) => {
+        const playable = playbackSources(item)[0];
+        const url = playable || item.url;
+        const copyLabel = () => t(copied() === url ? "details.copied" : "details.copyUrl");
+        return <View style={{ width: thumbWidth() }}>
+          <Button testID={(playable ? "play-trailer-" : "copy-trailer-") + i}
+              accessibilityLabel={(playable ? t("details.playTrailer") : copyLabel()) + " · " + title(i)}
+              class="rounded-md overflow-hidden bg-muted items-center justify-center hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
+              style={thumbSize()} onPress={() => {
+                if (playable) { copied.set(""); current.set(i); }
+                else copy(url);
+              }}>
+            <TrailerPreview item={item} index={i} visible={visible(i)} cache={cache} fallback={p.screenshots[i] ?? p.screenshots[0]} />
+            <View class="rounded-full bg-scrim/75 items-center justify-center flex-row gap-1 h-10 px-2.5">
+              <Icon name={playable ? "play" : "copy"} size={20} color={ink} />
+              {!playable && <Text class="text-xs text-foreground">{copyLabel()}</Text>}
+            </View>
+          </Button>
+          <View class="flex-row items-center min-h-10">
+            <Text class="flex-1 text-sm text-foreground line-clamp-2">{title(i)}</Text>
+            {!!playable && <Action id={"copy-trailer-" + i} flat iconOnly icon={copied() === url ? "check" : "copy"}
+              label={copyLabel()} hint={copyLabel() + " · " + title(i)} tap={() => copy(url)} />}
+          </View>
+        </View>;
+      })}
+    </Scroll>
+    {copied() === "failed" && <Caption text={t("details.copyFailed")} />}
+    {current() >= 0 && <TrailerPlayer title={title(current())} item={p.items[current()]} cache={cache}
+      close={() => current.set(-1)} copy={copy} copied={copied()} />}
+  </View>;
+}
+
+export function StoreMedia(p: { media: Resource<Media | undefined> }) {
+  const media = p.media;
+  const expanded = signal(false);
+  const description = () => media()?.description ?? "";
+  const website = () => media()?.website;
+  const preview = computed(() => Array.from(description().split("\n", 4).join("\n")).slice(0, compact() ? 120 : 180).join("").trimEnd());
+  const long = () => preview().length < description().length;
+  const facts = () => media()?.features.length || media()?.ageRating;
+  return <View class={media.loading() || media.error() || facts() || description() || website() || media()?.screenshots.length || media()?.trailers.length ? "gap-3" : "hidden"}>
+    {media.loading() ? <Caption text={t("details.mediaLoading")} /> : media.error() ? <View class="flex-row gap-3 items-center">
+      <Caption text={t("details.mediaFailed")} />
+      <Action id="media-retry" label={t("details.retry")} tap={() => media.refetch()} />
+    </View> : <View class="gap-3">
+      {!!facts() && <StoreFacts media={media()!} />}
+      {!!(description() || website()) && <View class="gap-2">
+        <View class="flex-row flex-wrap items-center justify-between gap-2">
+          {!!description() && <Heading text={t("details.description")} />}
+          {website() && <Action id="official-website" label={t("details.officialWebsite")} icon="globe"
+            hint={t("details.officialWebsite") + " · " + website()} tap={() => attempt(() => openUrl(website()!))} />}
+        </View>
+        {!!description() && <Text testID="game-description" class="text-sm text-secondary-foreground"
+          style={{ lineHeight: 22 }}>{long() && !expanded() ? preview() + "…" : description()}</Text>}
+        {long() && <View class="items-start">
+          <Action id="description-toggle" flat label={t(expanded() ? "details.less" : "details.more")} tap={() => expanded.set(!expanded())} />
+        </View>}
+      </View>}
+      {!!media()?.screenshots.length && <Gallery urls={media()!.screenshots} />}
+      {!!media()?.trailers.length && <Trailers items={media()!.trailers} screenshots={media()!.screenshots} />}
+    </View>}
+  </View>;
+}

@@ -1,0 +1,451 @@
+use std::{collections::BTreeMap, path::Path, sync::Arc};
+
+use nsh_core::{
+    prelude::{System, blocking, global},
+    storage::Storage,
+};
+use redb::{
+    Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, TableError,
+};
+use serde_json::{Value, json};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+const FIELDS: TableDefinition<(&str, &str), &[u8]> = TableDefinition::new("fields");
+const LISTS: TableDefinition<(&str, u64), &[u8]> = TableDefinition::new("lists");
+const MEDIA: TableDefinition<(&str, &str), &[u8]> = TableDefinition::new("media");
+const MEDIA_USED: TableDefinition<(&str, &str), i64> = TableDefinition::new("media_used");
+const MEDIA_RETENTION: i64 = 30 * 86_400_000;
+const MAPS: &[&str] = &["marks", "hidden", "overrides", "mc", "hltb"];
+
+#[derive(Default)]
+pub(crate) struct Patch {
+    pub translations: BTreeMap<usize, Value>,
+    pub fields: BTreeMap<(&'static str, String), Option<Value>>,
+    pub meta: serde_json::Map<String, Value>,
+}
+
+fn apply(db: &Database, patch: &Patch) -> Result<()> {
+    let tx = db.begin_write()?;
+    {
+        let mut fields = tx.open_table(FIELDS)?;
+        // Opening an empty library alone must not consume the first Xbox sync.
+        if fields.is_empty()? {
+            tx.open_table(LISTS)?;
+            let defaults = crate::model::open(json!({}))?;
+            for (name, value) in defaults.as_object().unwrap() {
+                if !value.is_array() && !MAPS.contains(&name.as_str()) {
+                    fields.insert(("", name.as_str()), serde_json::to_vec(value)?.as_slice())?;
+                }
+            }
+        }
+        for (name, value) in &patch.meta {
+            fields.insert(("", name.as_str()), serde_json::to_vec(value)?.as_slice())?;
+        }
+        for ((section, id), entry) in &patch.fields {
+            let key = (*section, id.as_str());
+            if let Some(value) = entry {
+                fields.insert(key, serde_json::to_vec(value)?.as_slice())?;
+            } else {
+                fields.remove(key)?;
+            }
+        }
+        if !patch.translations.is_empty() {
+            let mut lists = tx.open_table(LISTS)?;
+            for (&i, game) in &patch.translations {
+                lists.insert(("games", i as u64), serde_json::to_vec(game)?.as_slice())?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[derive(Clone)]
+pub(crate) struct Store {
+    db: Arc<Database>,
+    fixture: bool,
+}
+
+fn failure(error: impl std::fmt::Display) -> String {
+    eprintln!("Xbox Library database: {error}");
+    "storage.failed".into()
+}
+
+fn open(dir: &Path) -> Result<Database> {
+    std::fs::create_dir_all(dir)?;
+    Ok(Database::builder()
+        .set_cache_size(16 * 1024 * 1024)
+        .create(dir.join("library.redb"))?)
+}
+
+fn load(db: &Database) -> Result<Option<Value>> {
+    let read = db.begin_read()?;
+    let fields = match read.open_table(FIELDS) {
+        Ok(fields) => fields,
+        Err(TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut data = json!({"games":[], "orders":[], "extras":[]});
+    for section in MAPS {
+        data[*section] = json!({});
+    }
+    for pair in fields.iter()? {
+        let (key, bytes) = pair?;
+        let (section, id) = key.value();
+        let value = serde_json::from_slice(bytes.value())?;
+        if section.is_empty() {
+            data[id] = value;
+        } else {
+            data[section]
+                .as_object_mut()
+                .ok_or("invalid map")?
+                .insert(id.to_owned(), value);
+        }
+    }
+    for pair in read.open_table(LISTS)?.iter()? {
+        let (key, bytes) = pair?;
+        let (section, pos) = key.value();
+        let list = data[section].as_array_mut().ok_or("invalid list")?;
+        if pos != list.len() as u64 {
+            return Err("incomplete list".into());
+        }
+        list.push(serde_json::from_slice(bytes.value())?);
+    }
+    Ok(Some(data))
+}
+
+fn save(db: &Database, old: Option<&Value>, next: &Value, clear_media: bool) -> Result<()> {
+    prepare(db, old, next, clear_media)?.commit()?;
+    Ok(())
+}
+
+fn clear_media(tx: &redb::WriteTransaction) -> Result<()> {
+    tx.delete_table(MEDIA)?;
+    tx.delete_table(MEDIA_USED)?;
+    Ok(())
+}
+
+fn prune_media(db: &Database, now: i64) -> Result<()> {
+    let tx = db.begin_write()?;
+    {
+        let mut media = tx.open_table(MEDIA)?;
+        let mut used = tx.open_table(MEDIA_USED)?;
+        let before = media.len()?;
+        let migrate = used.len()? != before;
+        if migrate {
+            // Older libraries only recorded when a catalog entry was saved.
+            for row in media.iter()? {
+                let (key, bytes) = row?;
+                if used.get(key.value())?.is_none() {
+                    used.insert(key.value(), crate::media::saved_at(bytes.value()))?;
+                }
+            }
+        }
+        for row in used.extract_if(|_, last| now.saturating_sub(last) > MEDIA_RETENTION)? {
+            media.remove(row?.0.value())?;
+        }
+        if !migrate && media.len()? == before {
+            return Ok(());
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn media_size(db: &Database) -> Result<u64> {
+    let read = db.begin_read()?;
+    let mut bytes = 0;
+    for table in [
+        read.open_untyped_table(MEDIA),
+        read.open_untyped_table(MEDIA_USED),
+    ] {
+        match table {
+            Ok(table) => bytes += table.stats()?.stored_bytes(),
+            Err(TableError::TableDoesNotExist(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(bytes)
+}
+
+// Positions preserve display order and repeated purchases without storing order IDs.
+fn prepare(
+    db: &Database,
+    old: Option<&Value>,
+    next: &Value,
+    reset_media: bool,
+) -> Result<redb::WriteTransaction> {
+    let tx = db.begin_write()?;
+    if old.is_none() {
+        tx.delete_table(FIELDS)?;
+        tx.delete_table(LISTS)?;
+    }
+    if reset_media {
+        clear_media(&tx)?;
+    }
+    {
+        let mut fields = tx.open_table(FIELDS)?;
+        let mut lists = tx.open_table(LISTS)?;
+        // The first edit also persists defaults that existed only in memory.
+        let before = if fields.is_empty()? {
+            &Value::Null
+        } else {
+            old.unwrap_or(&Value::Null)
+        };
+        for (section, value) in next.as_object().ok_or("invalid library")? {
+            let name = section.as_str();
+            if before.get(name) == Some(value) {
+                continue;
+            }
+            let prior = &before[name];
+            if let Some(rows) = value.as_array() {
+                for (i, row) in rows.iter().enumerate() {
+                    if prior.get(i) != Some(row) {
+                        lists.insert((name, i as u64), serde_json::to_vec(row)?.as_slice())?;
+                    }
+                }
+                for i in rows.len()..prior.as_array().map_or(0, Vec::len) {
+                    lists.remove((name, i as u64))?;
+                }
+            } else if MAPS.contains(&name) {
+                let entries = value.as_object().ok_or("invalid map")?;
+                for (id, entry) in entries {
+                    if prior.get(id) != Some(entry) {
+                        fields
+                            .insert((name, id.as_str()), serde_json::to_vec(entry)?.as_slice())?;
+                    }
+                }
+                if let Some(previous) = prior.as_object() {
+                    for id in previous.keys().filter(|id| !entries.contains_key(*id)) {
+                        fields.remove((name, id.as_str()))?;
+                    }
+                }
+            } else {
+                fields.insert(("", name), serde_json::to_vec(value)?.as_slice())?;
+            }
+        }
+    }
+    Ok(tx)
+}
+
+impl Store {
+    pub(crate) fn current() -> std::result::Result<Self, String> {
+        global::<Option<Self>>()
+            .with(Clone::clone)
+            .ok_or_else(|| "storage.failed".into())
+    }
+
+    pub(crate) async fn init(
+        sys: System,
+    ) -> std::result::Result<(Self, Value, bool, bool), String> {
+        // NSH's test driver injects an isolated Storage snapshot and blocks live sockets.
+        let fixture = sys.refuse_connections.is_some()
+            || (sys.data_dir.is_none() && Storage::get_item("test.redb").is_some());
+        let db = if let Some(dir) = sys.data_dir {
+            blocking(move || open(&dir))
+                .await
+                .map_err(failure)?
+                .map_err(failure)?
+        } else if fixture {
+            Database::builder()
+                .create_with_backend(redb::backends::InMemoryBackend::new())
+                .map_err(failure)?
+        } else {
+            return Err("storage.failed".into());
+        };
+        let store = Self {
+            db: Arc::new(db),
+            fixture,
+        };
+        let now = nsh_core::time::unix_ms() as i64;
+        let saved = store
+            .run(move |db| {
+                if let Err(error) = prune_media(db, now) {
+                    eprintln!("Xbox Library cache cleanup: {error}");
+                }
+                load(db)
+            })
+            .await?;
+        let mut raw = saved.as_ref();
+        let seed;
+        if fixture
+            && raw.is_none()
+            && let Some(text) = Storage::get_item("testLibrary")
+        {
+            seed = serde_json::from_str(&text).map_err(|_| "backup.invalid")?;
+            raw = Some(&seed);
+        }
+        let fresh = raw.is_none();
+        let pending = raw.is_some_and(|raw| raw[crate::library::PENDING_LOGOUT] == true);
+        let mut data = crate::model::open(raw.cloned().unwrap_or_else(|| json!({})))?;
+        // Keep list positions aligned after migrations and seed isolated test databases.
+        if !fresh && !pending && saved.as_ref() != Some(&data) {
+            data = store
+                .run(move |db| {
+                    save(db, saved.as_ref(), &data, false)?;
+                    Ok(data)
+                })
+                .await?;
+        }
+        Ok((store, data, fresh, pending))
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Database) -> Result<T> + Send + 'static,
+    ) -> std::result::Result<T, String> {
+        if self.fixture && nsh_core::data_dir().is_none() {
+            return f(&self.db).map_err(failure);
+        }
+        let db = self.db.clone();
+        blocking(move || f(&db))
+            .await
+            .map_err(failure)?
+            .map_err(failure)
+    }
+
+    pub(crate) async fn apply(&self, patch: Patch) -> std::result::Result<Patch, String> {
+        let fixture = self.fixture;
+        let (patch, mirror) = self
+            .run(move |db| {
+                apply(db, &patch)?;
+                let mirror = if fixture {
+                    load(db)?.map(|data| data.to_string())
+                } else {
+                    None
+                };
+                Ok((patch, mirror))
+            })
+            .await?;
+        if let Some(text) = mirror {
+            let _ = Storage::set_item("testLibrary", text);
+        }
+        Ok(patch)
+    }
+
+    pub(crate) async fn write(
+        &self,
+        old: Option<Value>,
+        next: Value,
+        clear_media: bool,
+    ) -> std::result::Result<Value, String> {
+        let data = self
+            .run(move |db| {
+                save(db, old.as_ref(), &next, clear_media)?;
+                Ok(next)
+            })
+            .await?;
+        self.mirror(&data);
+        Ok(data)
+    }
+
+    pub(crate) async fn replace(
+        &self,
+        next: Value,
+        before_commit: impl Future<Output = std::result::Result<(), String>>,
+    ) -> std::result::Result<Value, String> {
+        let (tx, data) = self
+            .run(move |db| Ok((prepare(db, None, &next, true)?, next)))
+            .await?;
+        // Dropping the transaction also restores the media cache if sign-out fails.
+        before_commit.await?;
+        self.run(move |_| Ok(tx.commit()?)).await?;
+        self.mirror(&data);
+        Ok(data)
+    }
+
+    fn mirror(&self, data: &Value) {
+        if self.fixture {
+            // app.storage() can inspect only small fixtures. A larger redb write is still valid.
+            let _ = Storage::set_item("testLibrary", data.to_string());
+        }
+    }
+
+    fn images(&self) -> Option<std::path::PathBuf> {
+        if self.fixture {
+            return None;
+        }
+        nsh_core::cache_dir().map(|dir| dir.join("images"))
+    }
+
+    pub(crate) async fn cache_size(&self) -> std::result::Result<u64, String> {
+        let dir = self.images();
+        self.run(move |db| {
+            let mut bytes = media_size(db)?;
+            if let Some(dir) = dir {
+                bytes += crate::image_cache::size(&dir)?;
+            }
+            Ok(bytes)
+        })
+        .await
+    }
+
+    pub(crate) async fn clear_cache(&self) -> std::result::Result<(), String> {
+        let dir = self.images();
+        self.run(move |db| {
+            let tx = db.begin_write()?;
+            clear_media(&tx)?;
+            tx.commit()?;
+            if let Some(dir) = dir {
+                crate::image_cache::clear(&dir)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn media(
+        &self,
+        id: String,
+        locale: String,
+        viewed: Option<i64>,
+    ) -> std::result::Result<Option<Vec<u8>>, String> {
+        self.run(move |db| {
+            let read = db.begin_read()?;
+            let table = match read.open_table(MEDIA) {
+                Ok(table) => table,
+                Err(TableError::TableDoesNotExist(_)) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            let key = (id.as_str(), locale.as_str());
+            let bytes = table.get(key)?.map(|v| v.value().to_vec());
+            if bytes.is_some()
+                && let Some(now) = viewed
+            {
+                let tx = db.begin_write()?;
+                tx.open_table(MEDIA_USED)?.insert(key, now)?;
+                tx.commit()?;
+            }
+            Ok(bytes)
+        })
+        .await
+    }
+
+    pub(crate) async fn cache(
+        &self,
+        entries: Vec<(String, String, Vec<u8>)>,
+        now: i64,
+    ) -> std::result::Result<(), String> {
+        self.run(move |db| {
+            let tx = db.begin_write()?;
+            {
+                let mut table = tx.open_table(MEDIA)?;
+                let mut used = tx.open_table(MEDIA_USED)?;
+                for (id, locale, bytes) in entries {
+                    let key = (id.as_str(), locale.as_str());
+                    // Background catalog refreshes must not extend the last view time.
+                    if table.insert(key, bytes.as_slice())?.is_none() {
+                        used.insert(key, now)?;
+                    }
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/database.rs"]
+mod tests;

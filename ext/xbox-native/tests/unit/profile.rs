@@ -13,6 +13,14 @@ fn empty_and_missing_data_are_safe() {
 }
 
 #[test]
+fn game_pass_profile_uses_membership_instead_of_ownership() {
+    let history = vec![json!({"touched":true,"owned":false,"gamePass":false}); 6];
+    let pass = vec![json!({"touched":true,"owned":true,"gamePass":true}); 6];
+    assert_eq!(profile(&history, 2026)["kind"], "stats.balancedPlayer");
+    assert_eq!(profile(&pass, 2026)["kind"], "stats.gamePassExplorer");
+}
+
+#[test]
 fn backlog_requires_eight_owned_games() {
     let rows = vec![json!({"owned":true,"played":false}); 8];
     let result = profile(&rows, 2026);

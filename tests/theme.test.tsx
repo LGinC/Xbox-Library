@@ -4,7 +4,7 @@ test("the accent cycle does not relayout the library, including after resume", a
   for (const reducedMotion of [true, false]) {
     const app = await open("../App.tsx", {
       width: 980, height: 700, reducedMotion, clock: {},
-      storage: { library: JSON.stringify({ games: [{ id: "m:ori", name: "Ori", source: "manual" }], settings: { online: false } }) },
+      storage: { testLibrary: JSON.stringify({ games: [{ id: "m:ori", name: "Ori", source: "manual" }], settings: { online: false } }) },
     });
     app.clock!.pause();
     await app.waitFor("id:game-m:ori");

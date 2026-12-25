@@ -8,17 +8,17 @@ fn refreshes_missing_genres_and_skips_manual_lengths_and_non_games() {
         "mc":{"a":{"status":"ok","ts":now}},
         "hltb":{"a":{"status":"ok","ts":now}}
     });
-    let jobs = plan(&data, false, None, now);
+    let jobs = plan(&GameIndex::build(data.clone()), false, None, now);
     assert_eq!(jobs.len(), 1);
     assert!(jobs[0].scores && !jobs[0].lengths);
     data["mc"]["a"]["genres"] = json!([]);
-    assert!(plan(&data, false, None, now).is_empty());
-    let jobs = plan(&data, false, None, now + 15 * DAY);
+    assert!(plan(&GameIndex::build(data.clone()), false, None, now).is_empty());
+    let jobs = plan(&GameIndex::build(data.clone()), false, None, now + 15 * DAY);
     assert!(jobs[0].scores && !jobs[0].lengths);
-    assert!(plan(&data, false, None, now + 31 * DAY)[0].lengths);
+    assert!(plan(&GameIndex::build(data.clone()), false, None, now + 31 * DAY)[0].lengths);
     data["hltb"]["a"]["manual"] = json!(true);
-    assert!(!plan(&data, true, None, now)[0].lengths);
-    assert!(plan(&data, true, Some("b"), now).is_empty());
+    assert!(!plan(&GameIndex::build(data.clone()), true, None, now)[0].lengths);
+    assert!(plan(&GameIndex::build(data.clone()), true, Some("b"), now).is_empty());
 }
 
 #[test]

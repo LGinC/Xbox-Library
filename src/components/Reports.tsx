@@ -1,8 +1,8 @@
-import { Canvas, Text, token, View } from "nsh";
+import { Canvas, computed, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { nf, fmtH, HU } from "../core/i18n.js";
-import type { Game } from "../core/state";
+import { sameData, type Game } from "../core/state";
 import { deviceName } from "../services/labels";
 import type { Report } from "../services/report";
 import { details, toggle } from "../store";
@@ -11,10 +11,11 @@ import { Cover, hours, Score } from "./Game";
 
 type Bar = { label: string; value: number; game?: Game; text?: string };
 export function Bars(p: { title: string; data: Bar[]; color?: string; max?: number }) {
-  const max = () => p.max ?? Math.max(1, ...p.data.map(b => b.value));
+  const bars = computed(() => p.data, { equals: sameData });
+  const max = computed(() => p.max ?? Math.max(1, ...bars().map(b => b.value)));
   return <View class="p-5 gap-4 rounded-lg bg-card">
     <Heading text={p.title} />
-    {p.data.length ? p.data.map(bar =>
+    {bars().length ? bars().map(bar =>
       <Button disabled={!bar.game} onPress={() => details(bar.game!)} class="gap-2 rounded focus-visible:ring-2 focus-visible:ring-ring">
         <View class="flex-row items-center gap-4">
           <Text class="flex-1 text-sm text-secondary-foreground line-clamp-1">{bar.label}</Text>
@@ -27,14 +28,33 @@ export function Bars(p: { title: string; data: Bar[]; color?: string; max?: numb
 
 export function Ratings(p: { data: Report }) {
   const scores = () => p.data.ratings;
+  const hasScores = computed(() => scores().length > 0);
   const avg = (played: boolean) => {
     const value = played ? p.data.playedAvg : p.data.unplayedAvg;
     return { label: t(played ? "stats.playedAvg" : "stats.unplayedAvg"), value: value ?? 0, text: value == null ? "—" : nf(value, 1) };
   };
+  const personal = computed(() => p.data.personalRatings, { equals: sameData });
+  const difference = (items: typeof p.data.personalRatings.higher) => items.map(item => ({
+    label: p.data.byId.get(item.id)?.title ?? item.id, game: p.data.byId.get(item.id), value: Math.abs(item.gap),
+    text: t("stats.personalVsCrowd", { mine: nf(item.mine), crowd: nf(item.user, 1) }),
+  }));
   return <View class="gap-4">
     <View class="rounded-lg bg-card p-5 gap-3">
+      <Heading text={t("stats.personalRatings")} />
+      {personal().count ? <View class="gap-1">
+        <Caption text={t("stats.ratedCount", { count: personal().count })} />
+        <Caption text={t("stats.personalAverages", {
+          mine: nf(personal().average, 1), crowd: personal().crowdAverage == null ? "—" : nf(personal().crowdAverage, 1),
+        })} />
+        {personal().correlation != null && <Caption text={t("stats.personalCorrelation", { value: nf(personal().correlation, 2) })} />}
+      </View> : <Caption text={t("stats.noPersonalRatings")} />}
+    </View>
+    {personal().count > 0 && <Bars title={t("stats.personalDistribution")} data={personal().distribution.map((value, index) => ({ label: String(index + 1), value }))} />}
+    {personal().higher.length > 0 && <Bars title={t("stats.personalHigher")} data={difference(personal().higher)} />}
+    {personal().lower.length > 0 && <Bars title={t("stats.personalLower")} color={token("info")} data={difference(personal().lower)} />}
+    <View class="rounded-lg bg-card p-5 gap-3">
       <Heading text={t("stats.playersVsCritics")} />
-      {scores().length ? <View class="gap-2">
+      {hasScores() ? <View class="gap-2">
         <Caption text={t("sort.user") + "  ↑  10"} />
         <Canvas class="w-full h-[220px]" draw={(ctx, { width, height }) => {
           ctx.strokeStyle = token("border");
@@ -103,8 +123,30 @@ function GameLink(p: { game: Game; title?: string; later?: boolean }) {
   </View>;
 }
 
+function LaterReport(p: { data: Report }) {
+  const later = computed(() => p.data.laterInfo, { equals: sameData });
+  const suggestion = computed(() => later().suggestion && p.data.byId.get(later().suggestion!.id), { equals: sameData });
+  const oldest = computed(() => later().oldest && p.data.byId.get(later().oldest!.id), { equals: sameData });
+  const waiting = () => Math.max(0, Math.floor((Date.now() - (later().oldest?.at ?? Date.now())) / 86400000));
+  return <View class="bg-card rounded-lg p-5 gap-3">
+    <Heading text={t("stats.laterReport")} />
+    <Caption text={t("stats.laterCounts", { count: later().count, played: later().count - later().open })} />
+    <Caption text={t("stats.laterHours", { hours: fmtH(later().hours) + " " + HU(), known: later().known, count: later().open })} />
+    <Caption text={t("stats.laterScores", {
+      later: later().average == null ? "—" : nf(later().average, 1),
+      library: later().libraryAverage == null ? "—" : nf(later().libraryAverage, 1),
+    })} />
+    <Caption text={t("stats.laterLengths", { short: later().short, long: later().long })} />
+    {suggestion() && <GameLink game={suggestion()!} title={t("stats.laterSuggestion")} later />}
+    {oldest() && <GameLink game={oldest()!} title={t("stats.laterOldest", { days: waiting() })} later />}
+  </View>;
+}
+
 export function Personal(p: { data: Report }) {
   const profile = () => p.data.profile;
+  const hasLater = computed(() => p.data.laterInfo.count > 0);
+  const picks = computed(() => p.data.picks, { equals: sameData });
+  const awards = computed(() => p.data.awards, { equals: sameData });
   return <View class="gap-4" style={{ flexDirection: wide() ? "row" : "column" }}>
     <View class="gap-4" style={{ flex: wide() ? 1 : undefined }}>
       <View class="bg-card rounded-lg p-5 gap-3">
@@ -116,14 +158,15 @@ export function Personal(p: { data: Report }) {
         <Caption text={t("stats.gamerscore") + "  " + nf(p.data.gs) + " / " + nf(p.data.possible)} />
       </View>
       <Bars title={t("stats.reportCard")} max={5} data={profile().grades.map(item => ({ label: t(item.key), value: item.grade, text: item.grade + " / 5" }))} />
-      {p.data.picks.map(group => <View class="bg-card rounded-lg p-5 gap-3">
+      {hasLater() && <LaterReport data={p.data} />}
+      {picks().map(group => <View class="bg-card rounded-lg p-5 gap-3">
         <Heading text={t(group.key)} />
         {group.ids.map(id => <GameLink game={p.data.byId.get(id)!} later />)}
       </View>)}
     </View>
     <View class="gap-4 rounded-lg bg-card p-5 self-start" style={{ width: wide() ? "49%" : "100%" }}>
       <Heading text={t("stats.libraryAwards")} />
-      {p.data.awards.length ? p.data.awards.map(item => <GameLink game={p.data.byId.get(item.id)!} title={t(item.key)} />) : <Caption text={t("noData")} />}
+      {awards().length ? awards().map(item => <GameLink game={p.data.byId.get(item.id)!} title={t(item.key)} />) : <Caption text={t("noData")} />}
     </View>
   </View>;
 }

@@ -9,19 +9,23 @@ license-file = "../../LICENSE"
 
 [dependencies]
 base64 = "0.23"
+getrandom = "0.4"
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 nsh-core = "=0.10.1"
 percent-encoding = "2"
-serde = "1"
-serde_json = "1"
+redb = "4.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
 time = { version = "0.3", features = ["parsing", "formatting"] }
 unicode-normalization = "0.1"
 regex = "1"
+roxmltree = "0.21"
+tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
+url = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [target.'cfg(not(windows))'.dependencies]
-getrandom = "0.4"
 nsh-secure-storage = "=0.3.2"

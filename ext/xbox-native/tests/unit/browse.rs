@@ -11,6 +11,41 @@ fn rows() -> Vec<Value> {
 }
 
 #[test]
+fn generic_xbox_filter_matches_unknown_generation() {
+    let rows = vec![
+        json!({"devices":["Xbox"]}),
+        json!({"devices":["XboxOne"]}),
+        json!({"devices":["PC", "Xbox"]}),
+        json!({"devices":["XboxOriginal"]}),
+        json!({"devices":["Xbox360"]}),
+    ];
+    assert_eq!(
+        filter(&rows, "all", &json!({"device":"Xbox"}), ""),
+        vec![0, 2]
+    );
+    assert_eq!(
+        filter(&rows, "all", &json!({"device":"XboxOriginal"}), ""),
+        vec![3]
+    );
+    assert_eq!(
+        filter(&rows, "all", &json!({"device":"Xbox360"}), ""),
+        vec![4]
+    );
+}
+
+#[test]
+fn original_xbox_is_counted_and_accepts_old_release_dates() {
+    let data = crate::model::open(json!({
+        "games": [{"id":"original","name":"Original","devices":["XboxOriginal"]}],
+        "mc": {"original":{"status":"ok","year":2002}}
+    }))
+    .unwrap();
+    let index = crate::index::GameIndex::build(data);
+    assert_eq!(index.view()["games"][0]["sus"], false);
+    assert_eq!(index.summary(false)["devices"]["XboxOriginal"], 1);
+}
+
+#[test]
 fn filters_compose_search_ownership_scores_devices_and_length() {
     let rows = rows();
     let filters = json!({"device":"PC","ownership":"owned","minUser":"8","min100":true,"genre":"Racing","maxHours":"10"});
@@ -32,11 +67,24 @@ fn filters_compose_search_ownership_scores_devices_and_length() {
         filter(&rows, "all", &json!({"minHours":"10"}), ""),
         Vec::<u32>::new()
     );
-    assert_eq!(filter(&[], "all", &json!({}), ""), Vec::<u32>::new());
+    assert_eq!(
+        filter(&[] as &[Value], "all", &json!({}), ""),
+        Vec::<u32>::new()
+    );
 }
 
 #[test]
 fn sort_keeps_missing_values_and_invalid_indices_last() {
+    fn sort(rows: &[Value], indices: &mut [u32], key: &str, descending: bool) {
+        indices.sort_by(|&a, &b| {
+            compare(
+                rows.get(a as usize).unwrap_or(&Value::Null),
+                rows.get(b as usize).unwrap_or(&Value::Null),
+                key,
+                descending,
+            )
+        });
+    }
     let rows = rows();
     let mut indices = [0, 1, 2, 99];
     sort(&rows, &mut indices, "user", false);

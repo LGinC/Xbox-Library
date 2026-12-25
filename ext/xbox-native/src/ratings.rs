@@ -107,6 +107,12 @@ pub(crate) fn year_of(values: &[&Value]) -> Option<i32> {
     }
     let max = current_year() + 1;
     for value in values {
+        if let Some(n) = value.as_f64() {
+            if n.fract() == 0.0 && (1970..max).contains(&(n as i32)) {
+                return Some(n as i32);
+            }
+            continue;
+        }
         let text = match value {
             Value::Null => String::new(),
             Value::String(value) => value.clone(),
@@ -221,19 +227,12 @@ fn parse_detail(response: &Value) -> Value {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .map(|genre| {
-            genre
-                .get("name")
-                .filter(|value| truthy(value))
-                .unwrap_or(genre)
-                .clone()
-        })
-        .filter(truthy)
+        .filter_map(|genre| crate::auth::text(genre.get("name").unwrap_or(genre)))
         .collect::<Vec<_>>();
     json!({
         "image": image,
-        "title": product.get("title"),
-        "slug": product.get("slug"),
+        "title": text_field(product, "title"),
+        "slug": text_field(product, "slug"),
         "user": user_score,
         "userCount": user_count,
         "meta": meta,
@@ -291,20 +290,26 @@ fn parse_hltb(response: &Value) -> Value {
             .map(|value| (value / 360.0).round() / 10.0)
     }
     let data = response.get("data").and_then(Value::as_array);
-    Value::Array(data.into_iter().flatten().filter(|item| truthy(&item["game_id"])).map(|item| {
-        json!({
-            "id": item.get("game_id"),
-            "title": item.get("game_name"),
-            "type": item.get("game_type").filter(|value| truthy(value)),
-            "year": item.get("release_world").and_then(number).filter(|value| *value != 0.0),
-            "main": hours(&item["comp_main"]),
-            "plus": hours(&item["comp_plus"]),
-            "full": hours(&item["comp_100"]),
-            "count": number(&item["comp_main_count"]).unwrap_or(0.0)
-                + number(&item["comp_plus_count"]).unwrap_or(0.0)
-                + number(&item["comp_100_count"]).unwrap_or(0.0),
-        })
-    }).collect())
+    Value::Array(
+        data.into_iter()
+            .flatten()
+            .filter(|item| truthy(&item["game_id"]))
+            .map(|item| {
+                json!({
+                    "id": item.get("game_id"),
+                    "title": item.get("game_name"),
+                    "type": item.get("game_type").filter(|value| truthy(value)),
+                    "year": year_of(&[&item["release_world"]]),
+                    "main": hours(&item["comp_main"]),
+                    "plus": hours(&item["comp_plus"]),
+                    "full": hours(&item["comp_100"]),
+                    "count": number(&item["comp_main_count"]).unwrap_or(0.0)
+                        + number(&item["comp_plus_count"]).unwrap_or(0.0)
+                        + number(&item["comp_100_count"]).unwrap_or(0.0),
+                })
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

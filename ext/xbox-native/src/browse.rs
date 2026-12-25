@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
@@ -32,77 +33,92 @@ fn contains(row: &Value, field: &str, wanted: &str) -> bool {
         .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(wanted)))
 }
 
-pub(crate) fn filter(rows: &[Value], view: &str, filters: &Value, query: &str) -> Vec<u32> {
+pub(crate) fn filter(
+    rows: &[impl Borrow<Value>],
+    view: &str,
+    filters: &Value,
+    query: &str,
+) -> Vec<u32> {
+    matching(
+        rows.iter().enumerate().map(|(i, r)| (i, r.borrow())),
+        view,
+        filters,
+        query,
+    )
+}
+
+pub(crate) fn matching<'a>(
+    rows: impl Iterator<Item = (usize, &'a Value)>,
+    view: &str,
+    filters: &Value,
+    query: &str,
+) -> Vec<u32> {
     let query = normalize(query);
     let min_user = number(&filters["minUser"]).unwrap_or(0.0);
     let min_hours = number(&filters["minHours"]).unwrap_or(0.0);
     let max_hours = number(&filters["maxHours"]).unwrap_or(0.0);
-    rows.iter()
-        .enumerate()
-        .filter_map(|(index, row)| {
-            let played = flag(&row["played"]);
-            if (view == "later" && !later(row))
-                || (view == "played" && !played)
-                || (view == "unplayed" && played)
-            {
+    rows.filter_map(|(index, row)| {
+        let played = flag(&row["played"]);
+        if (view == "later" && !later(row))
+            || (view == "played" && !played)
+            || (view == "unplayed" && played)
+        {
+            return None;
+        }
+        let owned = row["owned"].as_bool();
+        match filters["ownership"].as_str() {
+            Some("owned") if owned != Some(true) => return None,
+            Some("notowned") if owned != Some(false) => return None,
+            _ => {}
+        }
+        if (flag(&filters["gpOnly"]) && !flag(&row["gamePass"]))
+            || (flag(&filters["hideApps"]) && !game(row))
+        {
+            return None;
+        }
+        if let Some(device) = filters["device"]
+            .as_str()
+            .filter(|device| !device.is_empty())
+        {
+            let matches = row["devices"].as_array().is_some_and(|devices| {
+                devices.iter().any(|value| {
+                    let value = value.as_str().unwrap_or("");
+                    (if value == "Win32" { "PC" } else { value }) == device
+                })
+            });
+            if !matches {
                 return None;
             }
-            let owned = row["owned"].as_bool();
-            match filters["ownership"].as_str() {
-                Some("owned") if owned != Some(true) => return None,
-                Some("notowned") if owned != Some(false) => return None,
-                _ => {}
-            }
-            if (flag(&filters["gpOnly"]) && !flag(&row["gamePass"]))
-                || (flag(&filters["hideApps"]) && !game(row))
-            {
-                return None;
-            }
-            if let Some(device) = filters["device"]
+        }
+        if let Some(genre) = filters["genre"].as_str().filter(|genre| !genre.is_empty())
+            && !contains(row, "genres", genre)
+        {
+            return None;
+        }
+        if (flag(&filters["hideNoScore"]) || min_user != 0.0)
+            && !number(&row["user"]).is_some_and(|score| score >= min_user)
+        {
+            return None;
+        }
+        if flag(&filters["min100"]) && !number(&row["votes"]).is_some_and(|votes| votes >= 100.0) {
+            return None;
+        }
+        let hours = number(&row["plus"]);
+        if (min_hours != 0.0 && !hours.is_some_and(|hours| hours >= min_hours))
+            || (max_hours != 0.0 && !hours.is_some_and(|hours| hours <= max_hours))
+        {
+            return None;
+        }
+        if !query.is_empty()
+            && !row["search"]
                 .as_str()
-                .filter(|device| !device.is_empty())
-            {
-                let matches = row["devices"].as_array().is_some_and(|devices| {
-                    devices.iter().any(|value| {
-                        let value = value.as_str().unwrap_or("");
-                        (if value == "Win32" { "PC" } else { value }) == device
-                    })
-                });
-                if !matches {
-                    return None;
-                }
-            }
-            if let Some(genre) = filters["genre"].as_str().filter(|genre| !genre.is_empty())
-                && !contains(row, "genres", genre)
-            {
-                return None;
-            }
-            if (flag(&filters["hideNoScore"]) || min_user != 0.0)
-                && !number(&row["user"]).is_some_and(|score| score >= min_user)
-            {
-                return None;
-            }
-            if flag(&filters["min100"])
-                && !number(&row["votes"]).is_some_and(|votes| votes >= 100.0)
-            {
-                return None;
-            }
-            let hours = number(&row["plus"]);
-            if (min_hours != 0.0 && !hours.is_some_and(|hours| hours >= min_hours))
-                || (max_hours != 0.0 && !hours.is_some_and(|hours| hours <= max_hours))
-            {
-                return None;
-            }
-            if !query.is_empty()
-                && !row["search"]
-                    .as_str()
-                    .is_some_and(|search| search.contains(&query))
-            {
-                return None;
-            }
-            u32::try_from(index).ok()
-        })
-        .collect()
+                .is_some_and(|search| search.contains(&query))
+        {
+            return None;
+        }
+        u32::try_from(index).ok()
+    })
+    .collect()
 }
 
 fn sort_value(row: &Value, key: &str) -> Option<f64> {
@@ -118,36 +134,32 @@ fn sort_value(row: &Value, key: &str) -> Option<f64> {
     number(&row[field])
 }
 
-pub(crate) fn sort(rows: &[Value], indices: &mut [u32], key: &str, descending: bool) {
-    indices.sort_by(|left, right| {
-        let left = rows.get(*left as usize);
-        let right = rows.get(*right as usize);
-        match (left, right) {
-            (None, None) => Ordering::Equal,
-            (None, Some(_)) => Ordering::Greater,
-            (Some(_), None) => Ordering::Less,
-            (Some(left), Some(right)) => match (sort_value(left, key), sort_value(right, key)) {
-                (None, None) => Ordering::Equal,
-                (None, Some(_)) => Ordering::Greater,
-                (Some(_), None) => Ordering::Less,
-                (Some(left), Some(right)) => {
-                    if descending {
-                        right.total_cmp(&left)
-                    } else {
-                        left.total_cmp(&right)
-                    }
-                }
-            },
+pub(crate) fn compare(left: &Value, right: &Value, key: &str, descending: bool) -> Ordering {
+    match (sort_value(left, key), sort_value(right, key)) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(left), Some(right)) => {
+            if descending {
+                right.total_cmp(&left)
+            } else {
+                left.total_cmp(&right)
+            }
         }
-    });
+    }
 }
 
-pub(crate) fn pick(rows: &[Value], indices: &[u32], scope: &str, mood: &str) -> Vec<u32> {
+pub(crate) fn pick(
+    rows: &[impl Borrow<Value>],
+    indices: &[u32],
+    scope: &str,
+    mood: &str,
+) -> Vec<u32> {
     indices
         .iter()
         .copied()
         .filter(|index| {
-            let Some(row) = rows.get(*index as usize) else {
+            let Some(row) = rows.get(*index as usize).map(Borrow::borrow) else {
                 return false;
             };
             if if scope == "later" {
@@ -172,11 +184,11 @@ pub(crate) fn pick(rows: &[Value], indices: &[u32], scope: &str, mood: &str) -> 
         .collect()
 }
 
-pub(crate) fn draw(rows: &[Value], indices: &[u32], random: f64) -> Option<u32> {
+pub(crate) fn draw(rows: &[impl Borrow<Value>], indices: &[u32], random: f64) -> Option<u32> {
     let weights: Vec<_> = indices
         .iter()
         .filter_map(|index| {
-            let row = rows.get(*index as usize)?;
+            let row = rows.get(*index as usize)?.borrow();
             let weight = (number(&row["user"]).unwrap_or(6.0) - 4.0).max(0.5).powi(3)
                 * if number(&row["votes"]).is_some_and(|votes| votes >= 100.0) {
                     1.0
@@ -195,8 +207,12 @@ pub(crate) fn draw(rows: &[Value], indices: &[u32], random: f64) -> Option<u32> 
     })
 }
 
-pub(crate) fn similar(rows: &[Value], id: &str) -> Vec<u32> {
-    let Some(source) = rows.iter().find(|row| row["id"].as_str() == Some(id)) else {
+pub(crate) fn similar(rows: &[impl Borrow<Value>], id: &str) -> Vec<u32> {
+    let Some(source) = rows
+        .iter()
+        .map(Borrow::borrow)
+        .find(|row| row["id"].as_str() == Some(id))
+    else {
         return Vec::new();
     };
     let genres: HashSet<_> = source["genres"]
@@ -210,6 +226,7 @@ pub(crate) fn similar(rows: &[Value], id: &str) -> Vec<u32> {
     }
     let mut candidates: Vec<_> = rows
         .iter()
+        .map(Borrow::borrow)
         .enumerate()
         .filter_map(|(index, row)| {
             if row["id"].as_str() == Some(id) || !game(row) {

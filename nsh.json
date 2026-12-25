@@ -4,12 +4,12 @@
   "version": "1.0.0",
   "build": 1,
   "icon": {
-    "ios": "assets/icon-ios.png",
-    "android": "assets/icon.png",
-    "windows": "assets/icon.png",
-    "macos": "assets/icon.png",
-    "linux": "assets/icon.png",
-    "web": "assets/icon.png"
+    "ios": "assets/icon-ios.svg",
+    "android": "assets/icon.svg",
+    "windows": "assets/icon.svg",
+    "macos": "assets/icon.svg",
+    "linux": "assets/icon.svg",
+    "web": "assets/icon.svg"
   },
   "appearance": "dark",
   "theme": "theme.json",
@@ -38,24 +38,8 @@
   "capabilities": {
     "application": true,
     "windows": true,
-    "webview": {
-      "hosts": [
-        "play.xbox.com",
-        "www.xbox.com",
-        "xbox.com",
-        "account.xbox.com",
-        "sisu.xboxlive.com",
-        "login.microsoftonline.com",
-        "device.login.microsoftonline.com",
-        "login.live.com",
-        "account.live.com",
-        "account.microsoft.com",
-        "login.microsoft.com",
-        "signup.live.com",
-        "consent.live.com"
-      ]
-    },
     "picker": true,
+    "clipboard": true,
     "share": true,
     "openUrl": {
       "schemes": [
@@ -71,20 +55,28 @@
       ]
     },
     "network": {
+      "http": [
+        { "host": "127.0.0.1", "scheme": "http", "methods": ["GET", "HEAD"], "pathPrefix": "/trailer/" }
+      ],
       "hosts": [
-        "login.live.com",
+        "login.microsoftonline.com",
         "user.auth.xboxlive.com",
         "xsts.auth.xboxlive.com",
         "titlehub.xboxlive.com",
+        "achievements.xboxlive.com",
         "userstats.xboxlive.com",
+        "emerald.xboxservices.com",
         "collections.mp.microsoft.com",
+        "purchase.mp.microsoft.com",
         "displaycatalog.mp.microsoft.com",
+        "cdn.trailers.xboxservices.com",
         "images-eds-ssl.xboxlive.com",
         "images-eds.xboxlive.com",
         "store-images.s-microsoft.com",
         "store-images.microsoft.com",
         "images.xbox.com",
         "images-eds.xboxlive.com.edgesuite.net",
+        "api.igdb.com",
         "backend.metacritic.com",
         "www.metacritic.com",
         "howlongtobeat.com",

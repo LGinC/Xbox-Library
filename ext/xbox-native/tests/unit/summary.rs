@@ -12,7 +12,7 @@ fn timestamp(year: i32, month: Month, day: u8) -> i64 {
 
 #[test]
 fn empty_summary_has_twenty_four_months() {
-    let result = summary(&[], 2026, 1);
+    let result = summary(&[] as &[Value], 2026, 1);
     assert_eq!(result["played"], 0);
     assert_eq!(result["ratings"], json!([]));
     assert_eq!(result["devices"], json!({}));
@@ -26,6 +26,17 @@ fn empty_summary_has_twenty_four_months() {
     assert_eq!(result["months"].as_array().unwrap().len(), 24);
     assert_eq!(result["months"][0]["label"], "2024/02");
     assert_eq!(result["months"][23]["label"], "2026/01");
+}
+
+#[test]
+fn unknown_totals_do_not_turn_partial_counts_into_a_library_total() {
+    let rows = [
+        json!({"ach":{"cur":6,"total":0,"gs":60,"gsTotal":1000}}),
+        json!({"ach":{"cur":1,"total":20}}),
+    ];
+    let result = summary(&rows, 2026, 1);
+    assert_eq!(result["unlocked"].as_f64(), Some(7.0));
+    assert!(result["achievements"].is_null());
 }
 
 #[test]
@@ -171,4 +182,106 @@ fn truncates_top_lists_and_keeps_ties_stable() {
     assert_eq!(result["top"][4]["id"], 4);
     assert_eq!(result["gaps"][4]["id"], 4);
     assert_eq!(result["topGenres"][5]["label"], "G5");
+}
+
+#[test]
+fn extended_statistics_cover_all_backlog_lists_and_personal_ratings() {
+    let rows = vec![
+        json!({"id":"a","owned":true,"played":false,"later":1000,"rating":9,"user":7.5,"plus":10}),
+        json!({"id":"b","owned":false,"played":false,"later":2000,"rating":4,"user":8.5,"plus":50}),
+        json!({"id":"c","owned":true,"played":false,"user":8}),
+        json!({"id":"d","owned":true,"played":true,"later":500,"rating":10,"user":8.5,"plus":30}),
+        json!({"id":"e","owned":true,"played":false,"rating":0,"plus":0}),
+    ];
+    let result = summary(&rows, 2026, 1);
+    assert_eq!(
+        result["backlogs"]["backlog"],
+        json!({"count":3,"known":1,"hours":10.0})
+    );
+    assert_eq!(
+        result["backlogs"]["later"],
+        json!({"count":2,"known":2,"hours":60.0})
+    );
+    assert_eq!(
+        result["backlogs"]["good"],
+        json!({"count":2,"known":1,"hours":50.0})
+    );
+    assert_eq!(
+        result["backlogs"]["all"],
+        json!({"count":4,"known":2,"hours":60.0})
+    );
+    let mine = &result["personalRatings"];
+    assert_eq!(mine["count"], 3);
+    assert_eq!(mine["distribution"], json!([0, 0, 0, 1, 0, 0, 0, 0, 1, 1]));
+    assert_eq!(mine["higher"][0]["id"], "a");
+    assert_eq!(mine["higher"][1]["id"], "d");
+    assert_eq!(mine["lower"][0]["id"], "b");
+    assert!(mine["correlation"].is_null());
+    let later = &result["laterInfo"];
+    assert_eq!(
+        (
+            later["count"].as_u64(),
+            later["open"].as_u64(),
+            later["known"].as_u64()
+        ),
+        (Some(3), Some(2), Some(2))
+    );
+    assert_eq!(
+        (later["short"].as_u64(), later["long"].as_u64()),
+        (Some(1), Some(1))
+    );
+    assert_eq!(later["average"].as_f64(), Some(8.0));
+    assert_eq!(later["libraryAverage"].as_f64(), Some(8.125));
+    assert_eq!(later["oldest"]["id"], "a");
+    assert_eq!(later["suggestion"]["id"], "b");
+}
+
+#[test]
+fn extended_statistics_handle_missing_lengths_scores_and_empty_lists() {
+    let rows = vec![
+        json!({"id":"a","played":false,"later":1000,"rating":7}),
+        json!({"id":"b","played":true,"later":500,"rating":11,"user":9,"plus":8}),
+    ];
+    let result = summary(&rows, 2026, 1);
+    assert_eq!(
+        result["backlogs"]["good"],
+        json!({"count":0,"known":0,"hours":0.0})
+    );
+    assert_eq!(
+        result["backlogs"]["later"],
+        json!({"count":1,"known":0,"hours":0.0})
+    );
+    assert_eq!(result["personalRatings"]["count"], 1);
+    assert!(result["personalRatings"]["crowdAverage"].is_null());
+    assert_eq!(result["personalRatings"]["higher"], json!([]));
+    assert!(result["laterInfo"]["average"].is_null());
+    assert!(result["laterInfo"]["suggestion"].is_null());
+    assert_eq!(result["laterInfo"]["oldest"]["id"], "a");
+}
+
+#[test]
+fn personal_rating_correlation_handles_ties_and_small_samples() {
+    let values = [1, 2, 2, 4, 5];
+    let rows = values
+        .iter()
+        .map(|&value| json!({"rating":value,"user":value}))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        summary(&rows, 2026, 1)["personalRatings"]["correlation"].as_f64(),
+        Some(1.0)
+    );
+    let inverse = values
+        .iter()
+        .map(|&value| json!({"rating":value,"user":6-value}))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        summary(&inverse, 2026, 1)["personalRatings"]["correlation"].as_f64(),
+        Some(-1.0)
+    );
+    let no_variance = values
+        .iter()
+        .map(|&value| json!({"rating":1,"user":value}))
+        .collect::<Vec<_>>();
+    assert!(summary(&no_variance, 2026, 1)["personalRatings"]["correlation"].is_null());
+    assert!(summary(&rows[..4], 2026, 1)["personalRatings"]["correlation"].is_null());
 }

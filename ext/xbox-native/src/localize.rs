@@ -1,27 +1,31 @@
-use crate::truthy;
-use std::collections::HashMap;
+use crate::{backcompat, history, truthy};
+use std::{cell::Cell, collections::HashMap};
 
-use nsh_core::prelude::global;
+use futures_channel::oneshot;
+use futures_util::future::{Either, select};
+use nsh_core::prelude::{Callback, global};
 use serde_json::{Map, Value, json};
 
-use crate::{library, sync, xbox};
+use crate::{
+    database::Patch,
+    index::GameIndex,
+    library,
+    sync::{SyncProgress, report},
+    xbox,
+};
 
-#[derive(Clone, Default)]
-struct Generation(u64);
+#[derive(Default)]
+struct Pending(Cell<Option<oneshot::Sender<()>>>);
 
 pub(crate) fn cancel() {
-    global::<Generation>().update(|generation| generation.0 = generation.0.wrapping_add(1));
-}
-
-fn current(generation: u64) -> bool {
-    global::<Generation>().with(|state| state.0 == generation)
+    global::<Pending>().with(|pending| pending.0.take());
 }
 
 #[derive(Clone)]
 struct Target {
     id: String,
-    product: Option<String>,
-    title: Option<String>,
+    key: String,
+    history: bool,
     cached: Value,
 }
 
@@ -32,206 +36,241 @@ fn cached(game: &Value, lang: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn targets(snapshot: &Value, lang: &str, force: bool) -> (Vec<Target>, Vec<Target>) {
+fn targets(index: &GameIndex, lang: &str, force: bool) -> Vec<Target> {
     let mut products = Vec::new();
-    let mut history = Vec::new();
-    for game in snapshot["games"].as_array().into_iter().flatten() {
-        if game["source"] != "xbox" || (!force && truthy(&cached(game, lang))) {
+    let synced = index.meta["sync"]["libAt"].is_number();
+    for record in index.records.iter() {
+        let game = &record.game;
+        if game["source"] != "xbox" {
             continue;
         }
         let Some(id) = game["id"].as_str().filter(|id| !id.is_empty()) else {
             continue;
         };
-        let product = game["productId"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned);
-        let title = game["titleId"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned);
-        let target = Target {
-            id: id.to_owned(),
-            product,
-            title,
-            cached: cached(game, lang),
-        };
-        if target.product.is_some() {
-            products.push(target);
-        } else if target.title.is_some() {
-            history.push(target);
+        let product = game["productId"].as_str().filter(|id| !id.is_empty());
+        let cached = cached(game, lang);
+        // Older synced libraries have no language list. An empty array records a completed lookup.
+        let missing_languages =
+            synced && product.is_some() && !game["supportedLanguages"].is_array();
+        if lang == "en" && !missing_languages {
+            continue;
         }
+        if !force && !missing_languages && truthy(&cached) {
+            let recheck = product.is_some()
+                && cached["nameVerified"] != true
+                && cached["name"]
+                    .as_str()
+                    .is_some_and(|name| xbox::needs_title_check(name, lang));
+            if !recheck {
+                continue;
+            }
+        }
+        let Some(key) = product
+            .map(str::to_owned)
+            .or_else(|| history::title_id(&game["titleId"]))
+        else {
+            continue;
+        };
+        products.push(Target {
+            id: id.to_owned(),
+            key,
+            history: product.is_none(),
+            cached,
+        });
     }
-    (products, history)
+    products
 }
 
 fn merge(
-    snapshot: &Value,
+    index: &GameIndex,
     lang: &str,
     targets: &[Target],
     entries: &HashMap<String, Value>,
-) -> Option<Vec<Value>> {
-    let mut games = snapshot["games"].as_array()?.clone();
-    let wanted: HashMap<_, _> = targets
-        .iter()
-        .map(|target| (target.id.as_str(), target))
-        .collect();
-    let mut changed = false;
-    for game in &mut games {
-        let Some(id) = game["id"].as_str() else {
+) -> Patch {
+    let mut patch = Patch::default();
+    for target in targets {
+        let id = &target.id;
+        let Some((i, record)) = index.get(id) else {
             continue;
         };
-        let Some(target) = wanted.get(id) else {
-            continue;
-        };
+        let game = &record.game;
         if game["source"] != "xbox" || cached(game, lang) != target.cached {
             continue;
         }
-        let product = game["productId"].as_str().filter(|id| !id.is_empty());
-        let title = game["titleId"].as_str().filter(|id| !id.is_empty());
-        if product != target.product.as_deref()
-            || (target.product.is_none() && title != target.title.as_deref())
-        {
+        let field = if target.history {
+            "titleId"
+        } else {
+            "productId"
+        };
+        if game[field] != target.key {
             continue;
         }
         let Some(entry) = entries.get(id) else {
             continue;
         };
+        let languages = (!target.history
+            && !game["supportedLanguages"].is_array()
+            && entry["supportedLanguages"].is_array())
+        .then(|| crate::merge::supported_languages(entry, &game["skuIds"]));
+        if lang == "en" {
+            if let Some(tags) = languages {
+                let mut game = game.clone();
+                game["supportedLanguages"] = tags;
+                patch.translations.insert(i, game);
+            }
+            continue;
+        }
         let mut translated = Map::new();
         for field in ["name", "img"] {
-            if let Some(value) = entry[field].as_str().filter(|value| !value.is_empty())
+            if let Some(value) = crate::auth::text(&entry[field])
+                .or_else(|| crate::auth::text(&target.cached[field]))
                 && game[field].as_str() != Some(value)
             {
                 translated.insert(field.to_owned(), json!(value));
             }
         }
+        // A verified name shouldn't be fetched again on every launch.
+        if !target.history
+            && translated
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| xbox::needs_title_check(name, lang))
+            && (crate::auth::text(&entry["name"]).is_some()
+                || target.cached["nameVerified"] == true)
+        {
+            translated.insert("nameVerified".into(), json!(true));
+        }
+        if languages.is_none() && target.cached.as_object() == Some(&translated) {
+            continue;
+        }
+        let mut game = game.clone();
+        if let Some(tags) = languages {
+            game["supportedLanguages"] = tags;
+        }
         if !game["localized"].is_object() {
             game["localized"] = json!({});
         }
         game["localized"][lang] = Value::Object(translated);
-        changed = true;
+        patch.translations.insert(i, game);
     }
-    changed.then_some(games)
+    patch
 }
 
-fn commit(
-    generation: u64,
+async fn commit(
+    stop: &mut oneshot::Receiver<()>,
     account: &Value,
     lang: &str,
     targets: &[Target],
     entries: &HashMap<String, Value>,
 ) -> Result<(), String> {
-    if !current(generation) {
+    if let Either::Left(_) = select(&mut *stop, std::pin::pin!(library::after_scroll())).await {
         return Ok(());
     }
-    let snapshot = library::snapshot();
-    if &snapshot["account"]["xuid"] != account {
+    let write = library::lock().await;
+    if stop.try_recv().is_err() {
         return Ok(());
     }
-    if let Some(games) = merge(&snapshot, lang, targets, entries)
-        && current(generation)
-    {
-        library::patch(json!({"games": games}))?;
-    }
-    Ok(())
+    let patch = library::read(|index| {
+        if &index.meta["account"]["xuid"] != account || index.meta["lang"] != lang {
+            return Patch::default();
+        }
+        merge(index, lang, targets, entries)
+    })
+    .ok_or("storage.failed")?;
+    library::apply(write, patch).await
 }
 
-pub(crate) async fn run(lang: &str, force: bool) -> Result<String, String> {
-    cancel();
-    let generation = global::<Generation>().with(|state| state.0);
-    let region = match lang {
-        "en" => return Ok(String::new()),
-        "tr" => "tr-TR",
-        "zh-CN" => "zh-CN",
-        _ => return Err("Invalid locale".to_owned()),
-    };
-    let snapshot = library::snapshot();
-    let account = snapshot["account"]["xuid"].clone();
-    let (products, history) = targets(&snapshot, lang, force);
+pub(crate) fn region(lang: &str) -> Result<&'static str, String> {
+    match lang {
+        "en" => Ok("en-US"),
+        "tr" => Ok("tr-TR"),
+        "zh-CN" => Ok("zh-CN"),
+        _ => Err("Invalid locale".to_owned()),
+    }
+}
+
+pub(crate) async fn run(
+    lang: &str,
+    force: bool,
+    progress: &Callback<SyncProgress>,
+) -> Result<String, String> {
+    let (tx, mut stop) = oneshot::channel();
+    global::<Pending>().with(|pending| pending.0.set(Some(tx)));
+    let region = region(lang)?;
+    let (account, targets) = library::read(|index| {
+        (
+            index.meta["account"]["xuid"].clone(),
+            targets(index, lang, force),
+        )
+    })
+    .ok_or("storage.failed")?;
+    let (history, products): (Vec<_>, Vec<_>) =
+        targets.into_iter().partition(|target| target.history);
     let mut warning = String::new();
-    for batch in products.chunks(20) {
-        if !current(generation) {
-            return Ok(String::new());
-        }
-        let ids = batch
-            .iter()
-            .filter_map(|target| target.product.clone())
-            .collect();
-        let response = xbox::catalog(ids, region).await;
-        if !current(generation) {
-            return Ok(String::new());
-        }
-        let response = match response {
-            Ok(response) if response.is_object() => response,
-            _ => {
+    let mut pending = HashMap::new();
+    let mut start = 0;
+    for (i, batch) in products.chunks(20).enumerate() {
+        report(progress, "localizing", i * 20, products.len());
+        let ids: Vec<_> = batch.iter().map(|target| target.key.clone()).collect();
+        // Cancellation may drop a request, never a database write awaiting publication.
+        let request = std::pin::pin!(xbox::catalog(&ids, region, None));
+        let response = match select(&mut stop, request).await {
+            Either::Left(_) => return Ok(String::new()),
+            Either::Right((Ok(response), _)) => response,
+            Either::Right((Err(_), _)) => {
                 warning = "sync.localeFailed".to_owned();
                 break;
             }
         };
-        let entries = batch
+        for target in batch {
+            let product = response.get(&target.key.to_uppercase());
+            pending.insert(target.id.clone(), product.cloned().unwrap_or(Value::Null));
+        }
+        // Group ten catalog pages into one transaction when scrolling is idle.
+        if pending.len() >= 200 && library::scroll_delay().is_zero() {
+            let end = i * 20 + batch.len();
+            commit(&mut stop, &account, lang, &products[start..end], &pending).await?;
+            pending.clear();
+            start = end;
+        }
+    }
+    if !pending.is_empty() {
+        commit(&mut stop, &account, lang, &products[start..], &pending).await?;
+    }
+    if !history.is_empty()
+        && let Some(xuid) = account.as_str()
+        && let Some(ticket) = crate::sync::live_ticket(xuid)
+    {
+        let wanted: HashMap<_, _> = history
             .iter()
-            .map(|target| {
-                let product = target.product.as_deref().unwrap_or_default().to_uppercase();
-                (
-                    target.id.clone(),
-                    response.get(&product).cloned().unwrap_or(Value::Null),
-                )
-            })
+            .map(|target| (target.key.as_str(), &target.id))
             .collect();
-        commit(generation, &account, lang, batch, &entries)?;
-    }
-    if !history.is_empty() && current(generation) {
-        let session = sync::silent_session().await;
-        if !current(generation) {
-            return Ok(String::new());
-        }
-        if let Ok(session) = &session
-            && account.as_str() == Some(session.xuid.as_str())
-        {
-            let response = xbox::played(session, region).await;
-            if !current(generation) {
-                return Ok(String::new());
-            }
-            if let Ok(response) = response {
-                if let Some(played) = response.as_array() {
-                    let by_id: HashMap<_, _> = played
-                        .iter()
-                        .filter_map(|game| Some((game["id"].as_str()?.to_owned(), game.clone())))
-                        .collect();
-                    let entries = history
-                        .iter()
-                        .map(|target| {
-                            (
-                                target.id.clone(),
-                                target
-                                    .title
-                                    .as_ref()
-                                    .and_then(|id| by_id.get(id))
-                                    .cloned()
-                                    .unwrap_or(Value::Null),
-                            )
-                        })
-                        .collect();
-                    commit(generation, &account, lang, &history, &entries)?;
-                } else {
-                    warning = "sync.localeFailed".to_owned();
+        let mut entries = HashMap::new();
+        let response = backcompat::titles(xuid, &ticket, region, |page, _| {
+            for title in page["titles"].as_array().unwrap() {
+                if let Some(key) = history::title_id(&title["titleId"])
+                    .or_else(|| history::title_id(&title["modernTitleId"]))
+                    && let Some(id) = wanted.get(key.as_str())
+                {
+                    entries.insert(
+                        (*id).clone(),
+                        json!({"name":title["name"], "img":title["displayImage"]}),
+                    );
                 }
-            } else {
-                warning = "sync.localeFailed".to_owned();
             }
-        } else if warning.is_empty() {
-            warning = match session {
-                Err(reason) if reason != "auth.expired" => "sync.localeFailed",
-                _ => "sync.signInForTitles",
-            }
-            .to_owned();
+            Ok(())
+        });
+        let completed = match select(&mut stop, Box::pin(response)).await {
+            Either::Left(_) => return Ok(String::new()),
+            Either::Right((result, _)) => result.is_ok(),
+        };
+        if completed {
+            commit(&mut stop, &account, lang, &history, &entries).await?;
+        } else {
+            warning = "sync.localeFailed".to_owned();
         }
     }
-    if current(generation) {
-        Ok(warning)
-    } else {
-        Ok(String::new())
-    }
+    Ok(warning)
 }
 
 #[cfg(test)]

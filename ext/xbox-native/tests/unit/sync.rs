@@ -1,153 +1,237 @@
 use super::*;
 
-fn account() -> Value {
-    json!({"xuid":"123", "gamertag":"Player"})
-}
-
 #[test]
-fn purchase_and_playtime_failures_preserve_the_latest_library_data() {
+fn keeps_manual_games_user_edits_and_hidden_products_but_drops_play_data() {
     let snapshot = json!({
-        "account":{"xuid":"123"},
         "games":[
-            {"id":"t:5","titleId":"5","name":"Ori","source":"xbox","owned":true,"minutes":33,"localized":{"zh-CN":{"name":"奥日"}}},
-            {"id":"m:manual","name":"Manual","source":"manual"},
-            {"id":"t:old","name":"Old history","source":"xbox","owned":false}
+            {"id":"p:P1","name":"Ori","source":"xbox","productId":"P1","minutes":99,"localized":{"tr":{"name":"Ori"}}},
+            {"id":"t:2","name":"Borrowed","source":"xbox","owned":false},
+            {"id":"m:local","name":"Local","source":"manual"}
         ],
-        "sync":{"libAt":10,"playAt":7,"totalMinutes":33,"fetchAt":11},
-        "hidden":{},
-        "settings":{"online":false}
+        "hidden":{"p:OLD":{"name":"Gone","game":{"id":"p:OLD","source":"xbox","name":"Gone"}},"p:P3":{"name":"Hidden","game":{"id":"p:P3","productId":"P3","name":"Hidden"}}},
+        "marks":{"p:P1":{"note":"hello"}}, "hltb":{"p:P1":{"manual":true,"main":8}},
+        "sync":{"fetchAt":8}
     });
-    let original = snapshot.clone();
-    let (patch, summary) =
-        combine(&snapshot, &account(), &[], Err("HTTP 403".into()), None, 20).unwrap();
-
-    assert_eq!(snapshot, original);
-    assert_eq!(patch["account"], account());
-    assert!(patch.get("clientId").is_none());
-    assert_eq!(patch["games"].as_array().unwrap().len(), 2);
-    assert_eq!(patch["games"][0]["id"], "t:5");
-    assert_eq!(patch["games"][0]["minutes"], 33);
-    assert_eq!(patch["games"][0]["localized"]["zh-CN"]["name"], "奥日");
-    assert_eq!(patch["games"][1]["id"], "m:manual");
-    assert_eq!(
-        patch["sync"],
-        json!({"libAt":20,"playAt":7,"totalMinutes":33,"fetchAt":11})
-    );
-    assert!(patch.get("settings").is_none());
+    let inventory = Inventory {
+        games: vec![
+            json!({"id":"p:P1","name":"Ori","titleId":"1","productId":"P1","owned":true}),
+            json!({"id":"p:P3","name":"Hidden","titleId":"3","productId":"P3","owned":true}),
+            json!({"id":"p:P4","name":"Gold","productId":"P4","owned":false,"subscription":"GamesWithGold"}),
+        ],
+        extras: vec![json!({"productId":"D","name":"Extra","parentProductId":"P1"})],
+        ..Default::default()
+    };
+    let (patch, summary) = combine(&snapshot, json!({"xuid":"123"}), inventory, 50);
     assert_eq!(
         summary,
         SyncResult {
             owned: 1,
-            played: 0,
-            added: 0,
-            hidden: 0,
-            total: None,
-            purchases: false,
-            purchase_error: Some("HTTP 403".into()),
+            gold: 1,
+            history: 0,
+            time_unavailable: false,
+            extras: 1,
+            added: 1,
+            hidden: 1
         }
     );
+    assert_eq!(patch["games"].as_array().unwrap().len(), 3);
+    assert_eq!(patch["games"][0]["localized"]["tr"]["name"], "Ori");
+    assert!(patch["games"][0].get("minutes").is_none());
+    assert_eq!(patch["games"][2]["id"], "m:local");
+    assert!(patch.get("marks").is_none() && patch.get("hltb").is_none());
+    assert_eq!(patch["hidden"]["p:P3"]["game"]["owned"], true);
+    assert!(patch["hidden"]["p:OLD"]["game"].is_null());
+    assert_eq!(patch["sync"], json!({"fetchAt":8,"libAt":50}));
 }
 
 #[test]
-fn successful_sync_preserves_manual_games_filters_hidden_and_counts_changes() {
-    let snapshot = json!({
-        "games":[
-            {"id":"t:1","name":"Ori","source":"xbox","productId":"P1","minutes":99,"localized":{"tr":{"name":"Ori"}}},
-            {"id":"t:2","name":"Changed","source":"xbox","productId":"OLD","minutes":42,"localized":{"tr":{"name":"Old"}}},
-            {"id":"m:local","name":"Local","source":"manual"}
+fn a_store_license_change_keeps_edits_hidden_games_and_the_monthly_baseline() {
+    let mut snapshot = crate::model::open(json!({
+        "games":[{"id":"t:21","source":"xbox","titleId":"21","name":"Pass game","minutes":180}],
+        "hidden":{"p:B":{"game":{"id":"p:B","source":"xbox","titleId":"22","name":"Hidden"}}},
+        "marks":{"t:21":{"note":"Keep this","rating":9},"p:B":{"later":1}},
+        "hltb":{"t:21":{"manual":true,"main":7}},
+        "overrides":{"t:21":"game"}, "mc":{"t:21":{"status":"ok","user":9}},
+        "home":{"challenge":{"month":"2026-12","base":["t:21","p:B"]}}
+    }))
+    .unwrap();
+    let inventory = Inventory {
+        games: vec![
+            json!({"id":"p:A","name":"Game","source":"xbox","titleId":"21","owned":true}),
+            json!({"id":"t:22","name":"Hidden","source":"xbox","titleId":"22","owned":false}),
         ],
-        "hidden":{"t:3":{"name":"Hidden purchase"},"t:6":true,"t:4":false},
-        "sync":{"fetchAt":8,"playAt":10,"totalMinutes":42}
-    });
-    let owned = json!([
-        {"name":"Ori","titleId":"1","productId":"P1"},
-        {"name":"Changed","titleId":"2","productId":"P2"},
-        {"name":"Hidden purchase","titleId":"3","productId":"P3"}
-    ]);
-    let history = vec![
-        json!({"id":"1","name":"Ori","type":"Game"}),
-        json!({"id":"2","name":"Changed","type":"Game"}),
-        json!({"id":"3","name":"Hidden purchase","type":"Game"}),
-        json!({"id":"4","name":"New history","type":"Game"}),
-        json!({"id":"6","name":"Hidden history","type":"Game"}),
-        json!({"id":"5","name":"Application","type":"Application"}),
-    ];
-    let (patch, summary) = combine(
-        &snapshot,
-        &account(),
-        &history,
-        Ok(owned),
-        Some(json!({"1":12,"3":80,"4":4})),
-        50,
-    )
-    .unwrap();
-
-    let games = patch["games"].as_array().unwrap();
-    assert_eq!(
-        games
-            .iter()
-            .map(|game| game["id"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        vec!["t:1", "t:2", "t:4", "m:local"]
-    );
-    assert_eq!(games[0]["minutes"], 12);
-    assert_eq!(games[0]["localized"]["tr"]["name"], "Ori");
-    assert_eq!(games[1]["minutes"], 42);
-    assert!(games[1].get("localized").is_none());
-    assert_eq!(games[2]["minutes"], 4);
-    assert_eq!(patch["sync"]["libAt"], 50);
-    assert_eq!(patch["sync"]["playAt"], 50);
-    assert_eq!(patch["sync"]["totalMinutes"].as_f64(), Some(96.0));
-    assert_eq!(patch["sync"]["fetchAt"], 8);
-    assert_eq!(summary.owned, 2);
-    assert_eq!(summary.played, 1);
-    assert_eq!(summary.added, 1);
-    assert_eq!(summary.hidden, 2);
-    assert_eq!(summary.total, Some(96.0));
-    assert!(summary.purchases);
-    assert!(summary.purchase_error.is_none());
-}
-
-#[test]
-fn first_sync_uses_zero_added_and_successful_empty_playtime_resets_total() {
-    let snapshot = json!({"games":[],"sync":{"playAt":1,"totalMinutes":90}});
-    let history = vec![json!({"id":"1","name":"Game"})];
-    let (patch, summary) = combine(
-        &snapshot,
-        &account(),
-        &history,
-        Ok(Value::Null),
-        Some(json!({})),
-        123,
-    )
-    .unwrap();
+        time_unavailable: true,
+        ..Default::default()
+    };
+    let (patch, summary) = combine(&snapshot, json!({}), inventory, 1);
+    snapshot
+        .as_object_mut()
+        .unwrap()
+        .extend(patch.as_object().unwrap().clone());
     assert_eq!(summary.added, 0);
-    assert_eq!(summary.played, 1);
-    assert!(!summary.purchases);
-    assert!(summary.purchase_error.is_none());
-    assert_eq!(summary.total, Some(0.0));
-    assert_eq!(patch["sync"]["playAt"], 123);
-    assert_eq!(patch["sync"]["totalMinutes"].as_f64(), Some(0.0));
-}
-
-#[test]
-fn empty_xbox_result_does_not_replace_a_manual_only_library() {
-    let snapshot = json!({"games":[{"id":"m:manual","name":"Manual","source":"manual"}]});
-    let result = combine(
-        &snapshot,
-        &account(),
-        &[],
-        Ok(json!([])),
-        Some(json!({})),
-        123,
+    assert_eq!(summary.hidden, 1);
+    assert_eq!(snapshot["games"][0]["minutes"], 180);
+    assert_eq!(
+        snapshot["marks"]["p:A"],
+        json!({"note":"Keep this","rating":9})
     );
-    assert_eq!(result.unwrap_err(), "sync.empty");
+    assert!(snapshot["marks"].get("t:21").is_none());
+    assert_eq!(snapshot["overrides"]["p:A"], "game");
+    assert_eq!(snapshot["mc"]["p:A"]["user"], 9);
+    assert_eq!(snapshot["hltb"]["p:A"]["main"], 7);
+    assert_eq!(
+        snapshot["home"]["challenge"]["base"],
+        json!(["p:A", "t:22"])
+    );
+    assert_eq!(snapshot["hidden"]["t:22"]["game"]["id"], "t:22");
+    assert_eq!(snapshot["marks"]["t:22"]["later"], 1);
+    assert!(snapshot["hidden"].get("p:B").is_none());
+    assert!(crate::backup::parse(&crate::backup::create(&snapshot)).is_ok());
 }
 
 #[test]
-fn only_a_nonempty_different_account_is_rejected() {
+fn a_hidden_history_key_survives_a_gap_and_does_not_overwrite_existing_marks() {
+    let snapshot = json!({
+        "games": [], "hidden":{"t:21":{"name":"Game","game":null}},
+        "marks":{"t:21":{"note":"Saved","played":1}, "p:A":{"rating":9,"unplayed":2}}
+    });
+    let inventory = Inventory {
+        games: vec![json!({"id":"p:A","titleId":"21","source":"xbox","name":"Game","owned":true})],
+        ..Default::default()
+    };
+    let (patch, summary) = combine(&snapshot, json!({}), inventory, 1);
+    assert_eq!(summary.hidden, 1);
+    assert_eq!(patch["games"], json!([]));
+    assert_eq!(patch["hidden"]["p:A"]["game"]["id"], "p:A");
+    assert_eq!(
+        patch["marks"]["p:A"],
+        json!({"rating":9,"unplayed":2,"note":"Saved"})
+    );
+    assert!(patch["marks"].get("t:21").is_none());
+}
+
+#[test]
+fn a_license_round_trip_retains_the_latest_note_and_manual_lengths() {
+    let history = json!({"id":"t:21","titleId":"21","source":"xbox","name":"Game"});
+    let product = json!({"id":"p:A","titleId":"21","source":"xbox","name":"Game","owned":true});
+    let mut snapshot = json!({
+        "games":[history], "marks":{"t:21":{"note":"first"},"p:A":{"rating":9}},
+        "hltb":{"t:21":{"manual":true,"main":7},"p:A":{"main":12}},
+        "overrides":{"t:21":"correct"}, "mc":{"p:A":{"slug":"wrong"}}
+    });
+    let sync = |snapshot: &mut Value, game| {
+        let inventory = Inventory {
+            games: vec![game],
+            ..Default::default()
+        };
+        let (patch, _) = combine(snapshot, json!({}), inventory, 1);
+        snapshot
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+    };
+    sync(&mut snapshot, product);
+    assert_eq!(snapshot["marks"]["p:A"], json!({"note":"first","rating":9}));
+    assert_eq!(snapshot["hltb"]["p:A"], json!({"manual":true,"main":7}));
+    assert!(snapshot["mc"].get("p:A").is_none());
+    snapshot["marks"]["p:A"]["note"] = json!("updated");
+    sync(&mut snapshot, history);
+    assert_eq!(
+        snapshot["marks"],
+        json!({"t:21":{"note":"updated","rating":9}})
+    );
+    assert_eq!(snapshot["hltb"], json!({"t:21":{"manual":true,"main":7}}));
+    assert_eq!(snapshot["overrides"], json!({"t:21":"correct"}));
+}
+
+#[test]
+fn conflicting_notes_survive_and_an_existing_manual_match_keeps_its_cache() {
+    let snapshot = json!({
+        "marks":{"t:21":{"note":"history"},"p:A":{"note":"product"}},
+        "overrides":{"p:A":"chosen"},
+        "mc":{"t:21":{"slug":"automatic"},"p:A":{"slug":"chosen"}},
+        "hltb":{"t:21":{"main":12},"p:A":{"manual":true,"main":7}}
+    });
+    let mut patch = json!({});
+    move_personal_data(&snapshot, &mut patch, "t:21", "p:A");
+    assert_eq!(patch["marks"], json!({"p:A":{"note":"product\n\nhistory"}}));
+    assert_eq!(patch["mc"], json!({"p:A":{"slug":"chosen"}}));
+    assert_eq!(patch["hltb"], json!({"p:A":{"manual":true,"main":7}}));
+}
+
+#[test]
+fn active_edits_win_against_older_manual_values_at_the_destination() {
+    let mut snapshot = json!({
+        "marks":{"t:21":{"rating":9,"played":5},"p:A":{"rating":3,"unplayed":2}},
+        "overrides":{"t:21":"active","p:A":"old"},
+        "mc":{"t:21":{"slug":"active"},"p:A":{"slug":"old"}},
+        "hltb":{"t:21":{"manual":true,"main":7},"p:A":{"manual":true,"main":3}}
+    });
+    let mut patch = json!({});
+    move_personal_data(&snapshot, &mut patch, "t:21", "p:A");
+    assert_eq!(patch["marks"], json!({"p:A":{"rating":9,"played":5}}));
+    assert_eq!(patch["overrides"], json!({"p:A":"active"}));
+    assert_eq!(patch["mc"], json!({"p:A":{"slug":"active"}}));
+    assert_eq!(patch["hltb"], json!({"p:A":{"manual":true,"main":7}}));
+    snapshot["hltb"]["t:21"]["ts"] = json!(10);
+    snapshot["hltb"]["p:A"]["ts"] = json!(20);
+    snapshot["marks"]["p:A"] = json!({"played":10});
+    let mut patch = json!({});
+    move_personal_data(&snapshot, &mut patch, "t:21", "p:A");
+    assert_eq!(patch["hltb"]["p:A"]["main"], 3);
+    assert_eq!(patch["marks"]["p:A"]["played"], 10);
+}
+
+#[test]
+fn matching_titles_do_not_move_edits_away_from_a_product_still_in_the_library() {
+    let snapshot = json!({"games":[{"id":"p:A","source":"xbox","titleId":"21"}],
+        "marks":{"p:A":{"note":"Keep"}}});
+    let inventory = Inventory {
+        games: vec![
+            json!({"id":"p:A","owned":true}),
+            json!({"id":"t:21","titleId":"21"}),
+        ],
+        ..Default::default()
+    };
+    let (patch, _) = combine(&snapshot, json!({}), inventory, 1);
+    assert!(patch.get("marks").is_none());
+}
+
+#[test]
+fn an_unknown_product_must_not_erase_a_game_hidden_game_or_extra() {
+    let snapshot = json!({"games":[{"productId":"G","baseProductIds":["BASE"]}], "extras":[{"productId":"E"}],
+        "hidden":{"p:H":{"game":{"productId":"H"}}}});
+    let mut inventory = Inventory::default();
+    inventory.unknown.insert("NEW".into());
+    assert!(check_catalog(&snapshot, &inventory).is_ok());
+    for id in ["G", "H", "E", "BASE"] {
+        inventory.unknown.insert(id.into());
+        assert_eq!(
+            check_catalog(&snapshot, &inventory).unwrap_err(),
+            "sync.incomplete"
+        );
+        inventory.unknown.remove(id);
+    }
+}
+
+#[test]
+fn a_complete_empty_result_keeps_only_manual_games() {
+    let snapshot = json!({"games":[{"id":"p:P1","source":"xbox"},{"id":"m:1","source":"manual"}]});
+    let (patch, summary) = combine(&snapshot, json!({"xuid":"123"}), Inventory::default(), 10);
+    assert_eq!(patch["games"], json!([{"id":"m:1","source":"manual"}]));
+    assert_eq!(summary.owned, 0);
+}
+
+#[test]
+fn never_merges_different_accounts() {
+    let numeric = crate::model::open(json!({"account":{"xuid":456}})).unwrap();
+    assert_eq!(
+        check_account(&numeric, "123").unwrap_err(),
+        "account.mismatch"
+    );
+    assert!(check_account(&numeric, "456").is_ok());
+    assert!(crate::model::open(json!({"account":{"xuid":[]}})).is_err());
     assert!(check_account(&json!({}), "123").is_ok());
-    assert!(check_account(&json!({"account":{"xuid":""}}), "123").is_ok());
     assert!(check_account(&json!({"account":{"xuid":"123"}}), "123").is_ok());
     assert_eq!(
         check_account(&json!({"account":{"xuid":"456"}}), "123").unwrap_err(),
@@ -156,41 +240,18 @@ fn only_a_nonempty_different_account_is_rejected() {
 }
 
 #[test]
-fn login_and_logout_generations_invalidate_older_work() {
-    let mut generations = Generations::default();
-    let first_login = generations.start_login();
-    let first_sync = generations.start_sync();
-    let second_login = generations.start_login();
-    assert_ne!(first_login, second_login);
-    assert_ne!(first_sync, generations.sync);
-
-    let second_sync = generations.start_sync();
-    generations.start_login();
-    assert_ne!(second_login, generations.login);
-    assert_ne!(second_sync, generations.sync);
-}
-
-#[test]
-fn sync_requires_both_the_same_generation_and_session_object() {
-    let session = Rc::new(Session {
-        xuid: "123".into(),
-        gamertag: None,
-        xbl: "ticket".into(),
-        mp: Err("auth.access".into()),
-        expires_at: i64::MAX,
-    });
-    let replacement = Rc::new(Session {
-        xuid: "123".into(),
-        gamertag: None,
-        xbl: "new ticket".into(),
-        mp: Err("auth.access".into()),
-        expires_at: i64::MAX,
-    });
-    let mut generations = Generations::default();
-    let generation = generations.start_sync();
-    assert!(generations.sync_current(generation, &session, Some(&session.clone())));
-    assert!(!generations.sync_current(generation, &session, Some(&replacement)));
-    assert!(!generations.sync_current(generation, &session, None));
-    generations.start_sync();
-    assert!(!generations.sync_current(generation, &session, Some(&session)));
+fn partial_catalog_results_keep_existing_store_metadata() {
+    let snapshot = json!({"games":[{"id":"p:G", "source":"xbox", "name":"Old", "genres":["Action"],
+        "developer":"Developer", "publisher":"Publisher", "releaseDate":"2020-01-01","supportedLanguages":["en"]}]});
+    let inventory = Inventory {
+        games: vec![json!({"id":"p:G", "name":"New", "owned":true,
+        "genres":[], "developer":"", "publisher":"New publisher","supportedLanguages":[]})],
+        ..Default::default()
+    };
+    let (patch, _) = combine(&snapshot, json!({}), inventory, 1);
+    assert_eq!(patch["games"][0]["genres"], json!(["Action"]));
+    assert_eq!(patch["games"][0]["developer"], "Developer");
+    assert_eq!(patch["games"][0]["publisher"], "New publisher");
+    assert_eq!(patch["games"][0]["supportedLanguages"], json!(["en"]));
+    assert_eq!(patch["games"][0]["releaseDate"], "2020-01-01");
 }

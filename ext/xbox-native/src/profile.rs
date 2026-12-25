@@ -124,9 +124,7 @@ pub(crate) fn profile(rows: &[Value], year: i32) -> Value {
     let new = share(&dated, 6, |row| {
         number(row, "year").is_some_and(|value| value >= f64::from(year) - 2.0)
     });
-    let game_pass = share(&touched, 6, |row| {
-        row.get("owned") == Some(&Value::Bool(false))
-    });
+    let game_pass = share(&touched, 6, |row| flag(row, "gamePass"));
     let touched_timed: Vec<&Value> = touched
         .iter()
         .copied()

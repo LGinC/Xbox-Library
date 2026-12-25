@@ -1,10 +1,13 @@
 export const PLAY = "https://play.xbox.com";
-export const SIGN_IN = "https://login.live.com/oauth20_authorize.srf";
+export const SIGN_IN = "https://www.microsoft.com/link";
 
-const XBOX = "https://www.xbox.com";
 const MC = "https://www.metacritic.com";
 const HLTB = "https://howlongtobeat.com";
 
-export const XBOX_STORE = `${XBOX}/games/store/`;
+export const XBOX_STORE = "https://www.microsoft.com/store/productId/";
 export const MC_GAME = `${MC}/game/`;
 export const HLTB_SITE = `${HLTB}/`;
+
+export function storeImage(url: string, width: number) {
+  return url.startsWith("https://store-images.s-microsoft.com/") && !url.includes("?") ? url + "?w=" + width : url;
+}

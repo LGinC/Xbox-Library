@@ -1,0 +1,309 @@
+use super::*;
+
+fn memory() -> Database {
+    Database::builder()
+        .create_with_backend(redb::backends::InMemoryBackend::new())
+        .unwrap()
+}
+
+#[test]
+fn stores_categories_notes_and_order_prices_separately_from_the_portable_backup() {
+    let data = crate::model::open(json!({
+        "games": [{"id":"p:9PP5G1F0C2B6", "name":"Halo", "genres":["Shooter"]}],
+        "marks": {"p:9PP5G1F0C2B6":{"note":"keep me"}},
+        "orders": [{"orderDate":"2024-01-03", "orderState":"Purchased", "totalAmount":12.5,
+            "currencyCode":"USD", "orderLineItems":[{"productId":"9PP5G1F0C2B6", "title":"Halo", "quantity":2, "unitPrice":6.25}]}],
+    })).unwrap();
+    let db = memory();
+    save(&db, None, &data, false).unwrap();
+    let stored = crate::model::open(load(&db).unwrap().unwrap()).unwrap();
+    assert_eq!(stored["games"][0]["genres"], json!(["Shooter"]));
+    assert_eq!(stored["marks"]["p:9PP5G1F0C2B6"]["note"], "keep me");
+    assert_eq!(stored["orders"][0]["totalAmount"], 12.5);
+    assert_eq!(stored["orders"][0]["currencyCode"], "USD");
+    assert_eq!(stored["orders"][0]["orderLineItems"][0]["unitPrice"], 6.25);
+    assert_eq!(stored["orders"][0]["orderLineItems"][0]["quantity"], 2);
+    let backup: Value = serde_json::from_str(&crate::backup::create(&stored)).unwrap();
+    assert!(backup["data"].get("orders").is_none());
+}
+
+#[test]
+fn updates_replace_remove_and_reorder_records_without_losing_other_sections() {
+    let db = memory();
+    assert!(load(&db).unwrap().is_none());
+    let mut before = crate::model::open(json!({})).unwrap();
+    before["games"] = json!([{"id":"g1","name":"First"},{"id":"g2","name":"Second"}]);
+    before["orders"] = json!([{"orderDate":10},{"orderDate":10}]);
+    before["marks"] = json!({"g1":{"note":"retained"}, "g2":{"note":"delete"}});
+    let defaults = crate::model::open(json!({})).unwrap();
+    save(&db, Some(&defaults), &before, false).unwrap();
+    assert_eq!(load(&db).unwrap(), Some(before.clone()));
+    let mut after = before.clone();
+    after["games"] = json!([{"id":"g2","name":"Updated"}]);
+    after["orders"] = json!([{"orderDate":10}]);
+    after["marks"].as_object_mut().unwrap().remove("g2");
+    after["settings"]["daily"] = json!(3);
+    save(&db, Some(&before), &after, false).unwrap();
+    assert_eq!(load(&db).unwrap(), Some(after.clone()));
+    let replacement = crate::model::open(json!({})).unwrap();
+    save(&db, None, &replacement, true).unwrap();
+    assert_eq!(load(&db).unwrap(), Some(replacement));
+}
+
+#[test]
+fn failed_write_rolls_back_all_changes() {
+    let db = memory();
+    let before = crate::model::open(json!({"games":[{"id":"g","name":"Old"}]})).unwrap();
+    save(&db, None, &before, false).unwrap();
+    let mut invalid = before.clone();
+    invalid["games"][0]["name"] = json!("New");
+    invalid["marks"] = json!("not a map");
+    assert!(save(&db, Some(&before), &invalid, false).is_err());
+    assert_eq!(load(&db).unwrap(), Some(before));
+}
+
+#[test]
+fn library_survives_reopen_and_can_exceed_old_storage_quota() {
+    let dir = std::env::temp_dir().join(format!("xbox-library-{}", getrandom::u64().unwrap()));
+    let mut data = crate::model::open(json!({})).unwrap();
+    data["marks"]["g"] = json!({"note":"x".repeat(6 * 1024 * 1024)});
+    let order: Value = serde_json::from_str(
+        r#"{
+        "currencyCode":"HKD", "totalAmount":12.340000000000000001,
+        "payments":[{"currency":"HKD","amount":"2.34","paymentInstrumentId":"private-id"},
+                    {"amount":10,"accountNumber":"private-account"},{"card":"private-card"}],
+        "orderLineItems":[{"productId":"9PP5G1F0C2B6","title":"Game","paidAmount":"12.34",
+            "payments":[{"paymentAmount":"12.34","billingAddress":"private-address"}]}]
+    }"#,
+    )
+    .unwrap();
+    data["orders"] = json!([crate::backcompat::order_summary(&order).unwrap()]);
+    {
+        let db = open(&dir).unwrap();
+        save(&db, None, &data, false).unwrap();
+        let tx = db.begin_write().unwrap();
+        let mut table = tx.open_table(MEDIA).unwrap();
+        table
+            .insert(("GAME", "zh-CN"), "中文介绍".as_bytes())
+            .unwrap();
+        table
+            .insert(("GAME", "en-US"), "English".as_bytes())
+            .unwrap();
+        drop(table);
+        tx.commit().unwrap();
+    }
+    {
+        let db = open(&dir).unwrap();
+        let stored = crate::model::open(load(&db).unwrap().unwrap()).unwrap();
+        let purchase = &stored["orders"][0];
+        assert_eq!(purchase["totalAmount"].to_string(), "12.340000000000000001");
+        assert_eq!(
+            purchase["payments"],
+            json!([{"currencyCode":"HKD","amount":"2.34"},{"amount":10}])
+        );
+        assert_eq!(
+            purchase["orderLineItems"][0]["payments"],
+            json!([{"paymentAmount":"12.34"}])
+        );
+        assert!(!purchase.to_string().contains("private-"));
+        assert_eq!(stored, data);
+        let table = db.begin_read().unwrap().open_table(MEDIA).unwrap();
+        for (locale, text) in [("zh-CN", "中文介绍"), ("en-US", "English")] {
+            assert_eq!(
+                table.get(("GAME", locale)).unwrap().unwrap().value(),
+                text.as_bytes()
+            );
+        }
+    }
+    std::fs::remove_file(dir.join("library.redb")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn an_unreadable_database_is_not_replaced_by_an_empty_library() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("xbox-library-{}", getrandom::u64().unwrap()));
+    std::fs::create_dir(&dir)?;
+    let file = dir.join("library.redb");
+    std::fs::write(&file, b"invalid database")?;
+    assert!(open(&dir).is_err());
+    assert_eq!(std::fs::read(&file)?, b"invalid database");
+    std::fs::remove_file(file)?;
+    std::fs::remove_dir(dir)?;
+    Ok(())
+}
+
+#[test]
+fn failed_sign_out_rolls_back_the_replacement_and_keeps_media() {
+    use futures_util::FutureExt;
+
+    let dir = std::env::temp_dir().join(format!("xbox-library-{}", getrandom::u64().unwrap()));
+    let store = Store {
+        db: Arc::new(open(&dir).unwrap()),
+        fixture: true,
+    };
+    let before = crate::model::open(json!({"games":[{"id":"g","name":"Old"}]})).unwrap();
+    save(&store.db, None, &before, false).unwrap();
+    let tx = store.db.begin_write().unwrap();
+    tx.open_table(MEDIA)
+        .unwrap()
+        .insert(("GAME", "en-US"), b"keep".as_slice())
+        .unwrap();
+    tx.commit().unwrap();
+    let next = crate::model::open(json!({})).unwrap();
+    let result = store
+        .replace(next, async {
+            assert_eq!(load(&store.db).unwrap().as_ref(), Some(&before));
+            Err("auth.storage".into())
+        })
+        .now_or_never()
+        .unwrap();
+    assert_eq!(result.unwrap_err(), "auth.storage");
+    drop(store);
+    {
+        let db = open(&dir).unwrap();
+        assert_eq!(load(&db).unwrap(), Some(before));
+        let media = db.begin_read().unwrap().open_table(MEDIA).unwrap();
+        assert_eq!(
+            media.get(("GAME", "en-US")).unwrap().unwrap().value(),
+            b"keep"
+        );
+    }
+    std::fs::remove_file(dir.join("library.redb")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn media_expiration_uses_views_not_background_refreshes() -> Result<()> {
+    use futures_util::FutureExt;
+
+    let store = Store {
+        db: Arc::new(memory()),
+        fixture: true,
+    };
+    let db = &store.db;
+    let day = 86_400_000;
+    let entry = |locale: &str, saved| {
+        (
+            "GAME".to_owned(),
+            locale.to_owned(),
+            serde_json::to_vec(&json!([saved, {}, 2])).unwrap(),
+        )
+    };
+    store
+        .cache(vec![entry("zh-CN", day), entry("en-US", day)], day)
+        .now_or_never()
+        .unwrap()?;
+    let view = |locale: &str, now| {
+        store
+            .media("GAME".into(), locale.into(), now)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+    };
+    assert!(view("zh-CN", Some(3 * day)).is_some());
+    store
+        .cache(vec![entry("en-US", 29 * day)], 29 * day)
+        .now_or_never()
+        .unwrap()?;
+    prune_media(db, 31 * day)?;
+    assert!(view("en-US", None).is_some());
+    prune_media(db, 32 * day)?;
+    assert!(view("en-US", None).is_none());
+    assert!(view("zh-CN", None).is_some());
+    prune_media(db, 34 * day)?;
+    assert_eq!(media_size(db)?, 0);
+    Ok(())
+}
+
+#[test]
+fn legacy_media_expires_by_save_time_and_manual_cleanup_keeps_user_data() -> Result<()> {
+    use futures_util::FutureExt;
+
+    let store = Store {
+        db: Arc::new(memory()),
+        fixture: true,
+    };
+    let db = &store.db;
+    let data = crate::model::open(json!({
+        "games":[{"id":"g","name":"Game"}],"marks":{"g":{"note":"keep"}},
+        "settings":{"online":false}
+    }))?;
+    save(db, None, &data, false)?;
+    let tx = db.begin_write()?;
+    {
+        let mut media = tx.open_table(MEDIA)?;
+        media.insert(("old", "en-US"), b"[1,{}]".as_slice())?;
+        media.insert(("recent", "en-US"), b"[3,{},2]".as_slice())?;
+    }
+    tx.commit()?;
+    prune_media(db, MEDIA_RETENTION + 2)?;
+    let table = db.begin_read()?.open_table(MEDIA)?;
+    assert!(table.get(("old", "en-US"))?.is_none());
+    assert!(table.get(("recent", "en-US"))?.is_some());
+    assert!(media_size(db)? > 0);
+    store.clear_cache().now_or_never().unwrap()?;
+    assert_eq!(media_size(db)?, 0);
+    assert_eq!(load(db)?, Some(data));
+    Ok(())
+}
+
+#[test]
+fn replacement_can_clear_cached_media() {
+    let db = memory();
+    let data = crate::model::open(json!({})).unwrap();
+    save(&db, None, &data, false).unwrap();
+    let tx = db.begin_write().unwrap();
+    {
+        let mut media = tx.open_table(MEDIA).unwrap();
+        media
+            .insert(("GAME", "en-US"), b"media".as_slice())
+            .unwrap();
+    }
+    tx.commit().unwrap();
+    save(&db, None, &data, true).unwrap();
+    let read = db.begin_read().unwrap();
+    assert!(matches!(
+        read.open_table(MEDIA),
+        Err(TableError::TableDoesNotExist(_))
+    ));
+}
+
+#[test]
+fn incremental_writes_keep_other_rows_orders_and_local_metadata() {
+    let db = memory();
+    let mut data = crate::model::open(json!({
+        "games":[{"id":"a","name":"A"},{"id":"b","name":"B"}],
+        "marks":{"a":{"note":"keep"}},"mc":{"b":{"status":"ok","user":9}},
+        "hltb":{"a":{"manual":true,"main":8}}, "overrides":{"b":"old"}
+    }))
+    .unwrap();
+    data["orders"] = json!([{"orderDate": 1}]);
+    save(&db, None, &data, false).unwrap();
+    let mut changes = Patch::default();
+    data["games"][1]["localized"]["zh-CN"]["name"] = json!("译名");
+    data["mc"]["a"] = json!({"status":"ok","user":8});
+    data["sync"]["fetchAt"] = json!(12);
+    changes.translations.insert(1, data["games"][1].clone());
+    changes
+        .fields
+        .insert(("mc", "a".into()), Some(data["mc"]["a"].clone()));
+    changes.meta.insert("sync".into(), data["sync"].clone());
+    for key in ["mc", "overrides"] {
+        changes.fields.insert((key, "b".into()), None);
+        data[key].as_object_mut().unwrap().remove("b");
+    }
+    apply(&db, &changes).unwrap();
+    assert_eq!(load(&db).unwrap(), Some(data));
+}
+
+#[test]
+fn first_preference_seeds_the_empty_library_in_the_same_write() {
+    let db = memory();
+    let mut patch = Patch::default();
+    patch.meta.insert("lang".into(), json!("en"));
+    apply(&db, &patch).unwrap();
+    assert_eq!(
+        load(&db).unwrap().unwrap(),
+        crate::model::open(json!({"lang":"en"})).unwrap()
+    );
+}

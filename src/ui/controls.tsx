@@ -47,13 +47,13 @@ export function Field(p: { id: string; label: string; value: string; edit: (s: s
       style={{ height: p.lines ?? 40, paddingVertical: p.lines ? 12 : 0, placeholderColor: token("placeholder") }} />;
 }
 
-export function Choice(p: { label: string; value: string; options: Record<string,string>; change: (v: string) => void; width?: number }) {
+export function Choice(p: { id?: string; label: string; value: string; options: Record<string,string>; change: (v: string) => void; width?: number }) {
   const trigger = <View class="flex-row items-center justify-between gap-2 rounded-md bg-muted h-10 px-3 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
       style={{ width: p.width ?? 176 }}>
       <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{p.options[p.value] ?? p.label}</Text>
       <Icon name="down" size={15} />
     </View>;
-  return <Select accessibilityLabel={p.label} value={p.value} offset={5}
+  return <Select testID={p.id} accessibilityLabel={p.label} value={p.value} offset={5}
     onChange={e => { if (e.value != null) p.change(e.value); }}
     items={Object.entries(p.options).map(([value, title]) => ({ value, title }))}
     popupClass="rounded-md bg-secondary p-1 border border-border text-foreground"
@@ -86,8 +86,8 @@ export function Meter(p: { fraction: number; color?: string }) {
   </View>;
 }
 
-export function Sheet(p: { title: string; close: () => void; children?: JSX.Element; width?: number; open: boolean }) {
-  return <Dialog open={p.open} accessibilityLabel={p.title} onOpenChange={e => { if (!e.open) p.close(); }}
+export function Sheet(p: { title: string; close: () => void; closeId?: string; children?: JSX.Element; width?: number; open: boolean; fade?: boolean }) {
+  return <Dialog open={p.open} animation={p.fade ? "fade" : "slide"} accessibilityLabel={p.title} onOpenChange={e => { if (!e.open) p.close(); }}
       android={{ statusBarTranslucent: true }}
       backdropClass="bg-scrim/65" class="m-auto shrink rounded-xl border border-border bg-popover"
       style={{
@@ -96,7 +96,7 @@ export function Sheet(p: { title: string; close: () => void; children?: JSX.Elem
       }}>
     {p.open && <View class="flex-row items-center justify-between pr-3 py-3 border-b border-border" style={{ paddingLeft: compact() ? 12 : 24 }}>
       <Heading text={p.title} />
-      <Action flat iconOnly icon="close" label={t("common.close")} tap={p.close} id="close" />
+      <Action flat iconOnly icon="close" label={t("common.close")} tap={p.close} id={p.closeId ?? "close"} />
     </View>}
     {p.open && <Scroll class="shrink" contentClass={compact() ? "p-3 gap-3" : "p-6 gap-4"}>{p.children}</Scroll>}
   </Dialog>;

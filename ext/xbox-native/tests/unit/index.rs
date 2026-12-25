@@ -3,13 +3,26 @@ use super::*;
 #[test]
 fn manual_play_state_precedes_thresholds_and_history() {
     let game = json!({"id":"1","name":"Halo","played":true,"minutes":119});
-    let mut data = json!({"settings":{"rule":true,"minHours":2,"minPct":1},"marks":{}});
-    assert_eq!(row(&game, &data)["played"], false);
-    data["marks"]["1"] = json!({"played":123});
-    assert_eq!(row(&game, &data)["played"], true);
-    data["settings"]["rule"] = json!(false);
-    data["marks"]["1"] = json!({"unplayed":124});
-    assert_eq!(row(&game, &data)["played"], false);
+    let mut settings = json!({"rule":true,"minHours":2,"minPct":1});
+    assert_eq!(row(&game, &settings, &json!({}))["played"], false);
+    assert_eq!(
+        row(&game, &settings, &json!({"marks":{"played":123}}))["played"],
+        true
+    );
+    settings["rule"] = json!(false);
+    assert_eq!(
+        row(&game, &settings, &json!({"marks":{"unplayed":124}}))["played"],
+        false
+    );
+}
+
+#[test]
+fn cached_hltb_years_are_available_to_the_library_and_reports() {
+    let game = json!({"id":"a", "name":"Game", "releaseDate":"2021-01-01"});
+    let mut fields = json!({"hltb":{"status":"ok", "year":2020.0}});
+    assert_eq!(row(&game, &json!({}), &fields)["year"], 2020);
+    fields["hltb"]["year"] = json!(2020.5);
+    assert_eq!(row(&game, &json!({}), &fields)["year"], 2021);
 }
 
 #[test]
@@ -20,4 +33,198 @@ fn reads_release_date_and_midnight_utc() {
         Some(1577836800000)
     );
     assert_eq!(timestamp(&json!("not a date")), None);
+}
+
+#[test]
+fn store_genres_and_release_date_fill_missing_metacritic_data() {
+    let game =
+        json!({"id":"1","name":"Halo","genres":["Shooter"],"releaseDate":"2021-11-15T18:00:00Z"});
+    let mut data = json!({"games":[game],"marks":{},"settings":{},"mc":{"1":{"status":"notfound"}},"libraryView":"all"});
+    let index = GameIndex::build(data.clone());
+    let view = index.view();
+    assert_eq!(view["genres"], json!(["Shooter"]));
+    assert_eq!(view["games"][0]["score"]["genres"], json!(["Shooter"]));
+    assert_eq!(view["games"][0]["score"]["status"], "notfound");
+    assert_eq!(view["games"][0]["year"], 2021);
+    assert_eq!(index.count(json!({"genre":"Shooter"}), String::new()), 1);
+
+    data["mc"]["1"] = json!({"status":"ok","genres":["Action"],"year":2020});
+    let index = GameIndex::build(data);
+    assert_eq!(
+        index.view()["games"][0]["score"]["genres"],
+        json!(["Action"])
+    );
+    assert_eq!(index.view()["games"][0]["year"], 2020);
+}
+
+#[test]
+fn language_list_keeps_regions_and_separates_chinese_scripts() {
+    let index = GameIndex::build(json!({"games":[
+        {"id":"a","supportedLanguages":["zh","zh-Hans","zh-TW","zh-hant-HK","EN_us"," en-US ","en-gb","qaa","neutral","!!!"]},
+        {"id":"b"}
+    ]}));
+    assert_eq!(
+        index.supported_languages("a".into()),
+        json!({
+            "zh-Hans":["zh","zh-hans"],"zh-Hant":["zh-hant-hk","zh-tw"],
+            "en":["en-gb","en-us"],"qaa":["qaa"]
+        })
+    );
+    assert_eq!(index.supported_languages("b".into()), json!({}));
+    assert_eq!(index.supported_languages("missing".into()), json!({}));
+}
+
+#[test]
+fn company_fields_are_normalized_in_full_and_incremental_views() {
+    let mut data = crate::model::open(json!({
+        "games":[
+            {"id":"a","name":"A","type":"Game","developer":"  Studio  ","publisher":" Publisher "},
+            {"id":"b","name":"B","type":"App","developer":42,"publisher":"  "},
+            {"id":"c","name":"C"}
+        ]
+    }))
+    .unwrap();
+    let before = GameIndex::build(data.clone());
+    let view = before.view();
+    assert_eq!(view["games"][0]["type"], "Game");
+    assert_eq!(view["games"][0]["developer"], "Studio");
+    assert_eq!(view["games"][0]["publisher"], "Publisher");
+    assert_eq!(view["games"][1]["type"], "App");
+    assert!(view["games"][1]["developer"].is_null());
+    assert!(view["games"][1]["publisher"].is_null());
+    assert!(view["games"][2]["developer"].is_null());
+    assert!(view["games"][2]["publisher"].is_null());
+
+    data["games"][0]["developer"] = json!(" New Studio ");
+    data["games"][0]["publisher"] = json!("New Publisher");
+    let after = GameIndex::reconcile(data, Some(&before));
+    let changed = &after.delta(before.revision)["changes"][0][1];
+    assert_eq!(changed["type"], "Game");
+    assert_eq!(changed["developer"], "New Studio");
+    assert_eq!(changed["publisher"], "New Publisher");
+}
+
+#[test]
+fn large_library_shares_unchanged_rows_and_combines_missed_revisions() {
+    let games: Vec<_> = (0..1729)
+        .map(|i| json!({"id":i.to_string(), "name":format!("Game {i}")}))
+        .collect();
+    let first = GameIndex::build(crate::model::open(json!({"games":games})).unwrap());
+    let mut patch = Patch::default();
+    for i in 0..200 {
+        let mut game = first.records[i].game.clone();
+        game["localized"]["zh-CN"]["name"] = json!(format!("译名{i}"));
+        patch.translations.insert(i, game);
+    }
+    let translated = first.updated(patch);
+    let mut patch = Patch::default();
+    for i in 198..213 {
+        patch.fields.insert(
+            ("mc", i.to_string()),
+            Some(json!({"status":"ok","genres":["Action"],"user":8})),
+        );
+    }
+    patch.fields.insert(
+        ("hltb", "199".into()),
+        Some(json!({"status":"ok","main":12})),
+    );
+    let scored = translated.updated(patch);
+    let edited = scored.updated(
+        scored
+            .edit("note", &json!({"id":"199","note":"keep"}), 1)
+            .unwrap(),
+    );
+    for (old, new, count) in [
+        (&first, &translated, 200),
+        (&translated, &scored, 15),
+        (&scored, &edited, 1),
+    ] {
+        let changed = old
+            .rows
+            .iter()
+            .zip(new.rows.iter())
+            .filter(|(a, b)| !Arc::ptr_eq(a, b))
+            .count();
+        assert_eq!(changed, count);
+        let delta = new.delta(old.revision);
+        assert!(delta.get("games").is_none() && delta.get("extras").is_none());
+        assert_eq!(delta["changes"].as_array().unwrap().len(), count);
+    }
+    assert_eq!(
+        edited.delta(first.revision)["changes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        213
+    );
+    assert_eq!(
+        edited.count(json!({"genre":"Action","minHours":10}), "译名".into()),
+        1
+    );
+    assert_eq!(edited.game_view(199)["mark"]["note"], "keep");
+    assert_eq!(edited.game_view(199)["title"], "译名199");
+    assert!(scored.game_view(199)["mark"].is_null());
+    assert!(Arc::ptr_eq(&first.records[1700], &edited.records[1700]));
+    let restored = GameIndex::build(edited.snapshot());
+    assert_eq!(restored.game_view(199), edited.game_view(199));
+    assert!(restored.delta(edited.revision)["games"].is_array());
+}
+
+#[test]
+fn clearing_a_match_removes_only_its_genres_and_keeps_orphaned_marks() {
+    let data = crate::model::open(json!({
+        "games":[{"id":"a","name":"A","genres":["Strategy"]},{"id":"b","name":"B"}],
+        "marks":{"hidden-game":{"note":"keep"}},
+        "mc":{"a":{"status":"ok","genres":["Racing","Action"]},"b":{"status":"ok","genres":["Action"]}},
+        "overrides":{"a":"first"}
+    })).unwrap();
+    let index = GameIndex::build(data.clone());
+    assert_eq!(index.snapshot(), data);
+    let next = index.updated(index.edit("match", &json!({"id":"a"}), 1).unwrap());
+    assert_eq!(next.controls()["genres"], json!(["Action", "Strategy"]));
+    let saved = next.snapshot();
+    assert!(saved["mc"].get("a").is_none() && saved["overrides"].get("a").is_none());
+    assert_eq!(saved["marks"], data["marks"]);
+    assert_eq!(index.snapshot(), data);
+}
+
+#[test]
+fn the_picker_remembers_drawn_ids_across_sync_and_reordering() {
+    let mut data = crate::model::open(json!({
+        "games":[{"id":"a","name":"A"},{"id":"b","name":"B"},{"id":"c","name":"C"}]
+    }))
+    .unwrap();
+    let mut first = GameIndex::build(data.clone());
+    assert_eq!(first.pick(String::new(), 0.0, false), Some(0));
+    let mut synced = GameIndex::reconcile(data.clone(), Some(&first));
+    assert_eq!(synced.pick(String::new(), 0.0, false), Some(1));
+    data["games"].as_array_mut().unwrap().reverse();
+    let mut reordered = GameIndex::reconcile(data, Some(&synced));
+    assert_eq!(reordered.pick(String::new(), 0.99, false), Some(0));
+}
+
+#[test]
+fn inventory_reuses_matching_ids_and_only_sends_the_changed_game_when_order_is_stable() {
+    let mut data = crate::model::open(json!({
+        "games":[{"id":"a","name":"A"},{"id":"b","name":"B"}],
+        "marks":{"a":{"note":"keep"}}
+    }))
+    .unwrap();
+    let before = GameIndex::build(data.clone());
+    data["games"][1]["minutes"] = json!(128);
+    let synced = GameIndex::reconcile(data.clone(), Some(&before));
+    assert!(Arc::ptr_eq(&before.rows[0], &synced.rows[0]));
+    assert!(!Arc::ptr_eq(&before.rows[1], &synced.rows[1]));
+    assert_eq!(
+        synced.delta(before.revision)["changes"],
+        json!([[1, synced.game_view(1)]])
+    );
+    data["games"].as_array_mut().unwrap().reverse();
+    let reordered = GameIndex::reconcile(data.clone(), Some(&synced));
+    assert!(Arc::ptr_eq(&synced.rows[0], &reordered.rows[1]));
+    assert_eq!(
+        reordered.delta(synced.revision)["games"][1]["mark"]["note"],
+        "keep"
+    );
+    assert_eq!(reordered.snapshot(), data);
 }

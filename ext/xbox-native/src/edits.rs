@@ -229,6 +229,7 @@ fn unhide(data: &Object, args: &Object) -> Result<Object, String> {
             games.push(game);
         }
     }
+    crate::merge::deduplicate(&mut games);
     let mut patch = Object::new();
     record_change(data, &mut patch, "games", Value::Array(games));
     record_change(data, &mut patch, "hidden", Value::Object(hidden));

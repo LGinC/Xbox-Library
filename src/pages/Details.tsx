@@ -1,18 +1,120 @@
-import { token, openUrl, signal, Text, View } from "nsh";
+import { computed, List, locale, token, openUrl, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { byId, games, index, type Game } from "../core/state";
+import { Xbox } from "xbox-native";
+import { byId, games, index, sameData, state, type Game } from "../core/state";
 import { t } from "nsh/i18n";
-import { HU, dateS, fmtMin, genreName, nf } from "../core/i18n.js";
+import { HU, dateS, fmtMin, genreName, nGames, nf } from "../core/i18n.js";
 import { HLTB_SITE, MC_GAME, XBOX_STORE } from "../core/urls";
-import { deviceName } from "../services/labels";
-import { Action, Caption, compact, Field, Heading, Meter } from "../ui/controls";
-import { Cover, hours, Score } from "../components/Game";
-import { attempt, busy, details, edit, hide, lengthDraft, selected, toggle, updateScores } from "../store";
+import { gameTags } from "../services/labels";
+import { Action, Caption, compact, Field, Heading, Meter, Sheet } from "../ui/controls";
+import { Achievements } from "../components/Achievements";
+import { StoreMedia } from "../components/StoreMedia";
+import { Purchase } from "../components/Purchase";
+import { Cover, Extras, hours, LanguageBadge, languageName, Score } from "../components/Game";
+import { attempt, busy, close, details, edit, fixing, hide, lengthDraft, selected, show, toggle, updateScores } from "../store";
 
+function RelatedGame(p: { game: Game; closeCompany?: () => void }) {
+  function visit() {
+    const game = p.game;
+    p.closeCompany?.();
+    details(game);
+  }
+  return <Button onPress={visit} testID={(p.closeCompany ? "company-game-" : "similar-") + p.game.id}
+      accessibilityLabel={p.game.title}
+      class="flex-row items-center justify-between gap-3 py-1 rounded-md hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring">
+    <Cover game={p.game} width={52} height={44} />
+    <View class="flex-1 gap-1">
+      <Text class="text-sm text-foreground line-clamp-1">{p.game.title}</Text>
+      <Caption text={[p.game.year, t(p.game.played ? "app.played" : "app.notPlayed")].filter(Boolean).join("  ·  ")} />
+    </View>
+    <Score n={p.game.score?.user} />
+  </Button>;
+}
+
+function CompanyLink(p: { role: "developer" | "publisher"; name: string }) {
+  const open = signal(false);
+  const dismiss = () => open.set(false);
+  const label = () => t(`details.${p.role}`);
+  const catalog = computed(() => {
+    const name = p.name.toLowerCase();
+    return games().filter(game => (!game.type || game.type === "Game") && game[p.role]?.toLowerCase() === name);
+  });
+  const others = computed(() => catalog().filter(game => game.id !== selected())
+    .sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || a.title.localeCompare(b.title, locale())));
+  const summary = computed(() => {
+    let played = 0, minutes = 0, first = Infinity, last = 0;
+    const genres = new Map<string, number>();
+    for (const game of catalog()) {
+      if (game.played) played++;
+      minutes += Number(game.minutes) || 0;
+      if (game.year) {
+        first = Math.min(first, game.year);
+        last = Math.max(last, game.year);
+      }
+      for (const genre of game.score?.genres ?? []) genres.set(genre, (genres.get(genre) ?? 0) + 1);
+    }
+    const top = [...genres].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([genre]) => genreName(genre));
+    const years = last ? t("sort.year") + " " + (first === last ? first : first + "–" + last) : "";
+    return {
+      games: [nGames(catalog().length), t("overview.played") + " " + nf(played),
+        minutes && t("overview.playtime") + " " + fmtMin(minutes)].filter(Boolean).join("  ·  "),
+      releases: [years, ...top].filter(Boolean).join("  ·  "),
+    };
+  });
+  return <>
+    <Button testID={"details-" + p.role} accessibilityLabel={label() + " · " + p.name} onPress={() => open.set(true)}
+        class="flex-row items-center gap-2 rounded-md bg-secondary px-3 py-2 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+        style={{ flex: compact() ? undefined : 1 }}>
+      <View class="flex-1 gap-1">
+        <Caption text={label()} />
+        <Text class="text-sm font-semibold text-primary line-clamp-2">{p.name}</Text>
+      </View>
+      <Text class="text-lg text-muted-foreground">›</Text>
+    </Button>
+    {open() && <Sheet open title={label()} close={dismiss} closeId="company-close">
+      <View class="gap-2">
+        <Text role="header" class="text-xl font-bold text-foreground">{p.name}</Text>
+        <Caption text={summary().games} />
+        {!!summary().releases && <Caption text={summary().releases} />}
+      </View>
+      {others().length ? <View class="gap-2 pt-4 border-t border-border">
+        <Heading text={t("details.otherGames")} />
+        <List viewport="parent" each={others()} estimatedItemSize={52}>
+          {game => <RelatedGame game={game()} closeCompany={dismiss} />}
+        </List>
+      </View> : <Caption text={t("details.noOtherGames")} />}
+    </Sheet>}
+  </>;
+}
+
+function SupportedLanguages(p: { game: Game }) {
+  const open = signal(false);
+  const current = () => locale() === "zh-CN" ? "zh-Hans" : locale();
+  const rows = computed(() => {
+    const groups = index().supportedLanguages(p.game.id) as Record<string, string[]>;
+    const language = locale().split("-")[0];
+    const priority = (code: string) => code === current() ? 0 : code.split("-")[0] === language ? 1 : 2;
+    return Object.entries(groups).sort(([a], [b]) => priority(a) - priority(b));
+  }, { equals: sameData });
+  return <View class="ml-auto">
+    <Action id="details-languages" icon="globe" label={t("details.supportedLanguages")} tap={() => open.set(true)} />
+    {open() && <Sheet open title={t("details.supportedLanguages")} width={420} close={() => open.set(false)} closeId="languages-close">
+      <Text class="text-base font-semibold text-foreground">{p.game.title}</Text>
+      {rows().length ? <View testID="languages-list">
+        {rows().map(([code, tags]) => <View class="flex-row items-center gap-3 py-2 border-t border-border">
+          <Text class={code === current() ? "text-sm font-semibold text-primary" : "text-sm text-foreground"}>{languageName(code)}</Text>
+          <Text class="flex-1 text-right text-xs text-muted-foreground">{tags.join("  ·  ").toUpperCase()}</Text>
+        </View>)}
+      </View> : <Caption text={t("details.noLanguages")} />}
+      {!!rows().length && <Caption text={t("details.languageNote")} />}
+    </Sheet>}
+  </View>;
+}
 
 function LengthEditor(p: { g: Game }) {
   const keys = ["main", "plus", "full"] as const;
   const current = () => p.g.length;
+  const editing = computed(() => !!lengthDraft());
   function commit(auto: boolean) {
     const draft = lengthDraft();
     edit("lengths", auto ? { id: p.g.id } : { id: p.g.id, values: draft }, () => {
@@ -27,7 +129,7 @@ function LengthEditor(p: { g: Game }) {
       }} />
       {current()?.manual && <Action label={t("match.automatic")} disabled={!!busy()} tap={() => commit(true)} />}
     </View>
-    {!!lengthDraft() && <View class="gap-2">
+    {editing() && <View class="gap-2">
       <View class={compact() ? "gap-3" : "flex-row gap-3"}>
         {keys.map((key, i) => <View class={compact() ? "gap-1" : "flex-1 gap-1"}>
           <Caption text={t((["hltb.main", "hltb.extras", "hltb.complete"] as const)[i])} />
@@ -39,23 +141,51 @@ function LengthEditor(p: { g: Game }) {
   </View>;
 }
 
+function releaseDate(raw?: string | null) {
+  const day = typeof raw === "string" && raw.trim().match(/^\d{4}-\d{2}-\d{2}(?=T|$)/)?.[0];
+  if (!day) return "";
+  const date = new Date(day + "T00:00:00Z");
+  if (!Number.isFinite(date.getTime()) || !date.toISOString().startsWith(day)) return "";
+  return date.toLocaleDateString(locale(), { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+}
+
 export function Details() {
   const initial = byId().get(selected());
   if (!initial) return <View />;
-  const g = () => byId().get(selected()) ?? initial;
+  const g = computed(() => byId().get(selected()) ?? initial, { equals: sameData });
+  const productId = computed(() => g().productId);
+  const lang = computed(() => state().lang);
+  const media = computed(async () => productId() ? Xbox.media(productId()!, lang()) : undefined);
   const m = () => g().score ?? {};
+  const released = computed(() => releaseDate(m().releaseDate) ||
+    releaseDate(media.state() === "ready" ? media()?.releaseDate : null) || releaseDate(g().releaseDate) || g().year);
   const h = () => g().length ?? {};
   const mk = () => g().mark ?? {};
   const note = signal(mk().note || "");
-  const match = signal(g().slug || "");
-  const editing = signal(false);
-  const similar = () => index().similar(g().id).map(i => games()[i]);
+  const match = signal(g().slug || m().slug || "");
+  const editing = signal(fixing());
+  const similar = computed(() => index().similar(g().id).map(i => games()[i]), { equals: sameData });
   const link = (url: string) => attempt(() => openUrl(url));
   const length = (key: "mine" | "main" | "plus" | "full") => key === "mine" ? (g().minutes || 0) / 60 : h()[key] ?? 0;
   const scale = () => Math.max(1, length("mine"), length("main"), length("plus"), length("full"));
+  const comparison = () => {
+    const { user, meta } = m();
+    if (user == null || meta == null) return "";
+    return t(user * 10 - meta >= 8 ? "app.playersLikedMore" : meta - user * 10 >= 8 ? "app.criticsLikedMore" : "app.bothAgree");
+  };
+  const progressNote = () => {
+    const mine = length("mine"), main = length("main"), full = length("full");
+    if (h().status !== "ok" || mine <= 0 || main <= 0) return "";
+    const ratio = mine / main;
+    if (ratio < 0.25) return t("details.justStarted", { value: nf(Math.round(ratio * 100)) });
+    if (ratio < 0.9) return t("details.storyProgress", { value: nf(Math.round(ratio * 100)) });
+    if (ratio < 1) return t("details.almostDone");
+    if (full > 0 && mine > full) return t("details.beyondCompletion", { value: nf(mine / full, 1) });
+    return t("details.likelyDone");
+  };
   function fix(auto: boolean) {
     edit("match", auto ? { id: g().id } : { id: g().id, input: match() }, () => {
-      match.set(g().slug || "");
+      match.set(g().slug || m().slug || "");
       editing.set(false);
       updateScores(true, g());
     });
@@ -64,9 +194,16 @@ export function Details() {
     <View class={compact() ? "gap-3" : "flex-row gap-5 items-center"}>
       <Cover game={g()} height={compact() ? 150 : 110} width={compact() ? undefined : 146} />
       <View class={compact() ? "gap-2" : "flex-1 gap-2"}>
-        <Text class="text-xl font-bold text-foreground">{g().title}</Text>
-        <Caption text={[g().year, ...(m().genres || []).map(genreName), ...(g().devices || []).map(deviceName), g().gamePass ? "Game Pass" : ""].filter(Boolean).join("  ·  ")} />
-        <View class="flex-row gap-3 flex-wrap">
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Text class="shrink text-xl font-bold text-foreground">{g().title}</Text>
+          {g().supportedLanguage && <LanguageBadge id="details-language" tag={g().supportedLanguage!} />}
+        </View>
+        <Caption text={[g().year, ...(m().genres || []).map(genreName), ...gameTags(g())].filter(Boolean).join("  ·  ")} />
+        {!!(g().developer || g().publisher) && <View class={compact() ? "gap-2" : "flex-row gap-2"}>
+          {g().developer && <CompanyLink role="developer" name={g().developer!} />}
+          {g().publisher && <CompanyLink role="publisher" name={g().publisher!} />}
+        </View>}
+        <View class="flex-row gap-3 flex-wrap items-start">
           <View class="gap-1">
             <Caption text={t("sort.user")} />
             <View class="flex-row items-center gap-2"><Score n={m().user} /><Caption text={"(" + nf(m().userCount) + ")"} /></View>
@@ -74,7 +211,9 @@ export function Details() {
           <View class="gap-1">
             <Caption text={t("sort.meta")} />
             <View class="flex-row items-center gap-2"><Score n={m().meta} critic /><Caption text={"(" + nf(m().metaCount) + ")"} /></View>
+            {!!comparison() && <Caption text={comparison()} />}
           </View>
+          <SupportedLanguages game={g()} />
         </View>
       </View>
     </View>
@@ -85,6 +224,8 @@ export function Details() {
       {(!!mk().played || !!mk().unplayed) && <Action label={t(mk().played ? "app.removePlayedMark" : "app.removeNotPlayedMark")}
         flat tap={() => toggle(g(), mk().played ? "played" : "unplayed")} />}
     </View>
+    {(g().titleId || g().ach || g().progress != null) && <Achievements game={g()} />}
+    {productId() && <StoreMedia media={media} />}
     <View class="gap-2">
       <Heading text={t("app.rating")} />
       <View class="flex-row flex-wrap gap-1">
@@ -104,22 +245,19 @@ export function Details() {
           <Text class={compact() ? "text-right text-sm text-foreground" : "w-[88px] text-right text-sm text-foreground"}>{key === "mine" ? fmtMin(g().minutes) || "—" : hours(h()[key])}</Text>
           {compact() && <View class="w-full"><Meter fraction={length(key) / scale()} color={key === "mine" ? undefined : token("info")} /></View>}
         </View>)}
+      {!!progressNote() && <Caption text={progressNote()} />}
       {h().status === "error" && <Caption text={t("hltb.error", { reason: h().error || "" })} />}
       {h().status === "notfound" && <Caption text={t("details.noMatch")} />}
       <LengthEditor g={g()} />
-      {g().ach && <Caption text={t("details.achievementStats", {
-        earned: g().ach!.cur ?? 0, total: g().ach!.total ?? "—", points: g().ach!.gs ?? "—", possible: g().ach!.gsTotal ?? "—",
-      })} />}
-      {g().progress != null && <Meter fraction={g().progress! / 100} />}
+      {!!released() && <Caption text={t("app.released") + "  " + released()} />}
       {g().lastPlayed && <Caption text={t("app.lastPlayed") + "  " + dateS(g().lastPlayed!)} />}
       {g().acquired && <Caption text={t("app.purchased") + "  " + dateS(g().acquired!)} />}
+      {productId() && <Purchase game={g()} />}
     </View>
+    <Extras game={g()} />
     {similar().length > 0 && <View class="gap-2">
       <Heading text={t("app.similarLibrary")} />
-      {similar().map(x => <Button onPress={() => details(x)}
-          class="flex-row items-center justify-between gap-4 h-9 hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring">
-        <Text class="flex-1 text-sm text-foreground line-clamp-1">{x.title}</Text><Score n={x.score?.user} />
-      </Button>)}
+      {similar().map(x => <RelatedGame game={x} />)}
     </View>}
     <View class="gap-2 pt-4 border-t border-border">
       {!!m().title && <Caption text={"Metacritic  ·  " + m().title} />}
@@ -129,7 +267,7 @@ export function Details() {
       <View class="flex-row gap-2 flex-wrap">
         {!!m().slug && <Action label="Metacritic" tap={() => link(MC_GAME + encodeURIComponent(m().slug!) + "/")} />}
         <Action label="HowLongToBeat" tap={() => link(HLTB_SITE + (h().id ? "game/" + encodeURIComponent(h().id!) : "?q=" + encodeURIComponent(g().name)))} />
-        {!!g().productId && <Action label={t("app.xboxStore")} tap={() => link(XBOX_STORE + encodeURIComponent(g().productId!))} />}
+        {productId() && <Action label={t("app.xboxStore")} tap={() => link(XBOX_STORE + encodeURIComponent(productId()!))} />}
       </View>
       <View class="flex-row gap-2 flex-wrap">
         <Action label={t("details.fix")} disabled={!!busy()} tap={() => editing.set(!editing())} />
@@ -144,5 +282,29 @@ export function Details() {
         </View>
       </View>}
     </View>
+  </View>;
+}
+
+export function GameMenu() {
+  const initial = byId().get(selected());
+  if (!initial) return <View />;
+  const g = computed(() => byId().get(selected()) ?? initial, { equals: sameData });
+  const m = () => g().score ?? {};
+  const h = () => g().length ?? {};
+  const mark = () => g().mark ?? {};
+  const playKey = () => mark().played ? "played" : mark().unplayed ? "unplayed" : g().played ? "unplayed" : "played";
+  const playLabel = () => mark().played ? t("app.removePlayedMark") : mark().unplayed ? t("app.removeNotPlayedMark") : g().played ? t("app.countNotPlayed") : t("app.markPlayed");
+  const act = (fn: (game: Game) => void) => { const game = g(); close(); fn(game); };
+  const link = (url: string) => { close(); attempt(() => openUrl(url)); };
+  return <View class="gap-2 items-start">
+    <Heading text={g().title} />
+    <Action id="menu-details" label={t("app.detailsMyRatingNote")} flat tap={() => details(g())} />
+    <Action id="menu-played" label={playLabel()} flat tap={() => { const key = playKey(); act(game => toggle(game, key)); }} />
+    <Action id="menu-later" label={t(mark().later ? "later.remove" : "later.add")} flat tap={() => act(game => toggle(game, "later"))} />
+    {m().status === "ok" && !!m().slug && <Action id="menu-metacritic" label={t("app.openMetacritic")} flat tap={() => link(MC_GAME + encodeURIComponent(m().slug!) + "/user-reviews/")} />}
+    {h().status === "ok" && h().id != null && <Action id="menu-hltb" label={t("app.openHowlongtobeat")} flat tap={() => link(HLTB_SITE + "game/" + encodeURIComponent(h().id!))} />}
+    <Action id="menu-fix" label={t("app.fixMetacriticMatch")} disabled={!!busy()} flat tap={() => { fixing.set(true); show("details"); }} />
+    <Action id="menu-refresh" label={t("app.reFetchScoreLength")} disabled={!!busy()} flat tap={() => act(game => updateScores(true, game))} />
+    <Action id="menu-hide" label={t("app.hideList")} danger flat tap={() => hide(g())} />
   </View>;
 }

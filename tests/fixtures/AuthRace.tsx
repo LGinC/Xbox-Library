@@ -9,9 +9,7 @@ function App() {
 
   function connect() {
     state.set("connecting");
-    Xbox.connect(url => {
-      if (url) Xbox.submit(JSON.stringify({ access_token: "msa-access", refresh_token: "msa-refresh" }));
-    }).then(() => state.set("connected"), e => state.set(e instanceof Error ? e.message : String(e)));
+    Xbox.connect(() => {}, () => {}).then(() => state.set("connected"), e => state.set(e instanceof Error ? e.message : String(e)));
   }
 
   return <View>

@@ -1,10 +1,15 @@
-use std::{collections::VecDeque, time::Duration};
+use std::{cell::Cell, collections::VecDeque, time::Duration};
 
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use futures_channel::oneshot;
+use futures_util::{
+    StreamExt,
+    future::{Either, select},
+    stream::FuturesUnordered,
+};
 use nsh_core::{prelude::*, time::unix_ms};
 use serde_json::{Value, json};
 
-use crate::{lengths, library, matching};
+use crate::{database::Patch, index::GameIndex, library, matching};
 
 const DAY: i64 = 86_400_000;
 const WORKERS: usize = 5;
@@ -38,40 +43,49 @@ fn stale(entry: &Value, now: i64, days: i64) -> bool {
         || now.saturating_sub(entry["ts"].as_i64().unwrap_or(0)) > days * DAY
 }
 
-fn plan(data: &Value, force: bool, selected: Option<&str>, now: i64) -> Vec<Job> {
-    data["games"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|game| {
-            let id = game["id"].as_str()?;
-            if selected.is_some_and(|only| id != only)
-                || (!game["type"].is_null() && game["type"] != "Game")
-            {
-                return None;
-            }
-            let mc = &data["mc"][id];
-            let h = &data["hltb"][id];
-            let scores =
-                force || stale(mc, now, 14) || (mc["status"] == "ok" && !mc["genres"].is_array());
-            let lengths = h["manual"] != true && (force || stale(h, now, 30));
-            (scores || lengths).then_some(Job {
-                id: id.to_owned(),
-                name: game["name"].as_str()?.to_owned(),
-                scores,
-                lengths,
-            })
+fn plan(index: &GameIndex, force: bool, selected: Option<&str>, now: i64) -> Vec<Job> {
+    let job = |record: &crate::index::Record| {
+        let game = &record.game;
+        let id = game["id"].as_str()?;
+        if !game["type"].is_null() && game["type"] != "Game" {
+            return None;
+        }
+        let mc = &record.fields["mc"];
+        let h = &record.fields["hltb"];
+        let scores =
+            force || stale(mc, now, 14) || (mc["status"] == "ok" && !mc["genres"].is_array());
+        let lengths = h["manual"] != true && (force || stale(h, now, 30));
+        (scores || lengths).then_some(Job {
+            id: id.to_owned(),
+            name: game["name"].as_str()?.to_owned(),
+            scores,
+            lengths,
         })
+    };
+    if let Some(id) = selected {
+        return index
+            .get(id)
+            .and_then(|(_, record)| job(record))
+            .into_iter()
+            .collect();
+    }
+    index
+        .records
+        .iter()
+        .filter_map(|record| job(record))
         .collect()
+}
+
+fn field(key: &'static str, id: &str) -> Value {
+    library::read(|index| index.get(id).map(|(_, r)| r.fields[key].clone()))
+        .flatten()
+        .unwrap_or_default()
 }
 
 async fn fetch_game(job: Job, metadata: Value, stagger: bool) -> (Job, Result<Value, String>) {
     let result = if job.scores {
         if stagger {
             timer(Duration::from_millis(150)).await;
-        }
-        if lengths::cancelled() {
-            return (job, Err("sync.stopped".into()));
         }
         matching::lookup(&job.name, metadata.as_str().map(str::to_owned)).await
     } else {
@@ -90,12 +104,24 @@ fn update(previous: &mut Value, result: Result<Value, String>) {
     }
 }
 
-#[derive(Clone, Default)]
-struct Run(u64);
+#[derive(Default)]
+struct Run {
+    generation: Cell<u64>,
+    pending: Cell<Option<oneshot::Sender<()>>>,
+}
 
 pub(crate) fn invalidate() {
-    global::<Run>().update(|r| r.0 = r.0.wrapping_add(1));
-    lengths::cancel(true);
+    global::<Run>().with(|run| {
+        run.generation.set(run.generation.get().wrapping_add(1));
+        run.pending.take();
+    });
+}
+
+async fn stopped_during_scroll(stop: &mut oneshot::Receiver<()>) -> bool {
+    matches!(
+        select(stop, std::pin::pin!(library::after_scroll())).await,
+        Either::Left(_)
+    )
 }
 
 /// Background metadata refresh. Only Rust holds the network queues and their rate limits.
@@ -104,9 +130,9 @@ pub struct Scores;
 
 #[module]
 impl Scores {
-    /// Stop taking jobs and interrupt pending rate-limit waits.
+    /// Drop pending lookups and rate-limit waits, keeping completed results.
     pub async fn stop() {
-        lengths::cancel(true);
+        global::<Run>().with(|run| run.pending.take());
     }
 
     /// Refresh stale entries or force one game or the whole library. Checkpoint every 15 results.
@@ -115,17 +141,23 @@ impl Scores {
         selected: Option<String>,
         progress: Callback<ScoreProgress>,
     ) -> Result<Option<ScoreResult>, String> {
-        let mut data = library::snapshot();
-        if !force && data["settings"]["online"] == false {
-            return Ok(None);
-        }
-        let jobs = plan(&data, force, selected.as_deref(), unix_ms() as i64);
+        let jobs = library::read(|index| {
+            if !force && index.meta["settings"]["online"] == false {
+                return Vec::new();
+            }
+            plan(index, force, selected.as_deref(), unix_ms() as i64)
+        })
+        .unwrap_or_default();
+        let mut patch = Patch::default();
         if jobs.is_empty() {
             return Ok(None);
         }
         invalidate();
-        let generation = global::<Run>().with(|r| r.0);
-        lengths::cancel(false);
+        let (tx, mut stop) = oneshot::channel();
+        let generation = global::<Run>().with(|run| {
+            run.pending.set(Some(tx));
+            run.generation.get()
+        });
         let ids: Vec<_> = jobs.iter().map(|job| job.id.clone()).collect();
         let mc_total = jobs.iter().filter(|job| job.scores).count();
         let h_total = jobs.iter().filter(|job| job.lengths).count();
@@ -134,7 +166,7 @@ impl Scores {
         let (mut done, mut timed, mut active) = (0, 0, 0);
         let (mut denied, mut timing) = (false, false);
         let mut tasks = FuturesUnordered::new();
-        loop {
+        let stopped = loop {
             progress.post(ScoreProgress {
                 mc: done,
                 mc_total,
@@ -142,12 +174,9 @@ impl Scores {
                 hl_total: h_total,
                 denied,
             });
-            if lengths::cancelled() {
-                break;
-            }
             while active < WORKERS {
                 let Some(job) = mc.pop_front() else { break };
-                let slug = data["overrides"][&job.id].clone();
+                let slug = field("overrides", &job.id);
                 tasks.push(fetch_game(job, slug, done > 0));
                 active += 1;
             }
@@ -155,17 +184,20 @@ impl Scores {
                 && !denied
                 && let Some(job) = hl.pop_front()
             {
-                let entry = data["mc"][&job.id].clone();
+                let entry = patch
+                    .fields
+                    .get(&("mc", job.id.clone()))
+                    .and_then(Clone::clone)
+                    .unwrap_or_else(|| field("mc", &job.id));
                 tasks.push(fetch_game(job, entry, false));
                 timing = true;
             }
-            let Some((mut job, result)) = tasks.next().await else {
-                break;
+            let (mut job, result) = match select(&mut stop, tasks.next()).await {
+                Either::Left(_) => break true,
+                Either::Right((None, _)) => break stopped_during_scroll(&mut stop).await,
+                Either::Right((Some(done), _)) => done,
             };
-            if lengths::cancelled() || global::<Run>().with(|r| r.0 != generation) {
-                break;
-            }
-            let field = if job.scores {
+            let key = if job.scores {
                 active -= 1;
                 done += 1;
                 "mc"
@@ -175,32 +207,48 @@ impl Scores {
                 timed += 1;
                 "hltb"
             };
-            let entry = &mut data[field][&job.id];
-            update(entry, result);
+            let previous = field(key, &job.id);
+            let mut entry = previous.clone();
+            update(&mut entry, result);
+            if entry != previous {
+                patch.fields.insert((key, job.id.clone()), Some(entry));
+            }
             if job.scores && job.lengths && !denied {
                 job.scores = false;
                 hl.push_back(job);
             }
-            if (done + timed) % 15 == 0 {
-                library::patch(json!({"mc":data["mc"],"hltb":data["hltb"]}))?;
+            if (done + timed) % 15 == 0 && (!tasks.is_empty() || !mc.is_empty() || !hl.is_empty()) {
+                if stopped_during_scroll(&mut stop).await {
+                    break true;
+                }
+                let write = library::lock().await;
+                if global::<Run>().with(|run| run.generation.get() != generation) {
+                    return Ok(None);
+                }
+                library::apply(write, std::mem::take(&mut patch)).await?;
             }
-        }
-        if global::<Run>().with(|r| r.0 != generation) {
+        };
+        let write = library::lock().await;
+        if global::<Run>().with(|run| run.generation.get() != generation) {
             return Ok(None);
         }
-        let stopped = lengths::cancelled();
-        data["sync"] = library::snapshot()["sync"].take();
         if !stopped && force && selected.is_none() {
-            data["sync"]["fetchAt"] = json!(unix_ms() as i64);
+            let mut sync =
+                library::read(|index| index.meta["sync"].clone()).ok_or("storage.failed")?;
+            sync["fetchAt"] = json!(unix_ms() as i64);
+            patch.meta.insert("sync".into(), sync);
         }
-        let errors = ids
-            .iter()
-            .filter(|id| {
-                data["mc"][*id]["status"] == "error" || data["hltb"][*id]["status"] == "error"
-            })
-            .count();
-        let changes = json!({"mc":data["mc"],"hltb":data["hltb"],"sync":data["sync"]});
-        library::patch(changes)?;
+        library::apply(write, patch).await?;
+        let errors = library::read(|index| {
+            ids.iter()
+                .filter(|id| {
+                    index.get(id).is_some_and(|(_, r)| {
+                        r.fields["mc"]["status"] == "error" || r.fields["hltb"]["status"] == "error"
+                    })
+                })
+                .count()
+        })
+        .unwrap_or_default();
         Ok(Some(ScoreResult {
             stopped,
             denied,

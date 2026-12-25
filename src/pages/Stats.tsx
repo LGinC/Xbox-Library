@@ -1,18 +1,14 @@
-import { token, computed, locale, signal, Scroll, Text, View } from "nsh";
+import { Clipboard, token, computed, locale, signal, Scroll, Text, View } from "nsh";
 import { Bars, Collection, Personal, Ratings } from "../components/Reports";
-import { analyze, type Summary } from "../services/report";
+import { analyze, summaryText, type BacklogKey, type Summary } from "../services/report";
 import { t } from "nsh/i18n";
 import { HU, fmtMin, genreName, nf } from "../core/i18n.js";
 import { byId, index, state } from "../core/state";
 import { Action, Caption, Choice, Heading, Meter, pad, wide } from "../ui/controls";
-import { preference } from "../store";
+import { busy, preference } from "../store";
 
-function summary() {
-  return index().summary(true) as Summary;
-}
-
-function Overview() {
-  const stats = computed(summary);
+function Overview(p: { stats: () => Summary }) {
+  const stats = p.stats;
   const top = computed(() => stats().top.map(({ id, minutes }) => ({
     label: byId().get(id)!.title, game: byId().get(id), value: minutes, text: fmtMin(minutes),
   })));
@@ -26,19 +22,27 @@ function Overview() {
   const genres = () => stats().topGenres.map(({ label, value }) => ({ label: genreName(label), value }));
   const purchases = () => Object.entries<number>(stats().purchases).reverse().map(([label, value]) => ({ label, value }));
   const daily = () => state().settings.daily;
+  const backlog = () => stats().backlogs[state().statsList as BacklogKey] ?? stats().backlogs.backlog;
+  const days = () => Math.ceil(backlog().hours / Math.max(.5, daily()));
+  const finish = () => new Date(Date.now() + days() * 86400000).toLocaleDateString(locale(), { month: "short", year: "numeric" });
   return <View class="gap-4" style={{ flexDirection: wide() ? "row" : "column" }}>
     <View class="gap-4" style={{ flex: wide() ? 1 : undefined }}>
       <View class="rounded-lg bg-card gap-4 p-5">
         <Heading text={t("calc")} />
+        <Choice label={t("stats.listScope")} value={state().statsList} width={wide() ? 300 : 260}
+          options={{ backlog: t("stats.listBacklog"), later: t("stats.listLater"), good: t("stats.listGood"), all: t("stats.listAll") }}
+          change={value => preference("backlogList", value)} />
         <View class="flex-row justify-between items-center">
           <Caption text={t("daily")} />
-          <Choice label={t("daily")} value={String(daily())} width={138} options={Object.fromEntries([.5, 1, 1.5, 2, 3, 4, 6, 8].map(v => [v, v.toLocaleString(locale()) + " " + HU()]))}
+          <Choice label={t("daily")} value={String(daily())} width={138}
+            options={Object.fromEntries(Array.from({ length: 16 }, (_, i) => (i + 1) / 2).map(v => [v, v.toLocaleString(locale()) + " " + HU()]))}
             change={v => preference("daily", Number(v))} />
         </View>
-        <Caption text={stats().known ? t("calcResult", {
-          backlog: stats().backlog, known: stats().known, hours: nf(stats().hours, 1), days: stats().days,
-        }) : t("details.noLength")} />
-        <Meter fraction={stats().known / Math.max(1, stats().backlog)} />
+        <Caption text={backlog().known ? t("calcResult", {
+          backlog: backlog().count, known: backlog().known, hours: nf(backlog().hours, 1), days: days(),
+        }) : backlog().count ? t("details.noLength") : t("stats.noBacklogGames")} />
+        {backlog().known > 0 && <Caption text={t("stats.finishEstimate", { date: finish() })} />}
+        <Meter fraction={backlog().known / Math.max(1, backlog().count)} />
       </View>
       <Bars title={t("popular")} data={top()} />
       <Bars title={t("timeDist")} data={playtime()} color={token("info")} />
@@ -52,22 +56,37 @@ function Overview() {
   </View>;
 }
 
+const tab = signal("overview");
+
 export function Stats() {
-  const tab = signal("overview");
-  const stats = computed(summary);
+  const stats = computed(() => index().summary(true) as Summary);
   const data = computed(() => analyze(stats()));
+  const copied = signal<"idle" | "copied" | "failed">("idle");
+  async function copy() {
+    try { copied.set(await Clipboard.writeText(summaryText(data(), state().gamertag)) === "failed" ? "failed" : "copied"); }
+    catch { copied.set("failed"); }
+  }
+  const missing = () => [
+    !stats().minutes ? t("stats.missingPlaytime") : "",
+    stats().scores.reduce((total, value) => total + value, 0) < stats().count * .5 && !busy() ? t("stats.missingScores") : "",
+  ].filter(Boolean);
   return <Scroll class="flex-1" testID="stats-page" contentStyle={{ paddingHorizontal: pad(), paddingVertical: 26, gap: 18 }}>
-    <View class="flex-row items-center justify-between">
+    <View class="flex-row flex-wrap items-center justify-between gap-3">
       <Text role="header" class="text-2xl font-bold text-foreground">{t("views.stats")}</Text>
-      <Choice label={t("ownership")} value={state().statsScope} options={{ all: t("views.all"), owned: t("filters.owned") }}
-        change={value => preference("statsScope", value)} />
+      <View class="flex-row flex-wrap items-center gap-2" style={{ maxWidth: "100%", flexShrink: 1 }}>
+        <Action id="copy-summary" label={t(copied() === "copied" ? "stats.copiedSummary" : "stats.copySummary")} tap={copy} />
+        <Choice label={t("ownership")} value={state().statsScope} options={{ all: t("views.all"), owned: t("filters.owned") }}
+          change={value => preference("statsScope", value)} />
+      </View>
     </View>
+    {copied() === "failed" && <Caption text={t("stats.copySummaryFailed")} />}
     <View class="flex-row flex-wrap justify-between gap-4 border-y border-border py-5">
       {(["overview.games", "overview.played", "overview.unplayed", "overview.playtime", "app.achievements"] as const).map((label, i) =>
         <View class="gap-1">
           <Caption text={t(label)} />
           <Text class="text-xl text-foreground font-semibold">
-            {[stats().count, stats().played, stats().count - stats().played, fmtMin(stats().minutes) || "—", stats().unlocked + " / " + stats().achievements][i]}
+            {[stats().count, stats().played, stats().count - stats().played, fmtMin(stats().minutes) || "—",
+              stats().achievements ? stats().unlocked + " / " + stats().achievements : stats().unlocked][i]}
           </Text>
         </View>)}
     </View>
@@ -76,6 +95,7 @@ export function Stats() {
         active={tab() === name} flat tap={() => tab.set(name)} />)}
     </View>
     {tab() === "personal" ? <Personal data={data()} /> : tab() === "collection" ? <Collection data={data()} /> :
-      tab() === "ratings" ? <Ratings data={data()} /> : <Overview />}
+      tab() === "ratings" ? <Ratings data={data()} /> : <Overview stats={stats} />}
+    {stats().count > 0 && missing().length > 0 && <Caption text={t("stats.missingData", { details: missing().join(" · ") })} />}
   </Scroll>;
 }

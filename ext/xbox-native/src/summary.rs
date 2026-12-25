@@ -23,7 +23,156 @@ fn date(value: Option<&Value>) -> Option<OffsetDateTime> {
     OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000).ok()
 }
 
-pub(crate) fn summary(rows: &[Value], year: i32, month: u32) -> Value {
+#[derive(Default)]
+struct BacklogList {
+    count: u64,
+    known: u64,
+    hours: f64,
+}
+
+impl BacklogList {
+    fn add(&mut self, length: Option<f64>) {
+        self.count += 1;
+        if let Some(length) = length {
+            self.known += 1;
+            self.hours += length;
+        }
+    }
+
+    fn value(&self) -> Value {
+        json!({"count": self.count, "known": self.known, "hours": self.hours})
+    }
+}
+
+fn extended(rows: &[impl std::borrow::Borrow<Value>]) -> Value {
+    let mut lists = [
+        BacklogList::default(),
+        BacklogList::default(),
+        BacklogList::default(),
+        BacklogList::default(),
+    ];
+    let mut distribution = [0_u64; 10];
+    let mut personal_count = 0_u64;
+    let mut personal_total = 0.0;
+    let mut crowd_total = 0.0;
+    let mut personal_scores = Vec::<f64>::new();
+    let mut crowd_scores = Vec::<f64>::new();
+    let mut higher = Vec::<(Value, f64)>::new();
+    let mut lower = Vec::<(Value, f64)>::new();
+    let (mut later_count, mut later_open, mut later_known, mut short, mut long) =
+        (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+    let (mut later_hours, mut later_score_total, mut later_score_count) = (0.0, 0.0, 0_u64);
+    let (mut library_score_total, mut library_score_count) = (0.0, 0_u64);
+    let mut oldest: Option<(Value, f64)> = None;
+    let mut suggestion: Option<(Value, f64)> = None;
+
+    for row in rows {
+        let row = row.borrow();
+        let played = flag(row, "played");
+        let later = flag(row, "later");
+        let owned = row.get("owned") != Some(&Value::Bool(false));
+        let length = field(row, "plus").filter(|length| *length > 0.0);
+        let user = field(row, "user");
+        if let Some(user) = user {
+            library_score_total += user;
+            library_score_count += 1;
+        }
+        if !played {
+            if owned {
+                lists[0].add(length);
+            }
+            if later {
+                lists[1].add(length);
+            }
+            if user.is_some_and(|score| score >= 8.0) {
+                lists[2].add(length);
+            }
+            lists[3].add(length);
+        }
+
+        if let Some(rating) = field(row, "rating")
+            .filter(|rating| *rating >= 1.0 && *rating <= 10.0 && rating.fract() == 0.0)
+        {
+            personal_count += 1;
+            personal_total += rating;
+            distribution[rating as usize - 1] += 1;
+            if let Some(user) = user {
+                crowd_total += user;
+                personal_scores.push(rating);
+                crowd_scores.push(user);
+                let gap = rating - user;
+                let item = json!({"id": row.get("id"), "mine": rating, "user": user, "gap": gap});
+                if gap >= 1.0 {
+                    higher.push((item, gap));
+                } else if gap <= -1.0 {
+                    lower.push((item, gap));
+                }
+            }
+        }
+
+        if later {
+            later_count += 1;
+            if !played {
+                later_open += 1;
+                if let Some(length) = length {
+                    later_known += 1;
+                    later_hours += length;
+                    if length <= 15.0 {
+                        short += 1;
+                    }
+                    if length > 40.0 {
+                        long += 1;
+                    }
+                }
+                if let Some(user) = user {
+                    later_score_total += user;
+                    later_score_count += 1;
+                    if let Some(length) = length.filter(|_| user >= 7.0) {
+                        let weight = (user - 6.0).powi(2) / length.sqrt();
+                        if suggestion.as_ref().is_none_or(|(_, best)| weight > *best) {
+                            suggestion = Some((
+                                json!({"id": row.get("id"), "user": user, "hours": length}),
+                                weight,
+                            ));
+                        }
+                    }
+                }
+                if let Some(timestamp) = field(row, "later").filter(|value| *value > 0.0)
+                    && oldest
+                        .as_ref()
+                        .is_none_or(|(_, previous)| timestamp < *previous)
+                {
+                    oldest = Some((json!({"id": row.get("id"), "at": timestamp}), timestamp));
+                }
+            }
+        }
+    }
+    higher.sort_by(|a, b| b.1.total_cmp(&a.1));
+    lower.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let average = |total: f64, count: u64| (count > 0).then(|| total / count as f64);
+    let paired_count = personal_scores.len() as u64;
+    let correlation = if paired_count >= 5 {
+        crate::trends::spearman(&personal_scores, &crowd_scores)
+    } else {
+        None
+    };
+    json!({
+        "backlogs": {"backlog": lists[0].value(), "later": lists[1].value(), "good": lists[2].value(), "all": lists[3].value()},
+        "personalRatings": {
+            "count": personal_count, "average": average(personal_total, personal_count),
+            "crowdAverage": average(crowd_total, paired_count), "distribution": distribution,
+            "correlation": correlation, "higher": higher.into_iter().take(4).map(|(item, _)| item).collect::<Vec<_>>(),
+            "lower": lower.into_iter().take(4).map(|(item, _)| item).collect::<Vec<_>>()
+        },
+        "laterInfo": {
+            "count": later_count, "open": later_open, "known": later_known, "hours": later_hours,
+            "average": average(later_score_total, later_score_count), "libraryAverage": average(library_score_total, library_score_count),
+            "short": short, "long": long, "oldest": oldest.map(|(item, _)| item), "suggestion": suggestion.map(|(item, _)| item)
+        }
+    })
+}
+
+pub(crate) fn summary(rows: &[impl std::borrow::Borrow<Value>], year: i32, month: u32) -> Value {
     let month = month.clamp(1, 12);
     let current = i64::from(year) * 12 + i64::from(month) - 1;
     let mut months = (0..24).map(|index| {
@@ -49,9 +198,11 @@ pub(crate) fn summary(rows: &[Value], year: i32, month: u32) -> Value {
     let (mut played, mut later, mut in_month, mut backlog, mut known) =
         (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
     let (mut hours, mut minutes, mut unlocked, mut achievements) = (0.0, 0.0, 0.0, 0.0);
+    let mut totals_known = true;
     let (mut gs, mut possible, mut half, mut completed) = (0.0, 0.0, 0_u64, 0_u64);
 
     for row in rows {
+        let row = row.borrow();
         let is_played = flag(row, "played");
         let is_owned = row.get("owned") != Some(&Value::Bool(false));
         let row_minutes = field(row, "minutes").unwrap_or(0.0);
@@ -95,8 +246,12 @@ pub(crate) fn summary(rows: &[Value], year: i32, month: u32) -> Value {
         }
         minutes += row_minutes;
         if let Some(ach) = row.get("ach") {
-            unlocked += field(ach, "cur").unwrap_or(0.0);
-            achievements += field(ach, "total").unwrap_or(0.0);
+            let earned = field(ach, "cur").unwrap_or(0.0);
+            let total = field(ach, "total").unwrap_or(0.0);
+            totals_known &=
+                total >= earned && (total > 0.0 || field(ach, "gsTotal").unwrap_or(0.0) == 0.0);
+            unlocked += earned;
+            achievements += total;
             gs += field(ach, "gs").unwrap_or(0.0);
             possible += field(ach, "gsTotal").unwrap_or(0.0);
         }
@@ -224,12 +379,14 @@ pub(crate) fn summary(rows: &[Value], year: i32, month: u32) -> Value {
         .collect::<Vec<_>>();
     let average = |total: f64, count: u64| (count > 0).then(|| total / count as f64);
 
+    let extended = extended(rows);
     json!({
+        "backlogs": extended["backlogs"], "personalRatings": extended["personalRatings"], "laterInfo": extended["laterInfo"],
         "count": rows.len(), "owned": owned, "touched": touched, "top": top, "gaps": gaps, "topGenres": top_genres,
         "averages": [average(paired_user, paired_count), average(paired_meta, paired_count), average(mine_total, mine_count)],
         "playedAvg": average(played_user, played_count), "unplayedAvg": average(unplayed_user, unplayed_count),
         "played": played, "later": later, "month": in_month, "backlog": backlog, "known": known, "hours": hours,
-        "minutes": minutes, "unlocked": unlocked, "achievements": achievements,
+        "minutes": minutes, "unlocked": unlocked, "achievements": totals_known.then_some(achievements),
         "genres": genres, "purchases": purchases, "time": time, "ratings": ratings,
         "devices": devices, "eras": eras, "months": months, "scores": scores, "lengths": lengths,
         "gs": gs, "possible": possible, "half": half, "completed": completed,

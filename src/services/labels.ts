@@ -1,10 +1,20 @@
 import { t } from "nsh/i18n";
 import type { ScoreProgress, ScoreResult, SyncResult } from "xbox-native";
-import { fmtMin, genreName, nGames } from "../core/i18n.js";
-import { state } from "../core/state";
+import { genreName, nGames } from "../core/i18n.js";
+import { state, type Game } from "../core/state";
 
-const devices = () => ({ XboxSeries: "Series X|S", XboxOne: "One", PC: "PC", Win32: "PC", Xbox360: "360", Mobile: t("device.mobile") });
+const devices = () => ({ Xbox: "Xbox", XboxSeries: "Series X|S", XboxOne: "One", PC: "PC", Win32: "PC", Xbox360: "360", XboxOriginal: t("device.xboxOriginal"), Mobile: t("device.mobile") });
 export const deviceName = (code: string) => devices()[code as keyof ReturnType<typeof devices>] || code;
+
+export function gameTags(game: Game) {
+  return [
+    game.mark?.played ? t("app.played") : game.mark?.unplayed ? t("app.notPlayed") :
+      game.touched && !game.played ? t("tag.brief") : "",
+    game.subscription === "GamesWithGold" ? "Games with Gold" : game.owned === false ? t("tag.history") : "",
+    game.gamePass ? t("device.gamePass") : "",
+    ...new Set(game.devices?.map(deviceName)),
+  ];
+}
 
 export function csvLabels() {
   return {
@@ -32,17 +42,12 @@ export function resultLabel(result: ScoreResult) {
     : result.errors ? t("sync.errors", { games: nGames(result.errors) }) : t("sync.saved");
 }
 
-export function syncLabel({ owned, played, purchases, purchaseError, added, hidden, total }: SyncResult) {
-  if (purchaseError === "sync.purchasesEmpty") return t(purchaseError, { owned });
-  const reason = purchaseError === "auth.access" || purchaseError === "auth.offline" || purchaseError === "account.mismatch"
-    ? t(purchaseError) : purchaseError;
-  if (!purchases) return t("sync.purchasesUnavailable", {
-    error: reason ? t("library.purchaseError", { error: reason }) : "", owned, played,
-  });
+export function syncLabel({ owned, gold, extras, added, hidden, history, timeUnavailable }: SyncResult) {
   return [
-    t("sync.refreshed", { owned, played }),
-    added ? t("sync.newGames", { count: added }) : t("sync.noNewGames"),
+    t("sync.refreshed", { owned, gold, extras }),
+    history ? t("sync.historyOnly", { count: history }) : "",
+    timeUnavailable ? t("sync.timeUnavailable") : "",
+    added ? t("sync.newGames", { count: added }) : "",
     hidden ? t("sync.hidden", { count: hidden }) : "",
-    total ? t("sync.totalTime", { time: fmtMin(total) }) : "",
-  ].join("");
+  ].filter(Boolean).join(" ");
 }

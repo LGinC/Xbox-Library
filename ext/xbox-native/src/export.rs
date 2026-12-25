@@ -124,7 +124,7 @@ fn iso_date(value: &Value) -> String {
 
 pub(crate) fn csv(
     data: &Value,
-    rows: &[Value],
+    rows: &[impl std::borrow::Borrow<Value>],
     indices: &[u32],
     labels: &Value,
 ) -> Result<String, String> {
@@ -174,7 +174,7 @@ pub(crate) fn csv(
     for &position in indices {
         let position = position as usize;
         let game = games.get(position).ok_or("Invalid CSV game index")?;
-        let row = &rows[position];
+        let row = rows[position].borrow();
         let id = game
             .get("id")
             .and_then(Value::as_str)
@@ -192,24 +192,22 @@ pub(crate) fn csv(
             .filter(|name| !name.is_empty())
             .or_else(|| game["name"].as_str())
             .unwrap_or("");
-        let game_genres = if scored {
-            mc["genres"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(|genre| {
-                    genres
-                        .get(genre)
-                        .and_then(Value::as_str)
-                        .filter(|label| !label.is_empty())
-                        .unwrap_or(genre)
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        } else {
-            String::new()
-        };
+        let game_genres = row["genres"]
+            .as_array()
+            .or_else(|| scored.then(|| mc["genres"].as_array()).flatten())
+            .or_else(|| game["genres"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|genre| {
+                genres
+                    .get(genre)
+                    .and_then(Value::as_str)
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or(genre)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         let mut seen = HashSet::new();
         let game_devices = game["devices"]
             .as_array()
@@ -300,7 +298,7 @@ pub(crate) fn csv(
             iso_date(&game["lastPlayed"]),
             if truthy(&row["played"]) { yes } else { "" }.to_owned(),
             if truthy(&mark["later"]) { yes } else { "" }.to_owned(),
-            text(&game["progress"]),
+            text(&row["prog"]),
             link,
         ];
         lines.push(

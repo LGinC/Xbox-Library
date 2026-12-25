@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="144" height="144" viewBox="0 0 120 120">
+  <defs>
+    <radialGradient id="enamel" cx=".5" cy=".28" r=".72">
+      <stop stop-color="#12875b"/><stop offset=".58" stop-color="#064830"/><stop offset="1" stop-color="#001e1a"/>
+    </radialGradient>
+    <linearGradient id="rim" x2=".35" y2="1">
+      <stop stop-color="#ffffff"/><stop offset=".24" stop-color="#76e4ad"/><stop offset=".6" stop-color="#249969"/><stop offset="1" stop-color="#88ffc9"/>
+    </linearGradient>
+    <linearGradient id="silver" x2=".85" y2="1">
+      <stop stop-color="#ffffff"/><stop offset=".36" stop-color="#edfff9"/><stop offset=".59" stop-color="#8bf0c6"/><stop offset="1" stop-color="#2e9f78"/>
+    </linearGradient>
+    <linearGradient id="jade" x2=".9" y2=".5">
+      <stop stop-color="#0c6c4e"/><stop offset=".54" stop-color="#46bc86"/><stop offset="1" stop-color="#c4ffdc"/>
+    </linearGradient>
+    <g id="leaf">
+      <path d="M0 0Q-8-10 0-22Q8-10 0 0" fill="url(#silver)"/>
+      <path d="M0 0Q-8-10 0-22Q-1-12 0 0" fill="#3cbc89"/>
+    </g>
+    <g id="branch">
+      <path d="M8 59Q15 100 66 113" fill="none" stroke="#84e8b4" stroke-width="2.4"/>
+      <use xlink:href="#leaf" transform="translate(13 75) rotate(-19)"/>
+      <use xlink:href="#leaf" transform="translate(22 90) rotate(-52)"/>
+      <use xlink:href="#leaf" transform="translate(34 101) rotate(-69)"/>
+      <use xlink:href="#leaf" transform="translate(50 108) rotate(-86)"/>
+      <use xlink:href="#leaf" transform="translate(21 87) rotate(-4) scale(.86)"/>
+      <use xlink:href="#leaf" transform="translate(34 99) rotate(-15) scale(.95)"/>
+      <use xlink:href="#leaf" transform="translate(50 107) rotate(-33)"/>
+    </g>
+    <g id="ray">
+      <path d="M60 56L29 25L44 57Z" fill="#0c6143"/>
+      <path d="M60 56L29 25L60 39Z" fill="url(#jade)"/>
+      <path d="M29 25L45 32L53 49Z" fill="#6cd598"/>
+      <path d="M60 8L74 42L60 56L46 42Z" fill="url(#silver)"/>
+      <path d="M60 8L74 42L60 56Z" fill="url(#jade)"/>
+      <path d="M60 8L60 37L46 42Z" fill="#e7fff2"/>
+      <path d="M60 8L64 31L74 42Z" fill="#96f2c5"/>
+    </g>
+  </defs>
+  <circle cx="60" cy="56" r="51" fill="url(#enamel)" stroke="url(#rim)" stroke-width="3.5"/>
+  <circle cx="60" cy="56" r="47" fill="none" stroke="#48e399" stroke-opacity=".38"/>
+  <use xlink:href="#ray"/>
+  <use xlink:href="#ray" transform="rotate(90 60 56)"/>
+  <use xlink:href="#ray" transform="rotate(180 60 56)"/>
+  <use xlink:href="#ray" transform="rotate(270 60 56)"/>
+  <path d="M60 32L84 56L60 80L36 56Z" fill="url(#rim)" stroke="#225f4d" stroke-width="1.5"/>
+  <path d="M60 32L84 56L74 56L60 42ZM36 56L60 80L60 70L46 56Z" fill="#f3fff8"/>
+  <path d="M60 41L75 56L60 71L45 56Z" fill="white" stroke="#9aecc5" stroke-width="2"/>
+  <path d="M60 42L74 56L60 70L68 56Z" fill="#d5ffea"/>
+  <use xlink:href="#branch"/>
+  <use xlink:href="#branch" transform="translate(120 0) scale(-1 1)"/>
+</svg>

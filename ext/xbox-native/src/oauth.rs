@@ -1,138 +1,114 @@
-use std::{cell::Cell, time::Duration};
+use std::time::Duration;
 
-use futures_channel::oneshot;
 use futures_util::future::{Either, select};
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 
 use crate::{
-    auth, http,
-    urls::{LIVE_CLIENT, LIVE_SCOPE, LIVE_TOKEN, MP, SIGN_IN, USER_AUTH, XBL, XSTS},
-    vault,
+    auth::{self, Msa, text},
+    http,
+    urls::{DEVICE_CODE, LIVE_CLIENT, LIVE_SCOPE, LIVE_TOKEN, MP, USER_AUTH, XBL, XSTS},
 };
 
-pub(crate) async fn saved(generation: u64) -> Result<Option<auth::Session>, String> {
-    let Some(text) = vault::read(generation).await? else {
-        return Ok(None);
-    };
-    match auth::parse(&text, 60) {
-        Ok(capture) => Ok(Some(capture.session)),
-        Err(reason) if reason == "auth.expired" => restore(&text, generation).await,
-        Err(_) => {
-            vault::delete(generation).await?;
-            Ok(None)
+async fn post_form(url: &str, fields: &[(&str, &str)]) -> Result<(u16, Value), String> {
+    let body = std::iter::once(("client_id", LIVE_CLIENT))
+        .chain(fields.iter().copied())
+        .map(|(key, value)| format!("{key}={}", http::encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let request = HttpRequest::post(url, body.into_bytes())
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Accept", "application/json");
+    http::send(request).await.map_err(|_| "auth.offline".into())
+}
+
+fn failure(status: u16, data: &Value) -> String {
+    if status == 429 || status >= 500 {
+        return format!("HTTP {status}");
+    }
+    match data["error"].as_str() {
+        Some("authorization_declined" | "access_denied") => "auth.denied",
+        Some(
+            "expired_token" | "invalid_grant" | "interaction_required" | "bad_verification_code",
+        ) => "auth.expired",
+        Some("invalid_client" | "invalid_scope" | "unauthorized_client") => "auth.client",
+        _ => "auth.failed",
+    }
+    .into()
+}
+
+pub(crate) async fn refresh(token: &str) -> Result<Msa, String> {
+    let (status, data) = post_form(
+        LIVE_TOKEN,
+        &[
+            ("grant_type", "refresh_token"),
+            ("scope", LIVE_SCOPE),
+            ("refresh_token", token),
+        ],
+    )
+    .await?;
+    if status != 200 {
+        return Err(failure(status, &data));
+    }
+    auth::msa(&data)
+}
+
+async fn poll(code: &str, mut interval: u64) -> Result<Msa, String> {
+    loop {
+        timer(Duration::from_secs(interval)).await;
+        let (status, data) = post_form(
+            LIVE_TOKEN,
+            &[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("device_code", code),
+            ],
+        )
+        .await?;
+        match (status, data["error"].as_str()) {
+            (200, _) => return auth::msa(&data),
+            (400, Some("authorization_pending")) => continue,
+            (400, Some("slow_down")) => interval += 5,
+            _ => return Err(failure(status, &data)),
         }
     }
 }
 
-pub(crate) async fn renew(generation: u64) -> Result<auth::Session, String> {
-    let text = vault::read(generation).await?.ok_or("auth.expired")?;
-    let capture = refresh_tickets(&text).await?;
-    vault::write(&capture.stored, generation).await?;
-    Ok(capture.session)
-}
-
-async fn restore(text: &str, generation: u64) -> Result<Option<auth::Session>, String> {
-    match refresh_tickets(text).await {
-        Ok(capture) => {
-            vault::write(&capture.stored, generation).await?;
-            Ok(Some(capture.session))
-        }
-        Err(reason) if retain_grant(&reason) => Err(reason),
-        Err(_) => {
-            vault::delete(generation).await?;
-            Ok(None)
-        }
+pub(crate) async fn interactive(show: &Callback<String>) -> Result<Msa, String> {
+    let (status, data) = post_form(DEVICE_CODE, &[("scope", LIVE_SCOPE)]).await?;
+    if status != 200 {
+        return Err(failure(status, &data));
+    }
+    let user_code = text(&data["user_code"])
+        .filter(|s| s.len() <= 32 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .ok_or("auth.failed")?;
+    let code = text(&data["device_code"]).ok_or("auth.failed")?;
+    let expires = data["expires_in"]
+        .as_u64()
+        .filter(|s| (1..=86400).contains(s))
+        .ok_or("auth.failed")?;
+    let interval = data["interval"].as_u64().unwrap_or(5).clamp(1, expires);
+    show.post(user_code.to_owned());
+    let timeout = std::pin::pin!(timer(Duration::from_secs(expires)));
+    let request = std::pin::pin!(poll(code, interval));
+    match select(timeout, request).await {
+        Either::Left(_) => Err("auth.expired".into()),
+        Either::Right((result, _)) => result,
     }
 }
 
-pub(crate) fn retain_grant(reason: &str) -> bool {
-    matches!(
-        reason,
-        "auth.cancelled" | "auth.offline" | "auth.storage" | "HTTP 429"
-    ) || reason.starts_with("HTTP 5")
-}
-
-async fn refresh_tickets(stored: &str) -> Result<auth::Capture, String> {
-    let refresh = auth::refresh_token(stored).ok_or("auth.expired")?;
-    let msa = refresh_msa(&refresh).await?;
-    exchange(&msa.access, &msa.refresh).await
-}
-
-type Pending = Cell<Option<oneshot::Sender<String>>>;
-
-pub(crate) fn cancel() {
-    global::<Pending>().with(Cell::take);
-}
-
-fn usable(data: &str) -> bool {
-    matches!(
-        serde_json::from_str::<Value>(data),
-        Ok(value) if value["error"].as_str().is_some_and(|error| !error.is_empty())
-    ) || auth::parse(data, 120).is_ok()
-        || auth::msa(data).is_ok()
-}
-
-pub(crate) fn submit(data: &str) -> bool {
-    if !usable(data) {
-        return false;
-    }
-    global::<Pending>()
-        .with(Cell::take)
-        .is_some_and(|tx| tx.send(data.to_owned()).is_ok())
-}
-
-pub(crate) async fn interactive(
-    show: &Callback<String>,
-    generation: u64,
-) -> Result<auth::Session, String> {
-    crate::sync::check_login(generation)?;
-    let (tx, rx) = oneshot::channel();
-    global::<Pending>().with(|pending| pending.set(Some(tx)));
-    show.post(SIGN_IN.into());
-    let timeout = std::pin::pin!(timer(Duration::from_secs(600)));
-    let data = match select(rx, timeout).await {
-        Either::Left((response, _)) => response.map_err(|_| "auth.cancelled")?,
-        Either::Right(_) => {
-            crate::sync::check_login(generation)?;
-            cancel();
-            return Err("auth.expired".into());
-        }
-    };
-    let capture = complete(&data).await?;
-    vault::write(&capture.stored, generation).await?;
-    Ok(capture.session)
-}
-
-async fn complete(data: &str) -> Result<auth::Capture, String> {
-    if let Ok(capture) = auth::parse(data, 120) {
-        return Ok(capture);
-    }
-    let msa = auth::msa(data)?;
-    exchange(&msa.access, &msa.refresh).await
-}
-
-fn rps_ticket(access: &str) -> String {
-    if access.starts_with("t=") || access.starts_with("d=") {
-        access.to_owned()
-    } else {
-        format!("t={access}")
-    }
-}
-
-pub(crate) fn user_body(access: &str) -> Value {
+fn user_body(access: &str) -> Value {
     json!({
         "RelyingParty": "http://auth.xboxlive.com",
         "TokenType": "JWT",
         "Properties": {
             "AuthMethod": "RPS",
             "SiteName": "user.auth.xboxlive.com",
-            "RpsTicket": rps_ticket(access),
+            "RpsTicket": format!("d={access}"),
         },
     })
 }
 
-pub(crate) fn xsts_body(user: &str, relying_party: &str) -> Value {
+fn xsts_body(user: &str, relying_party: &str) -> Value {
     json!({
         "RelyingParty": relying_party,
         "TokenType": "JWT",
@@ -143,56 +119,25 @@ pub(crate) fn xsts_body(user: &str, relying_party: &str) -> Value {
     })
 }
 
-async fn refresh_msa(refresh: &str) -> Result<auth::Msa, String> {
-    let body = format!(
-        "client_id={}&grant_type=refresh_token&scope={}&refresh_token={}",
-        http::encode(LIVE_CLIENT),
-        http::encode(LIVE_SCOPE),
-        http::encode(refresh)
-    );
-    let request = HttpRequest::post(LIVE_TOKEN, body.into_bytes())
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .header("Accept", "application/json");
-    match http::send(request).await {
-        Ok((200..=299, data)) => {
-            let access = data["access_token"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .ok_or("auth.failed")?;
-            let next = data["refresh_token"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .unwrap_or(refresh);
-            Ok(auth::Msa {
-                access: access.to_owned(),
-                refresh: next.to_owned(),
-            })
-        }
-        Ok((400 | 401, _)) => Err("auth.expired".into()),
-        Ok((status, _)) => Err(format!("HTTP {status}")),
-        Err(_) => Err("auth.offline".into()),
-    }
-}
-
 async fn xbox_auth(url: &str, body: Value) -> Result<Value, String> {
     let request = HttpRequest::post(url, body.to_string().into_bytes())
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")
         .header("x-xbl-contract-version", "1");
     match http::send(request).await {
-        Ok((200..=299, data)) => Ok(data),
+        Ok((200, data)) => Ok(data),
         Ok((401, _)) => Err("auth.xbox".into()),
         Ok((status, _)) => Err(format!("HTTP {status}")),
         Err(_) => Err("auth.offline".into()),
     }
 }
 
-async fn exchange(access: &str, refresh: &str) -> Result<auth::Capture, String> {
+pub(crate) async fn exchange(access: &str) -> Result<auth::Session, String> {
     let user = xbox_auth(USER_AUTH, user_body(access)).await?;
-    let token = user["Token"].as_str().ok_or("auth.xbox")?;
+    let token = text(&user["Token"]).ok_or("auth.xbox")?;
     let xbl = xbox_auth(XSTS, xsts_body(token, XBL)).await?;
-    let mp = xbox_auth(XSTS, xsts_body(token, MP)).await.ok();
-    auth::from_tokens(&xbl, mp.as_ref(), refresh)
+    let mp = xbox_auth(XSTS, xsts_body(token, MP)).await?;
+    auth::from_tokens(&xbl, &mp)
 }
 
 #[cfg(test)]

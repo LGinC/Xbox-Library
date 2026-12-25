@@ -25,7 +25,7 @@ fn rank(values: &[f64]) -> Vec<f64> {
     result
 }
 
-fn spearman(x: &[f64], y: &[f64]) -> Option<f64> {
+pub(crate) fn spearman(x: &[f64], y: &[f64]) -> Option<f64> {
     if x.len() < 3 || x.len() != y.len() {
         return None;
     }

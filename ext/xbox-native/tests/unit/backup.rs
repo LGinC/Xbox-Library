@@ -5,9 +5,20 @@ fn backup(data: Value) -> String {
 }
 
 #[test]
+fn extras_survive_backup_and_are_validated_separately_from_games() {
+    let data = json!({"games":[{"id":"p:G","name":"Race","supportedLanguages":["zh-hans","en-us"]}], "extras":[{"productId":"D","parentProductId":"G","parentName":"Race","devices":["PC"],"name":"Track","igdbId":12,"supportedLanguages":["ja"]}]});
+    let restored = crate::model::open(parse(&create(&data)).unwrap()).unwrap();
+    assert_eq!(restored["games"], data["games"]);
+    assert_eq!(restored["extras"], data["extras"]);
+    assert!(parse(&backup(json!({"games": [], "extras": [{"productId":"D"}]}))).is_err());
+    let mut invalid = data;
+    invalid["extras"][0]["parentName"] = json!(42);
+    assert!(parse(&backup(invalid)).is_err());
+}
+
+#[test]
 fn restores_only_allowed_fields_without_session_credentials() {
-    let games =
-        json!([{"id": "p:1", "name": "Forza", "localized": {"zh-CN": {"name": "极限竞速"}}}]);
+    let games = json!([{"id": "p:1", "name": "Forza", "skuIds": ["0010"], "localized": {"zh-CN": {"name": "极限竞速"}}}]);
     let input = backup(
         json!({"games": games, "lang": "zh-CN", "xbl": {"xuid": "42"}, "winBounds": {"left": 5}}),
     );
@@ -27,8 +38,16 @@ fn rejects_invalid_games_and_hidden_entries() {
     for data in [
         json!({"games": [game, game]}),
         json!({"games": [null]}),
+        json!({"games": [{"id":"p:1","name":"Game","skuIds":[10]}]}),
+        json!({"games": [{"id":"p:1","name":"Game","genres":[{}]}]}),
+        json!({"games": [{"id":"p:1","name":"Game","supportedLanguages":"zh-CN"}]}),
+        json!({"games": [{"id":"p:1","name":"Game","supportedLanguages":["zh-CN", 42]}]}),
+        json!({"games": [game], "extras": [{"productId":"D","parentProductId":"G","name":"Track","developer":42}]}),
+        json!({"games": [game], "extras": [{"productId":"D","parentProductId":"G","name":"Track","supportedLanguages":[null]}]}),
         json!({"games": [game], "mc": {"m:one": {"genres": [null]}}}),
         json!({"games": [], "hidden": {"m:one": {"game": {"id": "bad"}}}}),
+        json!({"games": [], "hidden": {"m:one": {"game": {"id":"m:one", "name":"One", "supportedLanguages":[false]}}}}),
+        json!({"games": [], "hidden": {"m:one": {"game": false}}}),
         json!({"games": [{"id": "__proto__", "name": "Bad"}]}),
         json!({"games": [], "marks": {"constructor": {}}}),
     ] {
@@ -50,6 +69,30 @@ fn exports_an_extension_compatible_backup_without_session_fields() {
         json!({"games": source["games"], "marks": source["marks"]})
     );
     assert_eq!(parse(&create(&json!({}))).unwrap(), json!({"games": []}));
+}
+
+#[test]
+fn portable_backup_preserves_home_and_library_tab_but_excludes_credentials_and_orders() {
+    let data = json!({
+        "games": [], "view": "stats", "libraryView": "later",
+        "home": {"collapsed":true, "challenge":{"month":"2026-12", "base":["m:ori"]}},
+        "account":{"xuid": 123, "gamertag":"Player", "refreshToken":"private"},
+        "orders":[{"orderId":"private"}]
+    });
+    let text = create(&data);
+    assert!(!text.contains("private"));
+    let restored = crate::model::open(parse(&text).unwrap()).unwrap();
+    assert_eq!(restored["home"], data["home"]);
+    assert_eq!(restored["libraryView"], "later");
+    assert_eq!(restored["view"], "stats");
+    assert_eq!(
+        restored["account"],
+        json!({"xuid":"123","gamertag":"Player"})
+    );
+    assert_eq!(
+        parse(&backup(data)).unwrap()["account"].get("refreshToken"),
+        None
+    );
 }
 
 #[test]

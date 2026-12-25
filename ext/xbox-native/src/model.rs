@@ -9,7 +9,19 @@ fn one_of(v: &Value, options: &[&str]) -> bool {
 fn valid_filters(value: &Value) -> bool {
     value.as_object().is_some_and(|fields| {
         fields.iter().all(|(k, v)| match k.as_str() {
-            "device" => one_of(v, &["", "PC", "XboxOne", "XboxSeries", "Xbox360", "Mobile"]),
+            "device" => one_of(
+                v,
+                &[
+                    "",
+                    "PC",
+                    "Xbox",
+                    "XboxOne",
+                    "XboxSeries",
+                    "Xbox360",
+                    "XboxOriginal",
+                    "Mobile",
+                ],
+            ),
             "ownership" => one_of(v, &["", "owned", "notowned"]),
             "genre" => v.is_string(),
             "min100" | "hideNoScore" | "gpOnly" | "hideApps" => v.is_boolean(),
@@ -27,10 +39,28 @@ const SETTINGS: &[&str] = &["rule", "online", "minPct", "minHours", "daily", "go
 pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<(), String> {
     let valid = match key {
         "layout" => one_of(&value, &["list", "grid"]),
-        "view" => one_of(&value, &["all", "played", "unplayed", "later", "stats"]),
+        "view" => one_of(
+            &value,
+            &["all", "played", "unplayed", "later", "stats", "orders"],
+        ),
         "lang" => one_of(&value, &["zh-CN", "en", "tr"]),
         "pickScope" => one_of(&value, &["all", "later"]),
         "statsScope" => one_of(&value, &["all", "owned"]),
+        "backlogList" => one_of(&value, &["backlog", "later", "good", "all"]),
+        "home" => value.as_object().is_some_and(|fields| {
+            fields.iter().all(|(k, v)| match k.as_str() {
+                "collapsed" => v.is_boolean(),
+                "challenge" => {
+                    v["month"].is_string()
+                        && v["base"]
+                            .as_array()
+                            .is_some_and(|ids| ids.iter().all(Value::is_string))
+                        && v.get("celebrated").is_none_or(Value::is_boolean)
+                        && v.get("goal").is_none_or(Value::is_u64)
+                }
+                _ => false,
+            })
+        }),
         "pickMood" => one_of(&value, &["any", "gem", "short", "long", "classic"]),
         "sort" => {
             one_of(
@@ -62,8 +92,9 @@ pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<()
     }
     match key {
         "statsScope" => data["statsPrefs"]["scope"] = value,
+        "backlogList" => data["statsPrefs"]["list"] = value,
         "view" => {
-            if value != "stats" {
+            if value != "stats" && value != "orders" {
                 data["libraryView"] = value.clone();
             }
             data["view"] = value;
@@ -81,10 +112,10 @@ pub(crate) fn default_settings() -> Value {
 /// Local storage and extension backups pass through the same migrations.
 pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
     let mut data = json!({
-        "games":[], "account":null, "marks":{}, "hidden":{}, "overrides":{}, "mc":{}, "hltb":{}, "sync":{},
+        "games":[], "extras":[], "orders":[], "account":null, "marks":{}, "hidden":{}, "overrides":{}, "mc":{}, "hltb":{}, "sync":{},
         "settings":default_settings(),
         "view":"all", "libraryView":"all", "layout":"list", "sort":{"key":"user","dir":"desc"}, "filters":{},
-        "statsPrefs":{"scope":"all"}, "pickScope":"all", "pickMood":"any", "lang":"zh-CN"
+        "home":{}, "statsPrefs":{"scope":"all","list":"backlog"}, "pickScope":"all", "pickMood":"any", "lang":"zh-CN"
     });
     if !raw.is_object() {
         return Err("backup.invalid".into());
@@ -104,6 +135,16 @@ pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
             return Err("backup.invalid".into());
         }
     }
+    if let Some(id) = data["account"]["xuid"].as_u64() {
+        data["account"]["xuid"] = json!(id.to_string());
+    }
+    if !data["account"]["xuid"].is_null()
+        && !data["account"]["xuid"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("backup.invalid".into());
+    }
     if raw["sort"]["key"] == "progress" {
         raw["sort"]["key"] = json!("mine");
     }
@@ -117,13 +158,29 @@ pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
         "filters",
         "pickScope",
         "pickMood",
+        "home",
         "lang",
     ] {
         let _ = preference(&mut data, key, raw[key].take());
     }
     let _ = preference(&mut data, "statsScope", raw["statsPrefs"]["scope"].clone());
+    let _ = preference(&mut data, "backlogList", raw["statsPrefs"]["list"].clone());
     for key in SETTINGS {
         let _ = preference(&mut data, key, raw["settings"][*key].clone());
+    }
+    if let Some(orders) = raw["orders"].as_array() {
+        data["orders"] = Value::Array(
+            orders
+                .iter()
+                .filter_map(crate::backcompat::order_summary)
+                .collect(),
+        );
+    }
+    if !raw["extras"].is_null() {
+        if !crate::backup::valid_extras(&raw["extras"]) {
+            return Err("backup.invalid".into());
+        }
+        data["extras"] = raw["extras"].take();
     }
     if !raw["games"].is_null() {
         let Value::Array(mut games) = raw["games"].take() else {
@@ -135,6 +192,7 @@ pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
         {
             return Err("backup.invalid".into());
         }
+        crate::merge::deduplicate(&mut games);
         games.retain(|g| !truthy(&data["hidden"][g["id"].as_str().unwrap()]));
         data["games"] = Value::Array(games);
     }

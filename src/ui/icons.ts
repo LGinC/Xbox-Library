@@ -1,5 +1,6 @@
 import library from "../../assets/icons/library.svg";
 import stats from "../../assets/icons/stats.svg";
+import orders from "../../assets/icons/orders.svg";
 import dice from "../../assets/icons/dice.svg";
 import settings from "../../assets/icons/settings.svg";
 import restore from "../../assets/icons/restore.svg";
@@ -16,5 +17,13 @@ import pad from "../../assets/icons/pad.svg";
 import check from "../../assets/icons/check.svg";
 import shield from "../../assets/icons/shield.svg";
 import flag from "../../assets/icons/flag.svg";
+import more from "../../assets/icons/more.svg";
+import play from "../../assets/icons/play.svg";
+import copy from "../../assets/icons/copy.svg";
+import volume from "../../assets/icons/volume.svg";
+import muted from "../../assets/icons/muted.svg";
+import globe from "../../assets/icons/globe.svg";
+import lock from "../../assets/icons/lock.svg";
+import medal from "../../assets/icons/medal.svg";
 
-export const icons = { library, stats, dice, settings, restore, plus, close, filter, list, grid, down, heart, sync, save, pad, check, shield, flag };
+export const icons = { library, stats, orders, dice, settings, restore, plus, close, filter, list, grid, down, heart, sync, save, pad, check, shield, flag, more, play, copy, volume, muted, globe, lock, medal };

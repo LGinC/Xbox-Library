@@ -10,7 +10,7 @@ fn skips_future_years_and_uses_release_date() {
 #[test]
 fn parses_scores_and_missing_data() {
     let data = json!({"components": [
-        {"meta":{"componentName":"product"},"data":{"item":{"title":"Clue","slug":"clue","premiereYear":1998,"genres":[{"name":"Board"}]}}},
+        {"meta":{"componentName":"product"},"data":{"item":{"title":"Clue","slug":"clue","premiereYear":1998,"genres":[{"name":"Board"}, {}, 1, {"name":null}, " " , "Puzzle"]}}},
         {"meta":{"componentName":"critic-score-summary"},"data":{"item":{"score":0,"reviewCount":0}}},
         {"meta":{"componentName":"user-score-summary"},"data":{"item":{"score":0,"reviewCount":3}}}
     ]});
@@ -18,7 +18,7 @@ fn parses_scores_and_missing_data() {
     assert!(result["user"].is_null());
     assert!(result["meta"].is_null());
     assert_eq!(result["userCount"].as_f64(), Some(3.0));
-    assert_eq!(result["genres"], json!(["Board"]));
+    assert_eq!(result["genres"], json!(["Board", "Puzzle"]));
     assert!(result["image"].is_null());
 }
 
@@ -57,6 +57,7 @@ fn builds_hltb_queries_and_converts_seconds_to_hours() {
         &json!({"data":[{"game_id":1,"game_name":"Hades","game_type":"game","release_world":2020,"comp_main":79200,"comp_plus":144000,"comp_100":345600}, {"game_id":0}]}),
     );
     assert_eq!(result.as_array().unwrap().len(), 1);
+    assert_eq!(result[0]["year"].as_i64(), Some(2020));
     assert_eq!(result[0]["main"].as_f64(), Some(22.0));
     assert_eq!(result[0]["plus"].as_f64(), Some(40.0));
     assert_eq!(result[0]["full"].as_f64(), Some(96.0));
