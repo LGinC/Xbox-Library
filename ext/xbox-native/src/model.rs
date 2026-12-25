@@ -43,7 +43,9 @@ pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<()
             &value,
             &["all", "played", "unplayed", "later", "stats", "orders"],
         ),
-        "lang" => one_of(&value, &["zh-CN", "en", "tr"]),
+        "lang" => value
+            .as_str()
+            .is_some_and(|lang| crate::localize::region(lang).is_ok()),
         "pickScope" => one_of(&value, &["all", "later"]),
         "statsScope" => one_of(&value, &["all", "owned"]),
         "backlogList" => one_of(&value, &["backlog", "later", "good", "all"]),

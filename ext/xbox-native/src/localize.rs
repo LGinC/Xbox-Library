@@ -182,9 +182,21 @@ async fn commit(
 
 pub(crate) fn region(lang: &str) -> Result<&'static str, String> {
     match lang {
+        "ar" => Ok("ar-SA"),
+        "de" => Ok("de-DE"),
         "en" => Ok("en-US"),
+        "es" => Ok("es-ES"),
+        "fr" => Ok("fr-FR"),
+        "it" => Ok("it-IT"),
+        "ja" => Ok("ja-JP"),
+        "ko" => Ok("ko-KR"),
+        "pt" => Ok("pt-BR"),
+        "ru" => Ok("ru-RU"),
+        "th" => Ok("th-TH"),
         "tr" => Ok("tr-TR"),
+        "vi" => Ok("vi-VN"),
         "zh-CN" => Ok("zh-CN"),
+        "zh-TW" => Ok("zh-TW"),
         _ => Err("Invalid locale".to_owned()),
     }
 }

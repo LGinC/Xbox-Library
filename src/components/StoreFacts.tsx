@@ -46,7 +46,7 @@ export function StoreFacts(p: { media: StoreMedia }) {
   });
   return <View testID="store-facts" class="gap-3 rounded-lg bg-card px-4 py-3">
     {rows().map(([label, value]) => <View class={compact() ? "gap-1" : "flex-row gap-3"}>
-      <Text class="text-sm text-muted-foreground" style={{ width: compact() ? undefined : locale() === "zh-CN" ? 68 : 132 }}>{label}</Text>
+      <Text class="text-sm text-muted-foreground" style={{ width: compact() ? undefined : locale().startsWith("zh-") ? 68 : 132 }}>{label}</Text>
       <Text class={compact() ? "text-sm text-foreground" : "flex-1 text-sm text-foreground"}>{value}</Text>
     </View>)}
   </View>;

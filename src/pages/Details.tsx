@@ -69,7 +69,7 @@ function CompanyLink(p: { role: "developer" | "publisher"; name: string }) {
         <Caption text={label()} />
         <Text class="text-sm font-semibold text-primary line-clamp-2">{p.name}</Text>
       </View>
-      <Text class="text-lg text-muted-foreground">›</Text>
+      <Text class="text-lg text-muted-foreground rtl:-scale-x-100" style={{ writingDirection: "ltr" }}>›</Text>
     </Button>
     {open() && <Sheet open title={label()} close={dismiss} closeId="company-close">
       <View class="gap-2">
@@ -89,21 +89,21 @@ function CompanyLink(p: { role: "developer" | "publisher"; name: string }) {
 
 function SupportedLanguages(p: { game: Game }) {
   const open = signal(false);
-  const current = () => locale() === "zh-CN" ? "zh-Hans" : locale();
+  const current = () => locale() === "zh-TW" ? "zh-Hant" : locale() === "zh-CN" ? "zh-Hans" : locale();
   const rows = computed(() => {
     const groups = index().supportedLanguages(p.game.id) as Record<string, string[]>;
     const language = locale().split("-")[0];
     const priority = (code: string) => code === current() ? 0 : code.split("-")[0] === language ? 1 : 2;
     return Object.entries(groups).sort(([a], [b]) => priority(a) - priority(b));
   }, { equals: sameData });
-  return <View class="ml-auto">
+  return <View class="ms-auto">
     <Action id="details-languages" icon="globe" label={t("details.supportedLanguages")} tap={() => open.set(true)} />
     {open() && <Sheet open title={t("details.supportedLanguages")} width={420} close={() => open.set(false)} closeId="languages-close">
       <Text class="text-base font-semibold text-foreground">{p.game.title}</Text>
       {rows().length ? <View testID="languages-list">
         {rows().map(([code, tags]) => <View class="flex-row items-center gap-3 py-2 border-t border-border">
           <Text class={code === current() ? "text-sm font-semibold text-primary" : "text-sm text-foreground"}>{languageName(code)}</Text>
-          <Text class="flex-1 text-right text-xs text-muted-foreground">{tags.join("  ·  ").toUpperCase()}</Text>
+          <Text class="flex-1 text-end text-xs text-muted-foreground" style={{ writingDirection: "ltr" }}>{tags.join("  ·  ").toUpperCase()}</Text>
         </View>)}
       </View> : <Caption text={t("details.noLanguages")} />}
       {!!rows().length && <Caption text={t("details.languageNote")} />}
@@ -146,7 +146,7 @@ function releaseDate(raw?: string | null) {
   if (!day) return "";
   const date = new Date(day + "T00:00:00Z");
   if (!Number.isFinite(date.getTime()) || !date.toISOString().startsWith(day)) return "";
-  return date.toLocaleDateString(locale(), { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+  return dateS(date, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
 }
 
 export function Details() {
@@ -242,7 +242,7 @@ export function Details() {
         <View class={compact() ? "flex-row flex-wrap items-center gap-2" : "flex-row items-center gap-4"}>
           <View class={compact() ? "flex-1" : "w-[122px]"}><Caption text={t(label)} /></View>
           {!compact() && <View class="flex-1"><Meter fraction={length(key) / scale()} color={key === "mine" ? undefined : token("info")} /></View>}
-          <Text class={compact() ? "text-right text-sm text-foreground" : "w-[88px] text-right text-sm text-foreground"}>{key === "mine" ? fmtMin(g().minutes) || "—" : hours(h()[key])}</Text>
+          <Text class={compact() ? "text-end text-sm text-foreground" : "w-[88px] text-end text-sm text-foreground"}>{key === "mine" ? fmtMin(g().minutes) || "—" : hours(h()[key])}</Text>
           {compact() && <View class="w-full"><Meter fraction={length(key) / scale()} color={key === "mine" ? undefined : token("info")} /></View>}
         </View>)}
       {!!progressNote() && <Caption text={progressNote()} />}

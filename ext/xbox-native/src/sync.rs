@@ -162,6 +162,30 @@ async fn authorize(
     Ok(session)
 }
 
+async fn with_live_ticket<T>(
+    load: impl AsyncFn(&str, &str) -> Result<T, String>,
+) -> Result<T, String> {
+    let xuid = library::read(|index| auth::text(&index.meta["account"]["xuid"]).map(str::to_owned))
+        .flatten()
+        .ok_or("auth.expired")?;
+    let (generation, gate) =
+        global::<Login>().with(|login| (login.generation.get(), login.gate.clone()));
+    // A silent renewal must not replace the pending sync request or rotate its grant twice.
+    let _guard = gate.lock().await;
+    check_login(generation)?;
+    if let Some(xbl) = live_ticket(&xuid) {
+        let result = request(generation, load(&xuid, &xbl)).await;
+        if !matches!(&result, Err(reason) if reason == "HTTP 401") {
+            return result;
+        }
+        global::<LiveTicket>().set(None);
+    }
+    let session = authorize(generation, None).await?;
+    check_login(generation)?;
+    global::<LiveTicket>().set(Some((session.xuid, session.xbl.clone())));
+    request(generation, load(&xuid, &session.xbl)).await
+}
+
 /// Microsoft device sign-in and Store inventory sync.
 #[module]
 pub struct Xbox;
@@ -231,30 +255,13 @@ impl Xbox {
             .filter(|id| *id != 0)
             .ok_or("sync.incomplete")?;
         let locale = localize::region(&lang)?;
-        let xuid =
-            library::read(|index| auth::text(&index.meta["account"]["xuid"]).map(str::to_owned))
-                .flatten()
-                .ok_or("auth.expired")?;
-        let (generation, gate) =
-            global::<Login>().with(|login| (login.generation.get(), login.gate.clone()));
-        // A silent renewal must not replace the pending sync request or rotate its grant twice.
-        let _guard = gate.lock().await;
-        check_login(generation)?;
-        if let Some(xbl) = live_ticket(&xuid) {
-            let result = request(generation, achievements::load(&xuid, &xbl, title, locale)).await;
-            if !matches!(&result, Err(reason) if reason == "HTTP 401") {
-                return result;
-            }
-            global::<LiveTicket>().set(None);
-        }
-        let session = authorize(generation, None).await?;
-        check_login(generation)?;
-        global::<LiveTicket>().set(Some((session.xuid, session.xbl.clone())));
-        request(
-            generation,
-            achievements::load(&xuid, &session.xbl, title, locale),
-        )
-        .await
+        with_live_ticket(async |xuid, xbl| achievements::load(xuid, xbl, title, locale).await).await
+    }
+
+    /// Resolve the English name only when the user opens a guide, including for secrets.
+    pub async fn achievement_guide_name(scid: String, id: String) -> Result<String, String> {
+        with_live_ticket(async |xuid, xbl| achievements::guide_name(xuid, xbl, &scid, &id).await)
+            .await
     }
 
     /// Public Store details for the selected game. No account ticket is sent.

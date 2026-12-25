@@ -1,4 +1,23 @@
 import { expect, open, test } from "nsh/test";
+import { catalog, game, productId } from "./fixtures/xbox";
+
+test("Traditional Chinese uses the Taiwan catalog and prioritizes Traditional over Simplified", async () => {
+  const games = [{ id: "race", source: "xbox", name: "Forza", productId, supportedLanguages: ["zh-Hans", "zh-Hant"] }];
+  const app = await open("../App.tsx", {
+    width: 1220, height: 900, reducedMotion: true,
+    storage: { testLibrary: JSON.stringify({ games, lang: "zh-TW", settings: { online: false } }) },
+    network: { [catalog]: { body: { Products: [{ ...game, LocalizedProperties: [
+      ...game.LocalizedProperties, { Language: "zh-Hant", ProductTitle: "極限競速" },
+    ] }] } } },
+  });
+  await app.waitFor("極限競速");
+  expect(app.requests()[0].url).toContain("languages=zh-tw,en-us,neutral");
+  expect(app.shows("id:game-race >> text:繁體中文")).toBe(true);
+  await app.press("id:game-race");
+  await app.press("id:details-languages");
+  const position = (name: string) => app.layout("id:languages-list >> text:" + name)!.y;
+  expect(position("繁體中文") < position("简体中文")).toBe(true);
+});
 
 test("supported language badges follow the app language in list, grid, and details", async () => {
   const games = [

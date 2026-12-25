@@ -1,8 +1,9 @@
-import { cleanup, Clipboard, computed, Image, openUrl, platform, type Resource, safeArea, Scroll, signal, Text, Video, type VideoRef, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, Image, locale, openUrl, platform, type Resource, safeArea, Scroll, signal, Text, Video, type VideoRef, View, windowSize } from "nsh";
 import { Button, Dialog, Slider } from "nsh/base";
 import { t } from "nsh/i18n";
 import { TrailerPlaylist, type StoreMedia as Media, type Trailer, type TrailerQuality } from "xbox-native";
 import { StoreFacts } from "./StoreFacts";
+import { fmtRatio } from "../core/i18n.js";
 import { storeImage as sized } from "../core/urls";
 import { attempt } from "../store";
 import { Action, Caption, Choice, compact, Heading, Icon, ink } from "../ui/controls";
@@ -57,7 +58,7 @@ function Gallery(p: { urls: string[] }) {
         </Text>}
       </View>
       <View class="flex-row items-center justify-between gap-1 px-2 py-3">
-        <Caption text={compact() ? (current() + 1) + " / " + p.urls.length :
+        <Caption text={compact() ? fmtRatio(current() + 1, p.urls.length) :
           label(current()) + (resolution() ? "  ·  " + resolution() : "")} />
         {p.urls.length > 1 && <View class="flex-row gap-1">
           <Action id="screenshot-previous" label={t("details.previous")} tap={() => select((current() + p.urls.length - 1) % p.urls.length)} />
@@ -140,6 +141,7 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
   };
   const small = () => viewerWidth() < 760;
   const target = () => other() === p.item.dash ? "DASH" : "HLS";
+  const switchLabel = () => (locale() === "ar" ? "← " : "→ ") + target();
   const status = signal(t("details.trailerLoading"));
   let canFallback = sources.length > 1;
   let frame: number | undefined;
@@ -213,7 +215,7 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
   return <Dialog testID="trailer-viewer" animation="fade" accessibilityLabel={p.title}
       onOpenChange={e => { if (!e.open) p.close(); }} backdropClass="bg-scrim/95"
       class="m-auto bg-background rounded-xl overflow-hidden" style={{ width: viewerWidth() }}>
-    <View class="flex-row items-center gap-2 pl-4 pr-2 py-2">
+    <View class="flex-row items-center gap-2 ps-4 pe-2 py-2">
       <Text class="flex-1 text-foreground font-semibold line-clamp-1">{p.title}</Text>
       <Action id="trailer-mute" flat iconOnly icon={volume() ? "volume" : "muted"}
         label={t(volume() ? "details.mute" : "details.unmute")} tap={() => volume.set(volume() ? 0 : audible)} />
@@ -226,7 +228,7 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
           if (e.value > 0) audible = e.value;
           volume.set(e.value);
         }} />
-      <Text class="w-11 text-sm text-secondary-foreground text-right">{volume() + "%"}</Text>
+      <Text class="w-11 text-sm text-secondary-foreground text-end">{volume() + "%"}</Text>
       <Action id="trailer-close" flat iconOnly icon="close" label={t("common.close")} tap={p.close} />
     </View>
     <View class="bg-scrim items-center justify-center" style={{ height: viewerHeight(viewerWidth() < 340 ? 164 : 120) }}>
@@ -261,8 +263,8 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
           quality.set(value);
         }} />}
       {sources.length > 1 && <Action id="trailer-switch" tap={switchSource}
-        hint={t("details.switchSource") + " → " + target()}
-        label={small() ? "→ " + target() : t("details.switchSource") + " → " + target()} />}
+        hint={t("details.switchSource") + " " + switchLabel()}
+        label={small() ? switchLabel() : t("details.switchSource") + " " + switchLabel()} />}
       <Action id="trailer-copy" icon={p.copied === copyUrl() ? "check" : "copy"} iconOnly={small()} disabled={loading()}
         label={copyLabel()} tap={() => p.copy(copyUrl())} />
     </View>

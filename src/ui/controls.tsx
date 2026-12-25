@@ -94,7 +94,7 @@ export function Sheet(p: { title: string; close: () => void; closeId?: string; c
         width: Math.min(p.width ?? 560, windowSize().width - 2 * Math.max(compact() ? 8 : 16, safeArea().left, safeArea().right)),
         maxHeight: windowSize().height - 2 * Math.max(24, safeArea().top, safeArea().bottom),
       }}>
-    {p.open && <View class="flex-row items-center justify-between pr-3 py-3 border-b border-border" style={{ paddingLeft: compact() ? 12 : 24 }}>
+    {p.open && <View class="flex-row items-center justify-between pe-3 py-3 border-b border-border" style={{ paddingStart: compact() ? 12 : 24 }}>
       <Heading text={p.title} />
       <Action flat iconOnly icon="close" label={t("common.close")} tap={p.close} id={p.closeId ?? "close"} />
     </View>}

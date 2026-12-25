@@ -2,11 +2,18 @@ use nsh_core::prelude::*;
 use serde_json::Value;
 
 use crate::{
-    auth::text, backcompat::live_pages, index::timestamp, media::image_url, urls::ACHIEVEMENTS,
+    auth::text,
+    backcompat::{live_pages, live_request},
+    index::timestamp,
+    media::image_url,
+    urls::ACHIEVEMENTS,
+    xbox::xbox_json,
 };
 
 #[derive(JsObject)]
 pub struct Achievement {
+    id: Option<String>,
+    service_config_id: Option<String>,
     name: Option<String>,
     description: Option<String>,
     icon: Option<String>,
@@ -50,6 +57,10 @@ fn achievement(item: &Value) -> Result<Achievement, String> {
         .filter(|ms| unlocked && *ms > 0)
         .map(|ms| ms as f64);
     Ok(Achievement {
+        id: text(&item["id"])
+            .map(str::to_owned)
+            .or_else(|| item["id"].as_u64().map(|id| id.to_string())),
+        service_config_id: text(&item["serviceConfigId"]).map(str::to_owned),
         name,
         description,
         icon,
@@ -57,6 +68,29 @@ fn achievement(item: &Value) -> Result<Achievement, String> {
         unlocked,
         unlocked_at,
     })
+}
+
+pub(crate) async fn guide_name(
+    xuid: &str,
+    xbl: &str,
+    scid: &str,
+    id: &str,
+) -> Result<String, String> {
+    for key in [scid, id] {
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err("sync.incomplete".into());
+        }
+    }
+    let url = format!("{ACHIEVEMENTS}/users/xuid({xuid})/achievements/{scid}/{id}");
+    let data = xbox_json(live_request(url, xbl, "en-US")).await?;
+    let item = data.get("achievement").unwrap_or(&data["achievements"][0]);
+    text(&item["name"])
+        .map(str::to_owned)
+        .ok_or_else(|| "sync.incomplete".into())
 }
 
 pub(crate) async fn load(

@@ -2,7 +2,7 @@ import { Clipboard, token, computed, locale, signal, Scroll, Text, View } from "
 import { Bars, Collection, Personal, Ratings } from "../components/Reports";
 import { analyze, summaryText, type BacklogKey, type Summary } from "../services/report";
 import { t } from "nsh/i18n";
-import { HU, fmtMin, genreName, nf } from "../core/i18n.js";
+import { HU, dateS, fmtMin, fmtRatio, genreName, nf } from "../core/i18n.js";
 import { byId, index, state } from "../core/state";
 import { Action, Caption, Choice, Heading, Meter, pad, wide } from "../ui/controls";
 import { busy, preference } from "../store";
@@ -13,7 +13,7 @@ function Overview(p: { stats: () => Summary }) {
     label: byId().get(id)!.title, game: byId().get(id), value: minutes, text: fmtMin(minutes),
   })));
   const values = computed(() => stats().averages.map((avg, i) => ({
-    label: t((["sort.user", "sort.meta", "app.rating"] as const)[i]), value: avg ?? 0, text: avg == null ? "—" : nf(avg, 1) + " / 10",
+    label: t((["sort.user", "sort.meta", "app.rating"] as const)[i]), value: avg ?? 0, text: avg == null ? "—" : fmtRatio(nf(avg, 1), 10),
   })));
   const gaps = computed(() => stats().gaps.map(x => ({
     label: byId().get(x.id)!.title, game: byId().get(x.id), value: x.gap, text: nf(x.user, 1) + "  /  " + nf(x.meta, 1),
@@ -24,7 +24,7 @@ function Overview(p: { stats: () => Summary }) {
   const daily = () => state().settings.daily;
   const backlog = () => stats().backlogs[state().statsList as BacklogKey] ?? stats().backlogs.backlog;
   const days = () => Math.ceil(backlog().hours / Math.max(.5, daily()));
-  const finish = () => new Date(Date.now() + days() * 86400000).toLocaleDateString(locale(), { month: "short", year: "numeric" });
+  const finish = () => dateS(Date.now() + days() * 86400000, { month: "short", year: "numeric" });
   return <View class="gap-4" style={{ flexDirection: wide() ? "row" : "column" }}>
     <View class="gap-4" style={{ flex: wide() ? 1 : undefined }}>
       <View class="rounded-lg bg-card gap-4 p-5">
@@ -86,7 +86,7 @@ export function Stats() {
           <Caption text={t(label)} />
           <Text class="text-xl text-foreground font-semibold">
             {[stats().count, stats().played, stats().count - stats().played, fmtMin(stats().minutes) || "—",
-              stats().achievements ? stats().unlocked + " / " + stats().achievements : stats().unlocked][i]}
+              stats().achievements ? fmtRatio(stats().unlocked, stats().achievements) : stats().unlocked][i]}
           </Text>
         </View>)}
     </View>

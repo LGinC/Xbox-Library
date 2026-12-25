@@ -76,6 +76,8 @@
   "daily": "每天可玩时长",
   "data": "数据管理",
   "details.achievementComplete": "全成就",
+  "details.achievementGuide": "成就攻略",
+  "details.achievementGuideLabel": "在 TrueAchievements 查看“%{name}”的成就攻略",
   "details.achievementLocked": "未解锁",
   "details.achievementSecret": "隐藏成就",
   "details.achievementStats": "已解锁 %{earned} / %{total} 项成就 · %{points} / %{possible} G",

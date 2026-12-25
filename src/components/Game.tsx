@@ -10,14 +10,13 @@ import { Action, muted, primary } from "../ui/controls";
 export const hours = (v?: number | null) => v == null ? "—" : fmtH(v) + " " + HU();
 
 const languageNames: Record<string, string> = {
-  "zh-Hans": "简体中文", "zh-Hant": "繁體中文", az: "Azərbaycanca", cs: "Čeština", sk: "Slovenčina",
+  ...languages,
+  "zh-Hans": languages["zh-CN"], "zh-Hant": languages["zh-TW"], az: "Azərbaycanca", cs: "Čeština", sk: "Slovenčina",
   id: "Bahasa Indonesia", ms: "Bahasa Melayu", bs: "Bosanski", hr: "Hrvatski", sr: "Srpski",
   no: "Norsk", nb: "Bokmål", nn: "Nynorsk", da: "Dansk", sv: "Svenska", fi: "Suomi",
-  ja: "日本語", ko: "한국어", th: "ไทย", vi: "Tiếng Việt", hi: "हिन्दी", ar: "العربية", he: "עברית",
-  de: "Deutsch", fr: "Français", it: "Italiano", es: "Español", pt: "Português", nl: "Nederlands",
-  pl: "Polski", hu: "Magyar", ro: "Română", el: "Ελληνικά", ru: "Русский", uk: "Українська",
+  hi: "हिन्दी", he: "עברית", pt: "Português", nl: "Nederlands",
+  pl: "Polski", hu: "Magyar", ro: "Română", el: "Ελληνικά", uk: "Українська",
   bg: "Български", sl: "Slovenščina", et: "Eesti", lv: "Latviešu", lt: "Lietuvių", ca: "Català",
-  ...languages,
 };
 export const languageName = (tag: string) => languageNames[tag] ?? tag;
 

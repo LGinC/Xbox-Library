@@ -1,7 +1,7 @@
 import { computed, effect, Image, lifecycle, linkedSignal, locale, Scroll, signal, Text, View, wakeCount, windowSize } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
-import { fmtH, HU, nGames, nf } from "../core/i18n.js";
+import { dateS, fmtH, fmtRatio, HU, nGames, nf } from "../core/i18n.js";
 import { allAchievements, games, index, sameData, state, type Game } from "../core/state";
 import { details, preference, status, toggle } from "../store";
 import { Action, Caption, compact, Meter } from "../ui/controls";
@@ -15,7 +15,7 @@ const isOwned = (game: Game) => game.owned !== false;
 const good = (game: Game) => game.score?.status === "ok" && game.score.user != null && game.score.user >= 7.5;
 export const monthKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 const dayKey = (date: Date) => date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
-const monthName = (date: Date) => date.toLocaleDateString(locale(), { month: "long" });
+const monthName = (date: Date) => dateS(date, { month: "long" });
 
 /** Pick the same weighted suggestion throughout the day, with a deterministic sequence of alternatives. */
 export function dailyPick(all: readonly Game[], now = new Date(), offset = 0) {
@@ -92,8 +92,9 @@ function greeting(all: readonly Game[], now: Date, name?: string) {
   if (days != null && days <= 1) lines.push(t("home.streak"));
   if (backlog) lines.push(t(backlog === 1 ? "home.backlogOne" : "home.backlogMany", { count: backlog }));
   if (hour >= 22 || hour < 5) lines.push(t("home.lateNight"));
+  const separator = locale().startsWith("zh-") ? "，" : locale() === "ja" ? "、" : locale() === "ar" ? "، " : ", ";
   return {
-    title: t(key) + (name ? (locale() === "zh-CN" ? "，" : ", ") + name : "") + " " + emoji,
+    title: t(key) + (name ? separator + name : "") + " " + emoji,
     line: lines.length ? lines[dayKey(now) % lines.length] : "",
   };
 }
@@ -140,7 +141,7 @@ export function quickFacts(all: readonly Game[], now = new Date()) {
   const backlog = all.filter(g => isOwned(g) && !g.played && g.hours != null && g.hours > 0);
   if (backlog.length >= 5) {
     const total = backlog.reduce((n, g) => n + (g.hours ?? 0), 0);
-    const finish = new Date(now.getTime() + total / 2 * DAY).toLocaleDateString(locale(), { month: "long", year: "numeric" });
+    const finish = dateS(now.getTime() + total / 2 * DAY, { month: "long", year: "numeric" });
     facts.push(t("home.factBacklog", { date: finish }));
   }
   const complete = all.filter(game => allAchievements(game)).length;
@@ -297,7 +298,7 @@ export function Home() {
         <Scroll class="flex-1" contentClass="p-2 gap-1">
           <Text class="text-sm font-semibold text-primary">{t("goal.month", { month: monthName(clock()) })}</Text>
           <View class="flex-row items-center gap-2">
-            <Text class="text-xl font-semibold text-foreground">{done().length} / {goal()}</Text>
+            <Text class="text-xl font-semibold text-foreground">{fmtRatio(done().length, goal())}</Text>
             <View class="flex-1"><Meter fraction={done().length / goal()} /></View>
           </View>
           <Caption text={t("goal.explanation")} />

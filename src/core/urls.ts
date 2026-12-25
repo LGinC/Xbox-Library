@@ -5,6 +5,7 @@ const MC = "https://www.metacritic.com";
 const HLTB = "https://howlongtobeat.com";
 
 export const XBOX_STORE = "https://www.microsoft.com/store/productId/";
+export const TRUE_ACHIEVEMENTS = "https://www.trueachievements.com";
 export const MC_GAME = `${MC}/game/`;
 export const HLTB_SITE = `${HLTB}/`;
 

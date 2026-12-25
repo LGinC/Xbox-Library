@@ -24,13 +24,15 @@ fn quotes_localized_values_and_deduplicates_devices() {
 }
 
 #[test]
-fn turkish_uses_semicolon_decimal_comma_and_caller_order() {
+fn decimal_comma_locales_use_semicolons_and_caller_order() {
     let data = json!({"games":[{"id":"first","name":"First"},{"id":"second","name":"Second"}],"mc":{"first":{"status":"ok","user":8.5},"second":{"status":"ok","user":1.15}}});
     let rows = vec![json!({"id":"first"}), json!({"id":"second"})];
-    let result = csv(&data, &rows, &[1, 0], &labels("tr")).unwrap();
-    let lines = result.split("\r\n").collect::<Vec<_>>();
-    assert!(lines[1].starts_with("\"Second\";\"\";\"1,1\""));
-    assert!(lines[2].starts_with("\"First\";\"\";\"8,5\""));
+    for lang in ["de", "es", "fr", "it", "pt", "ru", "tr", "vi"] {
+        let result = csv(&data, &rows, &[1, 0], &labels(lang)).unwrap();
+        let lines = result.split("\r\n").collect::<Vec<_>>();
+        assert!(lines[1].starts_with("\"Second\";\"\";\"1,1\""));
+        assert!(lines[2].starts_with("\"First\";\"\";\"8,5\""));
+    }
 }
 
 #[test]
@@ -52,6 +54,7 @@ fn missing_statuses_and_invalid_indices_are_safe() {
     let result = csv(&data, &rows, &[0], &labels("en")).unwrap();
     assert!(!result.contains("Ignored"));
     assert!(!result.contains("not-a-date"));
+    assert!(csv(&data, &rows, &[0], &labels("unknown")).is_err());
     assert!(csv(&data, &rows, &[1], &labels("en")).is_err());
     assert!(csv(&data, &[] as &[Value], &[0], &labels("en")).is_err());
     assert!(csv(&data, &[json!({"id":"other"})], &[0], &labels("en")).is_err());

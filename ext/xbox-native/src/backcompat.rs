@@ -378,6 +378,16 @@ pub(crate) async fn titles(
     live_pages(&url, "titles", xbl, locale, page).await
 }
 
+pub(crate) fn live_request(url: String, xbl: &str, locale: &str) -> HttpRequest {
+    HttpRequest::get(url)
+        .header("Origin", PLAY)
+        .header("Referer", PLAY_REFERER)
+        .header("Authorization", xbl)
+        .header("Accept", "application/json")
+        .header("Accept-Language", locale)
+        .header("x-xbl-contract-version", "2")
+}
+
 pub(crate) async fn live_pages(
     base: &str,
     field: &str,
@@ -393,14 +403,7 @@ pub(crate) async fn live_pages(
         if let Some(token) = &token {
             url.push_str(&format!("&continuationToken={}", http::encode(token)));
         }
-        let request = HttpRequest::get(url)
-            .header("Origin", PLAY)
-            .header("Referer", PLAY_REFERER)
-            .header("Authorization", xbl)
-            .header("Accept", "application/json")
-            .header("Accept-Language", locale)
-            .header("x-xbl-contract-version", "2");
-        let response = xbox_json(request).await?;
+        let response = xbox_json(live_request(url, xbl, locale)).await?;
         let count = response[field].as_array().ok_or("sync.incomplete")?.len();
         total += count;
         token = next_page(&response, &mut tokens, count, total)?;

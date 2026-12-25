@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "nsh/test";
 import { Storage } from "nsh";
+import { availableLocales, t } from "nsh/i18n";
 import { Library } from "xbox-native";
 import { subscribe, state, positions, index, games, query } from "../src/core/state";
 import { csvLabels } from "../src/services/labels";
@@ -183,6 +184,19 @@ test("the CSV uses the visible ordering and translated labels, with formula-safe
   expect(csv().startsWith('\uFEFF"Oyun";"Metacritic adı"')).toBe(true);
   expect(csv().includes('"Track";"Game";"8,5"')).toBe(true);
   expect(csv().includes('"\'  @SUM(1,2)"')).toBe(true);
+});
+
+test("all interface languages survive backup and restore and export localized CSV headers", async () => {
+  await Library.restore(backup);
+  await subscribe();
+  for (const lang of availableLocales()) {
+    await Library.preference("lang", lang);
+    await Library.restore(await Library.backup());
+    expect(state().lang).toBe(lang);
+    const csv = index().csv(positions(), csvLabels());
+    expect(csv.startsWith('\uFEFF"' + t("export.columns.name", { locale: lang }) + '"')).toBe(true);
+    expect(csv.includes('"' + t("genres.action", { locale: lang }) + '"')).toBe(true);
+  }
 });
 
 test("clear preserves personal data while reset drops it", async () => {

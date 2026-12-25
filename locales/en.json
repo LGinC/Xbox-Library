@@ -76,6 +76,8 @@
   "daily": "Hours per day",
   "data": "Library data",
   "details.achievementComplete": "All achievements unlocked",
+  "details.achievementGuide": "Guide",
+  "details.achievementGuideLabel": "View %{name} achievement guide on TrueAchievements",
   "details.achievementLocked": "Locked",
   "details.achievementSecret": "Secret achievement",
   "details.achievementStats": "%{earned} / %{total} achievements · %{points} / %{possible} G",

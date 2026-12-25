@@ -2,7 +2,7 @@ import { cleanup, computed, locale, reduceMotion, signal, View } from "nsh";
 import { byId, filters, games, hasGames, index, query, sameData, state, stats } from "../core/state";
 import { t } from "nsh/i18n";
 import { Library, Xbox } from "xbox-native";
-import { fmtMin, genreName, HU, nf } from "../core/i18n.js";
+import { dateS, fmtMin, genreName, HU, nf } from "../core/i18n.js";
 import { Action, Caption, Choice, compact, Field, Heading, Toggle } from "../ui/controls";
 import { Cover, Extras, hours, Score } from "../components/Game";
 import { busy, clearCache, clearData, close, connect, details, download, languages, preference, resetFilters, restore, setLanguage, signOut, toggle, unhide, updateScores } from "../store";
@@ -129,7 +129,7 @@ export function Settings() {
   const libAt = computed(() => state().libAt);
   const fetchAt = computed(() => state().fetchAt);
   const minutes = computed(() => stats().minutes);
-  const stamp = (ms: number) => new Date(ms).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" });
+  const stamp = (ms: number) => dateS(ms, { dateStyle: "medium", timeStyle: "short" });
   return <View class="gap-4" testID="settings-panel">
     <View class={compact() ? "gap-1" : "flex-row justify-between items-center"}>
       <Caption text={t("settings.language")} />

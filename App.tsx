@@ -22,17 +22,17 @@ function Header() {
   return <View class="flex-row items-center border-b border-divider bg-header"
       style={{ paddingHorizontal: compact() ? 8 : pad(), gap: compact() ? 4 : 12, height: compact() ? 60 : 72 }}>
     {!compact() && <Image src={icon} class="size-8" />}
-    {branded() && <Text class="text-xl text-foreground font-bold mr-6">Xbox Library</Text>}
+    {branded() && <Text class="text-xl text-foreground font-bold me-6">Xbox Library</Text>}
     {([["library", "library"], ["stats", "views.stats"], ["orders", "views.orders"], ["dice", "pick.title"]] as const).map(([name, key]) => {
       const active = () => name === "library" ? libraryPage() : page() === name;
       const label = () => t(key);
       return <Button accessibilityLabel={label()} testID={name} selected={active()} disabled={name === "dice" && !hasGames()}
-          class="h-full justify-center hover:bg-muted disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring"
+          class="h-full shrink justify-center hover:bg-muted disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring"
           style={{ flex: compact() ? 1 : undefined, paddingHorizontal: compact() ? 2 : branded() ? 12 : 6 }}
           onPress={() => name === "dice" ? show("pick") : switchPage(name === "library" ? state().libraryView : name)}>
         <View class="items-center" style={{ flexDirection: compact() ? "column" : "row", gap: compact() ? 3 : 8 }}>
           <Icon name={name} color={active() ? primary : muted} />
-          <Text class="font-semibold line-clamp-1" style={{ fontSize: compact() ? 11 : 15, color: active() ? ink : muted }}>{label()}</Text>
+          <Text class="shrink font-semibold line-clamp-1" style={{ fontSize: compact() ? 11 : 15, color: active() ? ink : muted }}>{label()}</Text>
         </View>
         {active() && <View class="absolute bottom-0 left-2 right-2 h-[3px]" style={{ backgroundColor: edge }} />}
       </Button>;

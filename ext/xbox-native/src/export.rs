@@ -143,7 +143,7 @@ pub(crate) fn csv(
     let lang = labels
         .get("lang")
         .and_then(Value::as_str)
-        .filter(|lang| ["en", "tr", "zh-CN"].contains(lang))
+        .filter(|lang| crate::localize::region(lang).is_ok())
         .ok_or("Invalid CSV language")?;
     let yes = labels
         .get("yes")
@@ -161,8 +161,8 @@ pub(crate) fn csv(
         .get("genres")
         .and_then(Value::as_object)
         .ok_or("Missing genre labels")?;
-    let turkish = lang == "tr";
-    let separator = if turkish { ";" } else { "," };
+    let decimal_comma = matches!(lang, "de" | "es" | "fr" | "it" | "pt" | "ru" | "tr" | "vi");
+    let separator = if decimal_comma { ";" } else { "," };
     let mut lines = vec![
         headers
             .iter()
@@ -238,7 +238,7 @@ pub(crate) fn csv(
                 String::new()
             },
             if scored {
-                decimal(number(&mc["user"]), turkish)
+                decimal(number(&mc["user"]), decimal_comma)
             } else {
                 String::new()
             },
@@ -259,24 +259,24 @@ pub(crate) fn csv(
             },
             game_genres,
             if timed {
-                decimal(number(&hltb["main"]), turkish)
+                decimal(number(&hltb["main"]), decimal_comma)
             } else {
                 String::new()
             },
             if timed {
-                decimal(number(&hltb["plus"]), turkish)
+                decimal(number(&hltb["plus"]), decimal_comma)
             } else {
                 String::new()
             },
             if timed {
-                decimal(number(&hltb["full"]), turkish)
+                decimal(number(&hltb["full"]), decimal_comma)
             } else {
                 String::new()
             },
             if truthy(&game["minutes"]) {
                 decimal(
                     number(&game["minutes"]).map(|minutes| minutes / 60.0),
-                    turkish,
+                    decimal_comma,
                 )
             } else {
                 String::new()

@@ -1,4 +1,5 @@
 import { expect, open, test, type StubRequest } from "nsh/test";
+import { availableLocales, t } from "nsh/i18n";
 import { auth, owned, game, catalog, collections, orders, productId } from "./fixtures/xbox";
 
 const secondId = "9NBLGGH4R316";
@@ -218,13 +219,15 @@ test("the orders page is reachable with an empty library and mobile navigation s
 });
 
 test("the translated navigation fits on both sides of desktop layout changes", async () => {
-  for (const lang of ["en", "tr", "zh-CN"]) {
+  for (const lang of availableLocales()) {
     const library = JSON.stringify({ lang, games: [{ id: "m:halo", name: "Halo", source: "manual" }], settings: { online: false } });
     const app = await open("../App.tsx", { ...desktop, storage: { testLibrary: library } });
+    expect(app.accessibility("id:library")?.name).toBe(t("library", { locale: lang }));
     for (const width of [320, 640, 760, 940, 1160]) {
       await app.setViewport(width, 740);
       const box = app.layout("id:settings")!;
-      expect(box.x + box.width <= width + 1).toBe(true);
+      expect(box.x >= -1 && box.x + box.width <= width + 1).toBe(true);
+      expect(app.layout("id:library")!.x > box.x).toBe(lang === "ar");
     }
   }
 });

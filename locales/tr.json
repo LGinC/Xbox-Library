@@ -76,6 +76,8 @@
   "daily": "Günlük saat",
   "data": "Kitaplık verileri",
   "details.achievementComplete": "Tüm başarımlar açıldı",
+  "details.achievementGuide": "Rehber",
+  "details.achievementGuideLabel": "%{name} başarım rehberini TrueAchievements'ta görüntüle",
   "details.achievementLocked": "Kilitli",
   "details.achievementSecret": "Gizli başarım",
   "details.achievementStats": "%{earned} / %{total} başarım · %{points} / %{possible} G",

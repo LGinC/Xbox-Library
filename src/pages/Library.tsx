@@ -37,9 +37,9 @@ function Column(p: { sortKey: keyof typeof sortLabels; label: string; width?: nu
     preference("sort", { key: p.sortKey, dir: asc ? "asc" : "desc" });
   }
   return <Button testID={"sort-" + p.sortKey} onPress={sort} accessibilityLabel={p.label}
-      class="h-9 flex-row items-center gap-1 rounded hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring"
+      class="min-h-9 py-1 pe-1 flex-row items-center gap-1 rounded hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring"
       style={p.width ? { width: p.width } : { flex: 1 }}>
-    <Text class="shrink text-sm text-muted-foreground line-clamp-1">{p.label}</Text>
+    <Text class="shrink text-sm text-muted-foreground line-clamp-2">{p.label}</Text>
     {active() && <Text class="text-sm text-primary">{current().dir === "desc" ? "↓" : "↑"}</Text>}
   </Button>;
 }
@@ -58,7 +58,7 @@ function Item(p: { g: Game; grid: boolean; size: number }) {
     <Button accessibilityLabel={label()} testID={"game-" + p.g.id} onPress={() => details(p.g)}
         class="rounded-md gap-2 hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring">
       <Cover game={p.g} height={p.size} />
-      {p.g.supportedLanguage && <View class="absolute top-2 left-2">
+      {p.g.supportedLanguage && <View class="absolute top-2 start-2">
         <LanguageBadge id={"language-" + p.g.id} tag={p.g.supportedLanguage!} />
       </View>}
       <Text class="font-semibold text-base text-foreground line-clamp-1">{name()}</Text>
@@ -78,7 +78,7 @@ function Item(p: { g: Game; grid: boolean; size: number }) {
     <Button accessibilityLabel={label()} testID={"game-" + p.g.id} onPress={() => details(p.g)}
         class="flex-row items-center h-full flex-1 hover:bg-card rounded-md focus-visible:ring-2 focus-visible:ring-ring">
       <Cover game={p.g} height={50} width={62} />
-      <View class="flex-1 gap-1 pl-4 pr-3">
+      <View class="flex-1 gap-1 ps-4 pe-3">
         <Text class="text-[15px] font-semibold text-foreground line-clamp-1">{name()}{p.g.sus ? "  ≈" : ""}</Text>
         <View class="flex-row items-center gap-1.5">
           {p.g.supportedLanguage && <LanguageBadge id={"language-" + p.g.id} tag={p.g.supportedLanguage!} />}
@@ -96,7 +96,7 @@ function Item(p: { g: Game; grid: boolean; size: number }) {
         <Text class="text-sm text-foreground">{hours(p.g.hours)}</Text>
         {wide() && <Text class="text-xs text-muted-foreground">{hours(p.g.length?.full)}</Text>}
       </View>}
-      {wide() && <View class="w-[140px] pr-6 gap-2">
+      {wide() && <View class="w-[140px] pe-6 gap-2">
         <Text class="text-sm text-foreground">{fmtMin(p.g.minutes) || (p.g.played ? t("app.played") : t("app.notPlayed"))}</Text>
         {p.g.progress != null && <Meter fraction={p.g.progress! / 100} color={token("info")} />}
       </View>}
@@ -149,7 +149,7 @@ export function Library(p: { input: (ref: InputRef) => void }) {
     {wide() && windowSize().height >= 680 && <Home />}
     <View class={compact() ? "flex-row flex-wrap items-center gap-1 pt-3" : "flex-row items-center gap-1 py-3"}>
       {["all", "played", "unplayed", "later"].map((view, i) =>
-        <Action label={t((["views.all", "app.played", "app.notPlayed", "views.later"] as const)[i]) + "  " +
+        <Action label={t((["views.all", "overview.played", "overview.unplayed", "views.later"] as const)[i]) + "  " +
           [games().length, stats().played, games().length - stats().played, stats().later][i]}
           active={page() === view} flat tap={() => switchPage(view)} id={"tab-" + view} />)}
       {!compact() && <LayoutButtons />}

@@ -1,7 +1,7 @@
 import { Canvas, computed, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
-import { nf, fmtH, HU } from "../core/i18n.js";
+import { nf, fmtH, fmtRatio, HU } from "../core/i18n.js";
 import { sameData, type Game } from "../core/state";
 import { deviceName } from "../services/labels";
 import type { Report } from "../services/report";
@@ -71,7 +71,7 @@ export function Ratings(p: { data: Report }) {
             ctx.fill();
           }
         }} />
-        <View class="flex-row justify-between"><Caption text="0" /><Caption text={t("sort.meta") + "  →  100"} /></View>
+        <View class="flex-row justify-between" style={{ direction: "ltr" }}><Caption text="0" /><Caption text={t("sort.meta") + "  →  100"} /></View>
       </View> : <Caption text={t("noData")} />}
     </View>
     <Bars title={t("stats.scoreDistribution")} data={p.data.scores.map((value, i) => ({
@@ -155,9 +155,9 @@ export function Personal(p: { data: Report }) {
         {profile().traits.length > 0 && <Caption text={profile().traits.map(key => t(key)).join("  ·  ")} />}
         <Text class="text-sm text-foreground">{t("stats.level") + " " + profile().level + "  ·  " + nf(profile().xp) + " XP"}</Text>
         <Meter fraction={profile().progress} />
-        <Caption text={t("stats.gamerscore") + "  " + nf(p.data.gs) + " / " + nf(p.data.possible)} />
+        <Caption text={t("stats.gamerscore") + "  " + fmtRatio(nf(p.data.gs), nf(p.data.possible))} />
       </View>
-      <Bars title={t("stats.reportCard")} max={5} data={profile().grades.map(item => ({ label: t(item.key), value: item.grade, text: item.grade + " / 5" }))} />
+      <Bars title={t("stats.reportCard")} max={5} data={profile().grades.map(item => ({ label: t(item.key), value: item.grade, text: fmtRatio(item.grade, 5) }))} />
       {hasLater() && <LaterReport data={p.data} />}
       {picks().map(group => <View class="bg-card rounded-lg p-5 gap-3">
         <Heading text={t(group.key)} />

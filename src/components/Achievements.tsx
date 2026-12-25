@@ -1,11 +1,12 @@
-import { computed, Image, linkedSignal, List, locale, signal, Text, View, type Resource } from "nsh";
+import { cleanup, computed, Image, linkedSignal, List, locale, openUrl, signal, Text, View, type Resource } from "nsh";
 import { Button, Progress } from "nsh/base";
 import { t } from "nsh/i18n";
 import { Xbox, type Achievement } from "xbox-native";
 import { dateS, fmtPct, nf } from "../core/i18n.js";
 import { allAchievements, type Game } from "../core/state";
 import { storeImage } from "../core/urls";
-import { busy, connect } from "../store";
+import { achievementGuide } from "../services/achievementGuide";
+import { attempt, busy, connect } from "../store";
 import { Action, Caption, compact, Icon, primary, Sheet } from "../ui/controls";
 import mythic from "../../assets/icons/mythic.svg";
 
@@ -29,22 +30,34 @@ function AchievementIcon(p: { item: Achievement; index: number }) {
   </View>;
 }
 
-function AchievementList(p: { titleId?: string; items: Resource<Achievement[]> }) {
+function AchievementList(p: { game: Game; items: Resource<Achievement[]> }) {
   const items = p.items;
+  const opening = signal(-1);
+  const request = new AbortController();
+  cleanup(() => request.abort());
+  async function guide(item: Achievement, index: number) {
+    if (opening() !== -1) return;
+    opening.set(index);
+    await attempt(async () => {
+      const url = await achievementGuide(p.game.name, item, locale(), request.signal);
+      if (!request.signal.aborted) await openUrl(url);
+    });
+    opening.set(-1);
+  }
   const signedOut = () => {
     const error = items.error();
     return (error instanceof Error ? error.message : error) === "auth.expired";
   };
   return <View class="gap-3">
-    {!p.titleId || signedOut() ? <View class="items-start gap-3">
-      <Caption text={t(p.titleId ? "details.achievementsSignIn" : "details.achievementsNoTitle")} />
-      <Action id="achievements-connect" label={t(p.titleId ? "setup.connect" : "library.refreshXbox")}
+    {!p.game.titleId || signedOut() ? <View class="items-start gap-3">
+      <Caption text={t(p.game.titleId ? "details.achievementsSignIn" : "details.achievementsNoTitle")} />
+      <Action id="achievements-connect" label={t(p.game.titleId ? "setup.connect" : "library.refreshXbox")}
         icon="sync" disabled={!!busy()} tap={connect} />
     </View> : items.loading() ? <Caption text={t("details.achievementsLoading")} /> :
       items.error() ? <View class="items-start gap-3">
         <Text role="alert" class="text-sm text-destructive">{t("details.achievementsFailed")}</Text>
         <Action id="achievements-retry" label={t("details.retry")} tap={() => items.refetch()} />
-      </View> : items()?.length ? <List viewport="parent" each={items()!} estimatedItemSize={92}>
+      </View> : items()?.length ? <List viewport="parent" each={items()!} estimatedItemSize={108}>
         {(item, index) => <View class="flex-row items-center gap-3 py-3 border-t border-border">
           <AchievementIcon item={item()} index={index()} />
           <View class="flex-1 gap-1">
@@ -55,10 +68,16 @@ function AchievementList(p: { titleId?: string; items: Resource<Achievement[]> }
             {!!item().description && <Text class="text-sm text-secondary-foreground">{item().description}</Text>}
             <View class="flex-row items-center gap-1">
               {item().unlocked && <Icon name="check" size={15} color={primary} />}
-              <Text class={item().unlocked ? "text-xs text-primary" : "text-xs text-muted-foreground"}>
+              <Text class={item().unlocked ? "flex-1 text-xs text-primary" : "flex-1 text-xs text-muted-foreground"}>
                 {t(item().unlocked ? "details.achievementUnlocked" : "details.achievementLocked")}
                 {item().unlockedAt ? "  ·  " + dateS(item().unlockedAt) : ""}
               </Text>
+              <Button testID={"achievement-guide-" + index()} disabled={opening() !== -1}
+                  accessibilityLabel={t("details.achievementGuideLabel", { name: item().name ?? t("details.achievementSecret") })}
+                  class="h-8 px-2 rounded-md items-center justify-center bg-secondary hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                  onPress={() => guide(item(), index())}>
+                <Text class="text-xs font-semibold text-primary">{t("details.achievementGuide")}{opening() === index() ? " …" : " ↗"}</Text>
+              </Button>
             </View>
           </View>
         </View>}
@@ -111,7 +130,7 @@ export function Achievements(p: { game: Game }) {
         {!!summary().stats && <Text class="text-sm text-muted-foreground"
           style={summary().complete ? { color: "#c0e7d5" } : undefined}>{summary().stats}</Text>}
       </View>
-      <Text class="text-lg text-muted-foreground">›</Text>
+      <Text class="text-lg text-muted-foreground rtl:-scale-x-100" style={{ writingDirection: "ltr" }}>›</Text>
     </Button>
     {open() && <Sheet open title={t("app.achievements")} close={() => open.set(false)} closeId="achievements-close">
       <View class="flex-row items-center gap-3">
@@ -121,7 +140,7 @@ export function Achievements(p: { game: Game }) {
           {!!summary().stats && <Caption text={summary().stats} />}
         </View>
       </View>
-      <AchievementList titleId={p.game.titleId} items={items} />
+      <AchievementList game={p.game} items={items} />
     </Sheet>}
   </>;
 }

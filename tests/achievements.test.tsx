@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { guideLink } from "../src/services/achievementGuide";
 import { auth, owned, titleHistory, token } from "./fixtures/xbox";
 
 const desktop = { width: 1050, height: 760 };
@@ -152,6 +153,71 @@ test("achievement details load only on click, page using the live ticket and con
   await next.waitFor("Xbox has no achievement details for this game.");
   expect(next.requests().filter(r => r.body?.includes("grant_type=refresh_token")).length).toBe(1);
   expect(next.requests().some(r => r.url.includes("devicecode"))).toBe(false);
+});
+
+const ta = "https://www.trueachievements.com";
+const row = (game: string, path: string, name: string) =>
+  '<tr><td><a href="/game/test/achievements">' + game + '</a></td><td><a href="' + path + '">' + name + '</a></td></tr>';
+
+test("guide links require a unique matching game and achievement on TrueAchievements", () => {
+  const first = row("Race™", "/a123/first-lap-achievement", "<span>First &amp; Last</span>");
+  const other = row("Race 2", "/a456/first-lap-achievement", "First &amp; Last");
+  expect(guideLink(other + first, "Race", "First & Last")).toBe(ta + "/a123/first-lap-achievement");
+  expect(guideLink(first, "Race", "First")).toBe(undefined);
+  expect(guideLink(first + row("Race", "/a789/another-achievement", "First &amp; Last"), "Race", "First & Last")).toBe(undefined);
+  expect(guideLink(row("Race", "https://example.org/a123/other-achievement", "Other"), "Race", "Other")).toBe(undefined);
+});
+
+test("guides resolve English names on demand without disclosing credentials or revealing secrets in the list", async () => {
+  const serviceConfigId = "b5dd9daf-0000-0000-0000-000000000000";
+  const app = await open("../App.tsx", {
+    platform: "android", width: 360, height: 740, storage: storage([], "zh-CN"),
+    network: {
+      ...auth, ...owned, [titleHistory]: history,
+      [route]: request => {
+        if (request.url.endsWith("/" + serviceConfigId + "/1")) return { body: { achievement: { id: "1", name: "First & Last" } } };
+        if (request.url.endsWith("/" + serviceConfigId + "/2")) return { body: { achievement: { id: "2", name: "Secret race" } } };
+        return { body: { achievements: [
+          { id: "1", serviceConfigId, name: "首场胜利", progressState: "Achieved", rewards: [{ type: "Gamerscore", value: "10" }] },
+          { id: 2, serviceConfigId, name: "隐藏内容", isSecret: true, progressState: "NotStarted" },
+          { id: "3", name: "Last lap", progressState: "InProgress" },
+        ] } };
+      },
+      ["GET " + ta + "/*"]: request => request.url.includes("First")
+        ? { body: row("Another game", "/a987/other-achievement", "First &amp; Last") +
+            row("Race", "/a123/first-last-achievement", "First &amp; Last") }
+        : { status: 403, delay: request.url.includes("Last%20lap") ? 400 : 0 },
+    },
+  });
+  await app.press("连接 Xbox");
+  await app.waitFor("id:game-t:42");
+  await app.press("id:game-t:42");
+  await app.press("id:details-achievements");
+  await app.waitFor("id:achievement-guide-0");
+  const lookups = () => app.requests().filter(r => r.url.startsWith(ta));
+  expect(lookups().length).toBe(0);
+  expect(app.requests().some(r => r.url.includes(serviceConfigId))).toBe(false);
+  expect(app.accessibility("id:achievement-guide-1")?.name).toContain("隐藏成就");
+  expect(app.shows("id:achievement-guide-2")).toBe(true);
+  const button = app.layout("id:achievement-guide-0")!;
+  expect(button.x + button.width <= 360).toBe(true);
+  await app.press("id:achievement-guide-0");
+  await app.waitUntil(() => app.openedUrls().length === 1);
+  expect(app.openedUrls()[0]).toBe(ta + "/a123/first-last-achievement");
+  expect(lookups()[0].url).toBe(ta + "/xbox-achievements.aspx?startswith=First%20%26%20Last&gamerscore=10");
+  const xbox = app.requests().find(r => r.url.endsWith("/" + serviceConfigId + "/1"))!;
+  expect(Object.values(xbox.headers)).toContain("en-US");
+  await app.press("id:achievement-guide-1");
+  await app.waitUntil(() => app.openedUrls().length === 2);
+  expect(app.openedUrls()[1]).toBe(ta + "/xbox-achievements.aspx?startswith=Secret%20race#:~:text=Race");
+  expect(app.shows("隐藏内容") || app.shows("Secret race")).toBe(false);
+  expect(lookups().every(r => !Object.keys(r.headers).some(k => k.toLowerCase() === "authorization"))).toBe(true);
+  expect(app.shows("id:achievements-close")).toBe(true);
+  await app.press("id:achievement-guide-2");
+  await app.waitUntil(() => lookups().length === 3);
+  await app.press("id:achievements-close");
+  await app.wait(500);
+  expect(app.openedUrls().length).toBe(2);
 });
 
 test("a signed-out library keeps its progress and does not start device sign-in when opening achievements", async () => {

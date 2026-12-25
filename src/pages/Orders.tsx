@@ -25,8 +25,8 @@ function Receipt(p: { order: Order }) {
       <View class="flex-row flex-wrap items-center gap-3 py-3">
         <Text class="text-sm font-semibold text-foreground">{p.order.orderDate == null ? t("orders.undated") : dateS(p.order.orderDate)}</Text>
         <Text class={p.order.orderState === "Purchased" ? "text-sm font-semibold text-primary" : "text-sm text-muted-foreground"}
-          style={{ marginLeft: total() ? undefined : "auto" }}>{status(p.order.orderState)}</Text>
-        {!!total() && <Text class="ml-auto text-right text-sm font-semibold text-foreground">{total()}</Text>}
+          style={{ marginStart: total() ? undefined : "auto" }}>{status(p.order.orderState)}</Text>
+        {!!total() && <Text class="ms-auto text-end text-sm font-semibold text-foreground">{total()}</Text>}
       </View>
       {p.order.orderLineItems.map(item => {
         const price = receiptAmounts(item, p.order.currencyCode);
@@ -37,7 +37,7 @@ function Receipt(p: { order: Order }) {
           <View class="flex-row flex-wrap items-center gap-2">
             <Text class="text-base font-semibold text-foreground">{name}</Text>
             {!!price && (p.order.orderLineItems.length > 1 || price !== total()) &&
-              <Text class="ml-auto text-right text-sm text-foreground">{price}</Text>}
+              <Text class="ms-auto text-end text-sm text-foreground">{price}</Text>}
           </View>
           <View class="flex-row flex-wrap items-center justify-between gap-2">
             <Caption text={[item.title && item.productId, item.skuId && "SKU " + item.skuId].filter(Boolean).join("  ·  ")} />

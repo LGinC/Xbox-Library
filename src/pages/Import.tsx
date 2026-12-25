@@ -26,7 +26,7 @@ export function Connect() {
   return <View class="gap-4">
     <Caption text={t("accountHelp")} />
     <View class="rounded-xl bg-muted items-center py-5">
-      <Text role="status" testID="device-code" class="text-foreground font-bold" style={{ fontSize: 32 }}>{deviceCode()}</Text>
+      <Text role="status" testID="device-code" class="text-foreground font-bold" style={{ fontSize: 32, writingDirection: "ltr" }}>{deviceCode()}</Text>
     </View>
     <Action id="open-microsoft" primary label="microsoft.com/link" tap={() => attempt(() => openUrl(SIGN_IN))} />
     <Caption text={t("auth.waiting")} />
@@ -37,7 +37,7 @@ export function Welcome() {
   return <Scroll class="flex-1" contentStyle={{ paddingHorizontal: pad(), paddingTop: compact() ? 16 : 30, paddingBottom: 32 }}>
     <View class="w-full self-center" style={{ maxWidth: 1260, gap: compact() ? 20 : 32 }}>
       <View class="rounded-xl overflow-hidden bg-banner justify-center" style={{ height: compact() ? undefined : wide() ? 264 : 206 }}>
-        <Image src={lookout} class={compact() ? "w-full h-28" : "absolute inset-0 w-full h-full"}
+        <Image src={lookout} class={compact() ? "w-full h-28" : "absolute inset-0 w-full h-full rtl:-scale-x-100"}
           style={{ objectFit: "cover", objectPosition: compact() ? "76% 50%" : "38% 50%" }} />
         <View class="items-start gap-3" style={{ paddingHorizontal: compact() ? 16 : wide() ? 38 : 22, paddingVertical: compact() ? 16 : 0, maxWidth: compact() ? "100%" : "44%" }}>
           <Text role="header" class="font-bold text-foreground" style={{ fontSize: wide() ? 34 : 24 }}>{t("welcome")}</Text>

@@ -12,8 +12,6 @@ permissions:
 jobs:
   ci:
     runs-on: windows-2025
-    outputs:
-      cargo-key: ${{ steps.cargo.outputs.key }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,25 +23,26 @@ jobs:
         uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
         with:
           version: '0.10.1'
-      - name: Configure Cargo for CI
-        id: cargo
+      - &cargo
+        name: Configure Cargo
+        shell: pwsh
         run: |
-          "CARGO_BUILD_JOBS=$env:NUMBER_OF_PROCESSORS" >> $env:GITHUB_ENV
-          "key=cargo-${{ runner.os }}-${{ runner.arch }}-$(rustc -V)-${{ hashFiles('ext/xbox-native/Cargo.lock', 'nsh.lock') }}" >> $env:GITHUB_OUTPUT
+          "CARGO_BUILD_JOBS=$([Environment]::ProcessorCount)" >> $env:GITHUB_ENV
+          "RUSTC_VERSION=$(rustc -V)" >> $env:GITHUB_ENV
           # NSH normally compiles the headless runner's dependencies at opt-level 3.
           New-Item -ItemType Directory -Force .cargo
           Add-Content .cargo/config.toml '[profile.dev.package."*"]', 'opt-level = 0', 'debug = false'
       - name: Cache Cargo dependencies and build output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: &cargo-paths |
+        with: &cargo-cache
+          path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             ~/.cargo/targets/nsh-0.10
             .nsh/rust-describe/Cargo.lock
             .nsh/rust/Cargo.lock
-          key: ${{ steps.cargo.outputs.key }}
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTC_VERSION }}-${{ hashFiles('ext/xbox-native/Cargo.lock', 'nsh.lock') }}
       - name: Build
         run: ./scripts/nsh.ps1 build
       - name: Check TypeScript and native declarations
@@ -54,38 +53,36 @@ jobs:
         run: ./scripts/nsh.ps1 test
 
   package:
-    needs: ci
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref_type == 'tag'
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { target: windows, os: windows-2025 }
           - { target: linux, os: ubuntu-24.04 }
-          - { target: macos, os: macos-15 }
-          - { target: ios, os: macos-15 }
-          - { target: android, os: ubuntu-24.04 }
+          - { target: macos, os: macos-26-intel, rust: aarch64-apple-darwin }
+          - { target: ios, os: macos-26-intel, rust: aarch64-apple-ios }
+          - { target: android, os: ubuntu-24.04, rust: aarch64-linux-android }
     runs-on: ${{ matrix.os }}
     steps:
       - *checkout
       - *nsh
-      - name: Reuse the Windows build cache
+      - *cargo
+      - name: Restore the Windows Cargo cache
         if: matrix.target == 'windows'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: *cargo-paths
-          key: ${{ needs.ci.outputs.cargo-key }}
+        with: *cargo-cache
+      - name: Add Rust target
+        if: matrix.rust
+        run: rustup target add ${{ matrix.rust }}
       - name: Install Linux build dependencies
         if: matrix.target == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev
-      - name: Add Intel target for the universal macOS app
-        if: matrix.target == 'macos'
-        run: rustup target add x86_64-apple-darwin
       - name: Set up Android ARM64
         if: matrix.target == 'android'
         run: |
-          rustup target add aarch64-linux-android
           ndk=29.0.14206865
           if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ||
                 ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ||
@@ -93,9 +90,6 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;$ndk"
           fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
-      - name: Set up iOS ARM64
-        if: matrix.target == 'ios'
-        run: rustup target add aarch64-apple-ios
       - name: Package ${{ matrix.target }}
         shell: pwsh
         env:
@@ -123,14 +117,22 @@ jobs:
           switch ($target) {
             'windows' { Copy-Item 'dist/Xbox Library.zip' release/Xbox-Library-windows-x64.zip }
             'linux'   { Copy-Item 'dist/Xbox Library.tar.gz' release/Xbox-Library-linux-x64.tar.gz }
-            'macos'   { ditto -c -k --keepParent 'dist/Xbox Library.app' release/Xbox-Library-macos-universal.zip }
+            'macos'   { Copy-Item 'dist/Xbox Library.dmg' release/Xbox-Library-macos-universal.dmg }
             'ios'     { ditto -c -k --keepParent 'dist/ios/Xbox Library.app' release/Xbox-Library-ios-arm64-unsigned.zip }
             'android' {
               $signature = $env:ANDROID_KEYSTORE_BASE64 ? 'release' : 'debug'
               Copy-Item 'dist/android/Xbox Library.apk' "release/Xbox-Library-android-arm64-$signature.apk"
-              Copy-Item 'LICENSE*' release/
             }
           }
+      - name: Check macOS disk image
+        if: matrix.target == 'macos'
+        run: |
+          mount_dir=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" release/Xbox-Library-macos-universal.dmg
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          test "$(readlink "$mount_dir/Applications")" = /Applications
+          test -f "$mount_dir/LICENSE"
+          codesign --verify --strict "$mount_dir/Xbox Library.app"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.target }}
@@ -140,24 +142,32 @@ jobs:
           retention-days: 3
 
   release:
-    needs: package
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ci, package]
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.ci.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - *checkout
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: package-*
           merge-multiple: true
           path: release
       - name: Publish GitHub Release
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          packages=(release/Xbox-Library-*)
-          test "${#packages[@]}" -eq 5
-          test -f release/LICENSE
-          gh release create "$GITHUB_REF_NAME" "${packages[@]}" release/LICENSE* \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            --notes 'macOS uses ad hoc signing. The iOS app needs signing before installation. Android APKs marked debug use a temporary test key.'
+          $tag = $env:GITHUB_REF_NAME
+          $files = @(Get-ChildItem 'release/Xbox-Library-*' -File)
+          if (!$files) { throw 'No packages to publish.' }
+          $files += Get-Item LICENSE
+          $existing = gh release view $tag --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -eq 0) {
+            $missing = $files | Where-Object { $_.Name -notin $existing }
+            if ($missing) { gh release upload $tag $missing.FullName }
+          } else {
+            gh release create $tag $files.FullName --verify-tag --generate-notes `
+              --notes 'macOS uses ad hoc signing. The iOS app needs signing before installation. Android APKs marked debug use a temporary test key.'
+          }

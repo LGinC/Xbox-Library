@@ -76,6 +76,7 @@ test("collection paging includes history-only games and an incomplete refresh ke
   });
   await app.press("连接 Xbox");
   await app.waitFor("极限竞速");
+  await app.waitUntil(() => !app.shows("id:sync-progress"));
   const requests = (host: string) => app.requests().filter(request => request.url.includes(host));
   const [first, next] = requests("collections.mp.microsoft.com");
   const body = {
