@@ -12,7 +12,7 @@ use crate::{
     matching::{clean_title, normalize},
     sync::{SyncProgress, report},
     urls::{PLAY, PLAY_REFERER, USERSTATS_BATCH},
-    xbox::xbox_json,
+    xbox::{product_id, xbox_json},
 };
 
 pub(crate) fn title_id(value: &Value) -> Option<String> {
@@ -50,7 +50,7 @@ pub(crate) fn game(title: &Value) -> Option<Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|a| text(&a["ProductId"]).map(str::to_ascii_uppercase))
+        .filter_map(|a| product_id(&a["ProductId"]).ok())
         .collect();
     Some(json!({
         "titleId":id,"name":name, "products":products, "type":title["type"],
@@ -150,6 +150,9 @@ pub(crate) fn merge(
             }
             game.as_object_mut().unwrap().append(fields);
         } else if item["type"] == "Game" || !EXTRA.is_match(item["name"].as_str().unwrap()) {
+            if let Some(product) = products.get(0) {
+                item["productId"] = product.clone();
+            }
             item["id"] = json!(id);
             item["owned"] = json!(false);
             item["source"] = json!("xbox");

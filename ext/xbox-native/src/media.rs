@@ -2,9 +2,11 @@ use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::database::Store;
-use crate::library;
-use crate::xbox::{catalog_products, locale_parts, localized_property};
+use crate::database::{Patch, Store};
+use crate::xbox::{
+    catalog_products, garbled, locale_parts, localized_description, localized_property,
+};
+use crate::{library, localize, xbox};
 
 #[derive(JsObject, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,25 +64,14 @@ pub(crate) fn image_url(url: &str) -> Option<String> {
 }
 
 fn trailer_url(value: &Value) -> Option<String> {
-    let url = https(
+    https(
         value.as_str()?,
         &[
             "cdn.trailers.xboxservices.com",
             "cdn-dynmedia-1.microsoft.com",
             "xbox-mbr.xboxlive.com",
         ],
-    )?;
-    // The Xbox store serves older Dynamic Media manifests through its trailer CDN.
-    if let Some(path) =
-        url.strip_prefix("https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/")
-        && let Some(file) = path.split('?').next()
-        && (file.ends_with(".m3u8") || file.ends_with(".mpd"))
-    {
-        return Some(format!(
-            "https://cdn.trailers.xboxservices.com/trailers/00000000-0000-0000-0000-000000000000/is/content/microsoftassets/{path}"
-        ));
-    }
-    Some(url)
+    )
 }
 
 fn items(value: &Value) -> impl Iterator<Item = &Value> {
@@ -112,17 +103,12 @@ fn website(value: &Value) -> Option<String> {
     Some(url.into())
 }
 
-fn read(media: &mut StoreMedia, property: &Value) {
+fn read(media: &mut StoreMedia, property: &Value, description: Option<&str>) {
     if media.website.is_none() {
         media.website = website(&property["PublisherWebsiteUri"]);
     }
     if media.description.is_empty() {
-        media.description = ["ProductDescription", "ShortDescription"]
-            .into_iter()
-            .filter_map(|field| property[field].as_str().map(str::trim))
-            .find(|text| !text.is_empty())
-            .unwrap_or_default()
-            .replace("\r\n", "\n");
+        media.description = description.unwrap_or_default().trim().replace("\r\n", "\n");
     }
     if media.screenshots.is_empty() {
         for image in items(&property["Images"]) {
@@ -282,24 +268,43 @@ fn parse(product: &Value, locale: &str) -> StoreMedia {
         if let Some(target) = locale_parts(language)
             && let Some(property) = localized_property(properties, language, &target)
         {
-            read(&mut media, property);
+            read(
+                &mut media,
+                property,
+                localized_description(properties, property, &target),
+            );
         }
     }
     if let Some(property) = properties
         .iter()
         .find(|p| p["Language"].is_null() || p["Language"] == "neutral")
     {
-        read(&mut media, property);
+        read(
+            &mut media,
+            property,
+            crate::xbox::description(property).filter(|s| !garbled(s)),
+        );
     }
     media
 }
 
 const WEEK: i64 = 7 * 86_400_000;
-const MEDIA_VERSION: u8 = 2;
+// Version 2 cached rewritten Xbox CDN URLs and lost the original trailer addresses.
+const MEDIA_VERSION: u8 = 3;
 
 // Older entries remain usable offline while the catalog refreshes.
 #[derive(Deserialize)]
 struct CachedMedia(i64, StoreMedia, #[serde(default)] u8);
+
+fn decode(bytes: &[u8]) -> Option<CachedMedia> {
+    let CachedMedia(saved, mut media, version) = serde_json::from_slice(bytes).ok()?;
+    if garbled(&media.description) {
+        media.description.clear();
+        // Refresh damaged entries immediately, keeping usable media for offline viewing.
+        return (!empty(&media)).then_some(CachedMedia(saved, media, 0));
+    }
+    Some(CachedMedia(saved, media, version))
+}
 
 pub(crate) fn saved_at(bytes: &[u8]) -> i64 {
     serde_json::from_slice::<CachedMedia>(bytes).map_or(0, |entry| entry.0)
@@ -347,7 +352,7 @@ async fn cached(
     Ok(store
         .media(id.to_owned(), locale.to_owned(), viewed)
         .await?
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok()))
+        .and_then(|bytes| decode(&bytes)))
 }
 
 pub(crate) async fn remember(products: &[Value], locale: &str, request: u64) -> Result<(), String> {
@@ -379,6 +384,63 @@ pub(crate) async fn remember(products: &[Value], locale: &str, request: u64) -> 
 
 fn encode(now: i64, media: &StoreMedia) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&(now, media, MEDIA_VERSION)).map_err(|_| "storage.failed".into())
+}
+
+pub(crate) async fn refresh(id: &str) -> Result<StoreMedia, String> {
+    let request = generation();
+    let (revision, lang, record) = library::read(|index| {
+        let (i, _) = index.get(id)?;
+        Some((
+            index.library_revision,
+            index.meta["lang"].as_str()?.to_owned(),
+            index.records[i].clone(),
+        ))
+    })
+    .flatten()
+    .ok_or("sync.incomplete")?;
+    let locale = localize::region(&lang)?;
+    let product = xbox::refresh_product(&record.game, locale).await?;
+    let product_id = xbox::product_id(&product["ProductId"])?;
+    let entry = xbox::parse_catalog(std::slice::from_ref(&product), locale)?
+        .remove(&product_id)
+        .ok_or("sync.incomplete")?;
+    let mut media = parse(&product, locale);
+    if empty(&media)
+        && entry["name"].is_null()
+        && entry["img"].is_null()
+        && crate::merge::metadata(&entry).next().is_none()
+    {
+        return Err("sync.incomplete".into());
+    }
+
+    let write = library::lock().await;
+    let (i, mut game) = library::read(|index| {
+        let (i, record) = index.get(id)?;
+        (index.library_revision == revision
+            && index.meta["lang"] == lang
+            && generation() == request)
+            .then(|| (i, record.game.clone()))
+    })
+    .flatten()
+    .ok_or("sync.stopped")?;
+    if without_localized_media(&media)
+        && let Some(CachedMedia(_, previous, _)) =
+            cached(&Store::current()?, &product_id, locale, None).await?
+    {
+        if empty(&media) {
+            media = previous;
+        } else {
+            keep_localized_media(&mut media, previous);
+        }
+    }
+    game["productId"] = Value::String(product_id.clone());
+    localize::refresh_game(&mut game, &lang, &entry);
+    let now = nsh_core::time::unix_ms() as i64;
+    let mut patch = Patch::default();
+    patch.translations.insert(i, game);
+    patch.media = Some((product_id, locale.to_owned(), encode(now, &media)?, now));
+    library::apply(write, patch).await?;
+    Ok(media)
 }
 
 pub(crate) async fn load(id: String, locale: &str) -> Result<StoreMedia, String> {

@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn damaged_store_names_use_cached_translations_while_refreshing() {
+    let mut game = json!({"name":"Game","source":"xbox","localized":{
+        "zh-CN":{"name":"G�me","nameVerified":true}, "zh-TW":{"name":"遊戲"}
+    }});
+    assert_eq!(display_name(&game, "zh-CN"), "遊戲");
+    game["localized"]["zh-TW"]["name"] = json!("?????");
+    assert_eq!(display_name(&game, "zh-CN"), "Game");
+    game["source"] = json!("manual");
+    assert_eq!(display_name(&game, "zh-CN"), "G�me");
+}
+
+#[test]
+fn refreshing_english_preserves_other_locales_and_uses_product_languages() {
+    let mut game = json!({"name":"Old","developer":"Studio","skuIds":["A"],
+        "localized":{"zh-CN":{"name":"旧译名"}},"supportedLanguages":["tr"]});
+    refresh_game(
+        &mut game,
+        "en",
+        &json!({
+            "name":"New", "img":"new-cover", "developer":null, "publisher":"Label",
+            "supportedLanguages":["en","fr"],"skuLanguages":{"A":["en"],"B":["fr"]}
+        }),
+    );
+    assert_eq!(game["name"], "New");
+    assert_eq!(game["img"], "new-cover");
+    assert_eq!(game["developer"], "Studio");
+    assert_eq!(game["publisher"], "Label");
+    assert_eq!(game["localized"]["zh-CN"]["name"], "旧译名");
+    assert_eq!(game["supportedLanguages"], json!(["en", "fr"]));
+}
+
+#[test]
 fn selects_uncached_xbox_games_and_refreshes_when_forced() {
     let snapshot = GameIndex::build(json!({"games":[
         {"id":"store","source":"xbox","productId":"p1"},

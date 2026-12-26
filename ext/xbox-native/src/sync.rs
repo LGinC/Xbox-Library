@@ -272,6 +272,11 @@ impl Xbox {
         crate::media::load(product_id, localize::region(&lang)?).await
     }
 
+    /// Bypass the Store cache and update only the selected game.
+    pub async fn refresh_store(id: String) -> Result<crate::media::StoreMedia, String> {
+        crate::media::refresh(&id).await
+    }
+
     /// Resolve product titles in the selected language.
     pub async fn localize(force: bool, progress: Callback<SyncProgress>) -> Result<String, String> {
         let lang = library::read(|index| index.meta["lang"].clone()).unwrap_or_default();
@@ -434,6 +439,13 @@ fn combine(
             });
         let hidden = patch["hidden"].get_mut(id);
         if let Some(previous) = previous {
+            if game["productId"].is_null()
+                && id.starts_with("t:")
+                && previous["id"] == id
+                && previous["productId"].is_string()
+            {
+                game["productId"] = previous["productId"].clone();
+            }
             if let Some(localized) = previous.get("localized") {
                 game["localized"] = localized.clone();
             }

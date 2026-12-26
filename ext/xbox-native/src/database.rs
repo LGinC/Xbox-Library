@@ -20,6 +20,7 @@ const MAPS: &[&str] = &["marks", "hidden", "overrides", "mc", "hltb"];
 #[derive(Default)]
 pub(crate) struct Patch {
     pub translations: BTreeMap<usize, Value>,
+    pub media: Option<(String, String, Vec<u8>, i64)>,
     pub fields: BTreeMap<(&'static str, String), Option<Value>>,
     pub meta: serde_json::Map<String, Value>,
 }
@@ -54,6 +55,11 @@ fn apply(db: &Database, patch: &Patch) -> Result<()> {
             for (&i, game) in &patch.translations {
                 lists.insert(("games", i as u64), serde_json::to_vec(game)?.as_slice())?;
             }
+        }
+        if let Some((id, locale, bytes, now)) = &patch.media {
+            let key = (id.as_str(), locale.as_str());
+            tx.open_table(MEDIA)?.insert(key, bytes.as_slice())?;
+            tx.open_table(MEDIA_USED)?.insert(key, *now)?;
         }
     }
     tx.commit()?;

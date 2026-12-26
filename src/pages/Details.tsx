@@ -156,6 +156,21 @@ export function Details() {
   const productId = computed(() => g().productId);
   const lang = computed(() => state().lang);
   const media = computed(async () => productId() ? Xbox.media(productId()!, lang()) : undefined);
+  const refresh = signal<"idle" | "loading" | "done" | "failed">("idle");
+  const refreshing = () => refresh() === "loading" || media.loading() || busy() === "xbox";
+  async function refreshStore() {
+    if (refreshing()) return;
+    const id = g().id;
+    refresh.set("loading");
+    try {
+      const updated = await Xbox.refreshStore(id);
+      if (selected() !== id) return;
+      media.mutate(updated);
+      refresh.set("done");
+    } catch {
+      if (selected() === id) refresh.set("failed");
+    }
+  }
   const m = () => g().score ?? {};
   const released = computed(() => releaseDate(m().releaseDate) ||
     releaseDate(media.state() === "ready" ? media()?.releaseDate : null) || releaseDate(g().releaseDate) || g().year);
@@ -223,7 +238,13 @@ export function Details() {
       <Action label={t("app.notPlayed")} active={!g().played} tap={() => toggle(g(), "unplayed")} />
       {(!!mk().played || !!mk().unplayed) && <Action label={t(mk().played ? "app.removePlayedMark" : "app.removeNotPlayedMark")}
         flat tap={() => toggle(g(), mk().played ? "played" : "unplayed")} />}
+      {(g().skuIds?.some(Boolean) || productId() || g().titleId) && <View class="ms-auto">
+        <Action id="details-refresh-store" icon="sync" disabled={refreshing()} tap={refreshStore}
+          label={t(refresh() === "loading" ? "details.refreshingStore" : "details.refreshStore")} />
+      </View>}
     </View>
+    {refresh() === "done" && <Text role="status" class="text-sm text-end text-primary">{t("details.storeRefreshed")}</Text>}
+    {refresh() === "failed" && <Text role="alert" class="text-sm text-end text-destructive">{t("details.storeRefreshFailed")}</Text>}
     {(g().titleId || g().ach || g().progress != null) && <Achievements game={g()} />}
     {productId() && <StoreMedia media={media} />}
     <View class="gap-2">

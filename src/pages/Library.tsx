@@ -1,4 +1,4 @@
-import { token, computed, List, platform, Scroll, signal, Text, View, windowSize, type InputRef } from "nsh";
+import { token, computed, createAnimatedValue, List, locale, platform, safeArea, Scroll, signal, Text, View, windowSize, type InputRef } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { Library as NativeLibrary } from "xbox-native";
@@ -10,8 +10,28 @@ import { Home } from "../components/Home";
 import { gameTags } from "../services/labels";
 import { Cover, hours, LanguageBadge, languageName, Score } from "../components/Game";
 
+const mobile = !platform.desktop;
 // Keep virtual rows on whole device pixels at 125% and 150% scaling.
-const rowHeight = 72;
+const rowHeight = mobile ? 60 : 72;
+// On phones, snap to pairs of columns so neither is cut off by the pinned title.
+const columnWidth = 76;
+const pairWidth = 2 * columnWidth;
+const userWidth = () => mobile ? columnWidth : compact() ? 72 : 100;
+const metaWidth = mobile ? columnWidth : 96;
+const votesWidth = mobile ? columnWidth : 86;
+const yearWidth = 64;
+const lengthWidth = mobile ? pairWidth - yearWidth : 104;
+const playtimeWidth = mobile ? pairWidth : 140;
+const available = () => windowSize().width - safeArea().left - safeArea().right - 2 * pad();
+const titleWidth = () => Math.min(284, Math.max(136, available() - pairWidth));
+const tableWidth = () => titleWidth() + 4 * pairWidth;
+// The native scroll offset is measured from the left, including in RTL layouts.
+const origin = () => locale() === "ar" ? Math.max(0, tableWidth() - available()) : 0;
+const offset = createAnimatedValue(0);
+const pinned = computed(() => mobile ? {
+  translate: offset.sub(origin()), backgroundColor: token("background"), zIndex: 1, alignSelf: "stretch",
+} as const : undefined);
+const tight = () => compact() || (mobile && windowSize().height < 500);
 const sortLabels = {
   user: "user", meta: "meta", name: "title", userCount: "votes", year: "year", hltb: "length",
   mine: "playtime", mine_rating: "rating", acquired: "acquired", lastPlayed: "lastPlayed",
@@ -27,7 +47,7 @@ function GameActions(p: { game: Game }) {
   </View>;
 }
 
-const expanded = () => windowSize().width >= 1120;
+const expanded = () => mobile || windowSize().width >= 1120;
 
 function Column(p: { sortKey: keyof typeof sortLabels; label: string; width?: number }) {
   const current = () => state().sort;
@@ -38,10 +58,34 @@ function Column(p: { sortKey: keyof typeof sortLabels; label: string; width?: nu
   }
   return <Button testID={"sort-" + p.sortKey} onPress={sort} accessibilityLabel={p.label}
       class="min-h-9 py-1 pe-1 flex-row items-center gap-1 rounded hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring"
-      style={p.width ? { width: p.width } : { flex: 1 }}>
+      style={p.width ? { width: p.width } : { flex: 1, ...pinned() }}>
     <Text class="shrink text-sm text-muted-foreground line-clamp-2">{p.label}</Text>
     {active() && <Text class="text-sm text-primary">{current().dir === "desc" ? "↓" : "↑"}</Text>}
+    {mobile && p.sortKey === "name" && tableWidth() > available() && <Text class="ms-auto pe-2 text-muted-foreground">↔</Text>}
   </Button>;
+}
+
+function GameColumns(p: { g: Game }) {
+  const m = () => p.g.score ?? {};
+  return <>
+    <View class="gap-0.5" style={{ width: userWidth() }}>
+      <Score n={m().user} />
+      {!expanded() && (m().userCount ?? 0) > 0 && <Text class="text-xs text-muted-foreground">{nf(m().userCount)}</Text>}
+    </View>
+    {!mobile && expanded() && <View style={{ width: votesWidth }}><Caption text={m().userCount ? nf(m().userCount) : "—"} /></View>}
+    {(mobile || !compact()) && <View style={{ width: metaWidth }}><Score n={m().meta} critic /></View>}
+    {mobile && <GameActions game={p.g} />}
+    {mobile && <View style={{ width: votesWidth }}><Caption text={m().userCount ? nf(m().userCount) : "—"} /></View>}
+    {expanded() && <View style={{ width: yearWidth }}><Caption text={String(p.g.year || "—")} /></View>}
+    {(mobile || !compact()) && <View class="gap-0.5" style={{ width: lengthWidth }}>
+      <Text class="text-sm text-foreground">{hours(p.g.hours)}</Text>
+      {(mobile || wide()) && <Text class="text-xs text-muted-foreground">{hours(p.g.length?.full)}</Text>}
+    </View>}
+    {(mobile || wide()) && <View class="pe-6 gap-2" style={{ width: playtimeWidth }}>
+      <Text class="text-sm text-foreground">{fmtMin(p.g.minutes) || (p.g.played ? t("app.played") : t("app.notPlayed"))}</Text>
+      {p.g.progress != null && <Meter fraction={p.g.progress! / 100} color={token("info")} />}
+    </View>}
+  </>;
 }
 
 function Item(p: { g: Game; grid: boolean; size: number }) {
@@ -76,32 +120,19 @@ function Item(p: { g: Game; grid: boolean; size: number }) {
     </View>
   </View> : <View class="flex-row items-center border-b border-divider" style={{ height: rowHeight }}>
     <Button accessibilityLabel={label()} testID={"game-" + p.g.id} onPress={() => details(p.g)}
+        style={pinned()}
         class="flex-row items-center h-full flex-1 hover:bg-card rounded-md focus-visible:ring-2 focus-visible:ring-ring">
-      <Cover game={p.g} height={50} width={62} />
-      <View class="flex-1 gap-1 ps-4 pe-3">
+      <Cover game={p.g} height={mobile ? 42 : 50} width={mobile ? 46 : 62} />
+      <View class={mobile ? "flex-1 gap-0.5 px-2" : "flex-1 gap-1 ps-4 pe-3"}>
         <Text class="text-[15px] font-semibold text-foreground line-clamp-1">{name()}{p.g.sus ? "  ≈" : ""}</Text>
         <View class="flex-row items-center gap-1.5">
           {p.g.supportedLanguage && <LanguageBadge id={"language-" + p.g.id} tag={p.g.supportedLanguage!} />}
           <Text class="shrink text-[13px] text-muted-foreground line-clamp-1">{subtitle()}</Text>
         </View>
       </View>
-      <View class="gap-0.5" style={{ width: compact() ? 72 : 100 }}>
-        <Score n={m().user} />
-        {!expanded() && (m().userCount ?? 0) > 0 && <Text class="text-xs text-muted-foreground">{nf(m().userCount)}</Text>}
-      </View>
-      {expanded() && <View class="w-[86px]"><Caption text={m().userCount ? nf(m().userCount) : "—"} /></View>}
-      {!compact() && <View class="w-[96px]"><Score n={m().meta} critic /></View>}
-      {expanded() && <View class="w-[64px]"><Caption text={String(p.g.year || "—")} /></View>}
-      {!compact() && <View class="w-[104px] gap-0.5">
-        <Text class="text-sm text-foreground">{hours(p.g.hours)}</Text>
-        {wide() && <Text class="text-xs text-muted-foreground">{hours(p.g.length?.full)}</Text>}
-      </View>}
-      {wide() && <View class="w-[140px] pe-6 gap-2">
-        <Text class="text-sm text-foreground">{fmtMin(p.g.minutes) || (p.g.played ? t("app.played") : t("app.notPlayed"))}</Text>
-        {p.g.progress != null && <Meter fraction={p.g.progress! / 100} color={token("info")} />}
-      </View>}
+      {!mobile && <GameColumns g={p.g} />}
     </Button>
-    <GameActions game={p.g} />
+    {mobile ? <GameColumns g={p.g} /> : <GameActions game={p.g} />}
   </View>}</>;
 }
 
@@ -135,26 +166,66 @@ function LayoutButtons() {
   </View>;
 }
 
+function ViewTabs() {
+  return <View class="flex-row items-center gap-1">
+    {["all", "played", "unplayed", "later"].map((view, i) =>
+      <Action label={t((["views.all", "overview.played", "overview.unplayed", "views.later"] as const)[i]) + "  " +
+        [games().length, stats().played, games().length - stats().played, stats().later][i]}
+        active={page() === view} flat tap={() => switchPage(view)} id={"tab-" + view} />)}
+  </View>;
+}
+
+function TableHeader() {
+  return <View class="flex-row border-b border-border items-center">
+    <Column sortKey="name" label={t("columns.game") + "  ·  " + positions().length} />
+    <Column sortKey="user" label={t("sort.user")} width={userWidth()} />
+    {!mobile && expanded() && <Column sortKey="userCount" label={t("columns.votes")} width={votesWidth} />}
+    {(mobile || !compact()) && <Column sortKey="meta" label={t("sort.meta")} width={metaWidth} />}
+    {mobile && <View style={{ width: columnWidth }} />}
+    {mobile && <Column sortKey="userCount" label={t("columns.votes")} width={votesWidth} />}
+    {expanded() && <Column sortKey="year" label={t("columns.year")} width={yearWidth} />}
+    {(mobile || !compact()) && <Column sortKey="hltb" label={t("app.length")} width={lengthWidth} />}
+    {(mobile || wide()) && <Column sortKey="mine" label={t("app.playtime")} width={playtimeWidth} />}
+    {!mobile && <View style={{ width: columnWidth }} />}
+  </View>;
+}
+
+function GameList(p: { grid: boolean }) {
+  const count = () => Math.max(2, Math.floor((windowSize().width - 2 * pad()) / 204));
+  const size = () => Math.round(((windowSize().width - 2 * pad()) / count() - 16) * 0.64);
+  return <List each={rows()} keyExtractor={game => game.id} numColumns={p.grid ? count() : 1} estimatedItemSize={p.grid ? size() + 136 : rowHeight}
+      class="flex-1" testID="games" onScroll={() => NativeLibrary.scrolled()} scrollEventThrottle={64}>
+    {g => <Item g={g()} grid={p.grid} size={size()} />}
+  </List>;
+}
+
+function MobileTable() {
+  offset.set(origin());
+  return <Scroll horizontal testID="games-horizontal" scrollValue={offset} class="flex-1"
+      snapToInterval={available() - titleWidth() === pairWidth ? pairWidth : 0}
+      scrollsToTop={false} contentStyle={{ minWidth: tableWidth(), flexGrow: 1 }}>
+    <TableHeader />
+    <GameList grid={false} />
+  </Scroll>;
+}
+
 export function Library(p: { input: (ref: InputRef) => void }) {
   const grid = computed(() => state().layout === "grid");
   const hasRows = computed(() => positions().length > 0);
-  const count = () => Math.max(2, Math.floor((windowSize().width - 2 * pad()) / 204));
-  const size = () => Math.round(((windowSize().width - 2 * pad()) / count() - 16) * 0.64);
   const sort = () => state().sort;
   const changeSort = (key: string, dir: string) => preference("sort", { key, dir });
   const labels = computed(() => Object.fromEntries(Object.entries(sortLabels).map(([key, s]) => [key, t(`sort.${s}`)])));
   const active = computed(() => Object.values(filters()).some(v => v && v !== "0"));
   const canClear = computed(() => !!query() || active());
-  return <View class="flex-1 pt-5" style={{ paddingHorizontal: pad() }}>
+  return <View class={tight() ? "flex-1 pt-2" : "flex-1 pt-5"} style={{ paddingHorizontal: pad() }}>
     {wide() && windowSize().height >= 680 && <Home />}
-    <View class={compact() ? "flex-row flex-wrap items-center gap-1 pt-3" : "flex-row items-center gap-1 py-3"}>
-      {["all", "played", "unplayed", "later"].map((view, i) =>
-        <Action label={t((["views.all", "overview.played", "overview.unplayed", "views.later"] as const)[i]) + "  " +
-          [games().length, stats().played, games().length - stats().played, stats().later][i]}
-          active={page() === view} flat tap={() => switchPage(view)} id={"tab-" + view} />)}
-      {!compact() && <LayoutButtons />}
-    </View>
-    <View class={compact() ? "gap-2 py-3" : "flex-row gap-2 pb-3 items-center"}>
+    {compact() ? <Scroll horizontal class="h-10" fadingEdgeLength={12} scrollsToTop={false}>
+      <ViewTabs />
+    </Scroll> : <View class={tight() ? "flex-row items-center gap-1 pb-2" : "flex-row items-center gap-1 py-3"}>
+      <ViewTabs />
+      <LayoutButtons />
+    </View>}
+    <View class={compact() ? "gap-2 py-2" : "flex-row gap-2 pb-3 items-center"}>
       <View class={compact() ? "flex-row gap-2 items-center" : "flex-1 flex-row gap-2 items-center"}>
         <View class="flex-1">
           <Field label={t("filters.search")} id="search" value={query()} edit={query.set} inputRef={p.input}
@@ -171,22 +242,11 @@ export function Library(p: { input: (ref: InputRef) => void }) {
         {compact() && <LayoutButtons />}
       </View>
     </View>
-    {!grid() && <View class="flex-row border-b border-border items-center">
-      <Column sortKey="name" label={t("columns.game") + "  ·  " + positions().length} />
-      <Column sortKey="user" label={t("sort.user")} width={compact() ? 72 : 100} />
-      {expanded() && <Column sortKey="userCount" label={t("columns.votes")} width={86} />}
-      {!compact() && <Column sortKey="meta" label={t("sort.meta")} width={96} />}
-      {expanded() && <Column sortKey="year" label={t("columns.year")} width={64} />}
-      {!compact() && <Column sortKey="hltb" label={t("app.length")} width={104} />}
-      {wide() && <Column sortKey="mine" label={t("app.playtime")} width={140} />}
-      <View class="w-[76px]" />
-    </View>}
-    {platform.desktop && !grid() ? <DesktopRows /> :
-      <List each={rows()} keyExtractor={game => game.id} numColumns={grid() ? count() : 1} estimatedItemSize={grid() ? size() + 136 : rowHeight}
-        class={hasRows() ? "flex-1" : "hidden"} testID="games" onScroll={() => NativeLibrary.scrolled()} scrollEventThrottle={64}>
-        {g => <Item g={g()} grid={grid()} size={size()} />}
-      </List>}
-    {hasRows() && !compact() && <View class="py-1">
+    {grid() ? hasRows() && <GameList grid /> : mobile ? hasRows() && <MobileTable /> : <>
+      <TableHeader />
+      <DesktopRows />
+    </>}
+    {hasRows() && !tight() && <View class="py-1">
       <Caption text={t("library.results", {
         count: positions().length, scores: results().scores, lengths: results().lengths, missing: results().missing,
       })} />

@@ -11,6 +11,7 @@ const storage = {
 const shot = (name: string) => ({ ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/" + name });
 const trailer = "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/preview.m3u8?packagedStreaming=true";
 const stream = "https://cdn.trailers.xboxservices.com/trailers/00000000-0000-0000-0000-000000000000/is/content/microsoftassets/preview.m3u8?packagedStreaming=true";
+const mediaPlaylist = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\npart.ts\n#EXT-X-ENDLIST";
 const legacy = "https://xbox-mbr.xboxlive.com/old/manifest";
 const poster = "https://store-images.s-microsoft.com/preview.jpg";
 const clips = [
@@ -25,6 +26,69 @@ const body = { Products: [{ ProductId: productId, LocalizedProperties: [
     CMSVideos: [{ ...clips[0], Caption: "首发宣传片" }, ...clips.slice(1)],
   },
 ] }] };
+
+test("damaged Simplified Chinese catalog text falls back to official Traditional Chinese", async () => {
+  const productId = "9N1234567890";
+  const otherId = "9N1234567891";
+  const id = "p:" + productId;
+  const title = "遺失星球傳奇版";
+  const description = "這個版本包含遊戲本體和追加內容。";
+  const games = [
+    { id, productId, source: "xbox", name: "Lost Planet", supportedLanguages: ["zh-Hans", "en-US"],
+      localized: { "zh-CN": { name: "�????", nameVerified: true } } },
+    { id: "p:" + otherId, productId: otherId, source: "xbox", name: "Other Game" },
+  ];
+  const product = (ProductId: string, Language: string, ProductTitle: string, ProductDescription: string) => ({
+    ProductId, LocalizedProperties: [{ Language, ProductTitle, ProductDescription }],
+  });
+  const simplified = [product(productId, "zh-Hans", "�????", "????�????"),
+    product(otherId, "zh-Hans", "正常游戏", "正常的游戏简介。")];
+  const traditional = [product(productId, "zh-Hant", title, description)];
+  const app = await open("../App.tsx", {
+    width: 1220, height: 900, storage: { testLibrary: JSON.stringify({ games, lang: "zh-CN", settings: { online: false } }) },
+    network: { [catalog]: request => ({ body: { Products: (request.url.includes("languages=zh-tw") ? traditional : simplified)
+      .filter(item => request.url.includes(item.ProductId)) } }) },
+  });
+  await app.waitFor("id:game-" + id + " >> text:" + title);
+  const requests = () => app.requests().filter(request => request.url.includes("displaycatalog."));
+  const simplifiedRequests = requests().filter(request => request.url.includes("languages=zh-cn"));
+  const traditionalRequests = () => requests().filter(request => request.url.includes("languages=zh-tw"));
+  expect(simplifiedRequests.length).toBe(1);
+  expect(simplifiedRequests[0].url).toContain(productId);
+  expect(simplifiedRequests[0].url).toContain(otherId);
+  expect(traditionalRequests().length).toBe(1);
+  expect(traditionalRequests()[0].url).toContain(productId);
+  expect(traditionalRequests()[0].url.includes(otherId)).toBe(false);
+  const count = requests().length;
+  await app.press("id:game-" + id);
+  await app.waitFor("id:game-description");
+  expect(app.texts().join(" ")).toContain(description);
+  expect(app.texts().join(" ").includes("�")).toBe(false);
+  expect(requests().length).toBe(count);
+  await app.press("id:details-languages");
+  expect(app.shows("id:languages-list >> text:简体中文")).toBe(true);
+  await app.press("id:languages-close");
+  await app.press("Xbox 商店");
+  expect(app.openedUrls()).toContain("https://www.microsoft.com/store/productId/" + productId);
+});
+
+test("damaged descriptions fall back to English if the nearby catalog fails", async () => {
+  const app = await open("../App.tsx", { width: 1220, height: 800, storage, network: {
+    [catalog]: request => {
+      if (request.url.includes("languages=zh-tw")) return { status: 404 };
+      const english = request.url.includes("languages=en-us");
+      return { body: { Products: [{ ProductId: productId, LocalizedProperties: [
+        { Language: english ? "en-US" : "zh-Hans", ProductTitle: english ? "Racing" : "赛车",
+          ProductDescription: english ? "Race on the track." : "??????" },
+      ] }] } };
+    },
+  } });
+  await app.press("id:game-" + id);
+  await app.waitFor("id:game-description");
+  expect(app.texts().join(" ")).toContain("Race on the track.");
+  expect(app.shows("赛车")).toBe(true);
+  expect(app.requests().map(r => r.url.split("languages=")[1]?.split(",")[0])).toEqual(["zh-cn", "zh-tw", "en-us"]);
+});
 
 test("the official website works without other media and never uses the support link", async () => {
   const website = "https://games.example.com/racing?lang=zh#home";
@@ -48,7 +112,8 @@ test("the official website works without other media and never uses the support 
 });
 
 test("a cache miss fetches localized media once and stores it separately from game records", async () => {
-  const app = await open("../App.tsx", { width: 1220, height: 800, storage, network: { [catalog]: { body } } });
+  const app = await open("../App.tsx", { width: 1220, height: 800, storage,
+    network: { [catalog]: { body }, [trailer]: { status: 404 }, [stream]: { body: mediaPlaylist } } });
   await app.waitFor("id:game-" + id);
   expect(app.requests().length).toBe(0);
   await app.press("id:game-" + id);
@@ -80,14 +145,16 @@ test("a cache miss fetches localized media once and stores it separately from ga
   expect([tile.width, tile.height]).toEqual([shot.width, shot.height]);
   expect(app.layout("id:play-trailer-1")!.x > tile.x).toBe(true);
   expect(app.shows("id:trailer-fallback-2")).toBe(true);
+  expect(app.requests().some(r => r.url === trailer || r.url === stream)).toBe(false);
   await app.press("id:copy-trailer-0");
+  await app.waitFor("label:已复制 · 首发宣传片");
   expect(app.accessibility("id:copy-trailer-0")?.name).toBe("已复制 · 首发宣传片");
   expect(app.clipboard()).toBe(stream);
   expect(app.shows("id:play-trailer-2")).toBe(false);
   await app.press("id:copy-trailer-2");
   expect(app.clipboard()).toBe(legacy);
   expect(app.requests().filter(r => r.url.includes("displaycatalog.")).length).toBe(1);
-  expect(app.requests().some(r => r.url.includes("cdn-dynmedia-1"))).toBe(false);
+  expect(app.requests().filter(r => r.url === trailer || r.url === stream).map(r => r.url)).toEqual([trailer, stream]);
   expect(app.storage().testLibrary.includes("探索墨西哥")).toBe(false);
   await app.press("id:close");
   await app.press("id:game-" + id);
@@ -258,21 +325,25 @@ test("large screens open the original screenshot and retry it after both sizes f
 
 test("trailers mount one native player on demand, replay it and return to the same game", async () => {
   const app = await open("../App.tsx", {
-    width: 1220, height: 800, storage, network: { [catalog]: { body } }, clock: {}, reducedMotion: true,
+    width: 1220, height: 800, storage, network: { [catalog]: { body }, [trailer]: { body: mediaPlaylist } }, clock: {}, reducedMotion: true,
   });
   await app.press("id:game-" + id);
   await app.waitFor("id:trailers");
   await app.wait(1100);
   const videos = () => app.count("id:trailer-video");
   expect(videos()).toBe(0);
-  expect(app.requests().some(r => r.url.includes("cdn.trailers."))).toBe(false);
+  expect(app.requests().some(r => r.url === trailer || r.url === stream)).toBe(false);
+  await app.press("id:copy-trailer-0");
+  await app.waitFor("label:已复制 · 首发宣传片");
+  expect(app.clipboard()).toBe(trailer);
   await app.press("id:play-trailer-0");
   await app.waitFor("id:trailer-video");
   expect(videos()).toBe(1);
   expect(app.accessibility("id:trailer-video")?.name).toBe("首发宣传片");
   expect(app.layout("id:trailer-video")!.width > 680).toBe(true);
   await app.press("id:trailer-copy");
-  expect(app.clipboard()).toBe(stream);
+  expect(app.clipboard()).toBe(trailer);
+  expect(app.requests().filter(r => r.url === trailer || r.url === stream).map(r => r.url)).toEqual([trailer]);
   app.clock!.pause();
   await app.press("id:trailer-replay");
   expect(videos()).toBe(0);
@@ -306,7 +377,8 @@ test("trailer quality defaults to the best bitrate, copies only the selected CDN
     "/best.m3u8",
   ].join("\r\n");
   const app = await open("../App.tsx", {
-    width: 1220, height: 800, storage, reducedMotion: true, network: { [catalog]: { body }, [stream]: { body: master } },
+    width: 1220, height: 800, storage, reducedMotion: true,
+    network: { [catalog]: { body }, [trailer]: { body: "<html>Unavailable</html>" }, [stream]: { body: master } },
   });
   await app.press("id:game-" + id);
   await app.waitFor("id:play-trailer-0");
@@ -333,11 +405,12 @@ test("trailer quality defaults to the best bitrate, copies only the selected CDN
   await app.press("id:trailer-close");
   await app.press("id:play-trailer-0");
   await app.waitFor("1080p");
+  expect(app.requests().filter(r => r.url === trailer).length).toBe(1);
   expect(app.requests().filter(r => r.url === stream).length).toBe(1);
 });
 
 test("DASH and HLS keep the selected quality across source changes and never copy local manifests", async () => {
-  const dash = "https://cdn.trailers.xboxservices.com/clip.mpd";
+  const dash = trailer.replace("preview.m3u8", "clip.mpd");
   const product = { Products: [{ ProductId: productId, LocalizedProperties: [{
     Language: "zh-CN", CMSVideos: [{ ...clips[0], DASH: dash }],
   }] }] };
@@ -358,14 +431,14 @@ test("DASH and HLS keep the selected quality across source changes and never cop
   ].join("\n");
   const app = await open("../App.tsx", {
     platform: "windows", width: 1220, height: 800, storage, reducedMotion: true,
-    network: { [catalog]: { body: product }, [dash]: { body: mpd }, [stream]: { body: hls } },
+    network: { [catalog]: { body: product }, [dash]: { body: mpd }, [trailer]: { status: 403 }, [stream]: { body: hls } },
   });
   await app.press("id:game-" + id);
   await app.waitFor("id:play-trailer-0");
   await app.press("id:play-trailer-0");
   await app.waitFor("1080p");
   await app.press("id:trailer-copy");
-  expect(app.clipboard()).toBe("https://cdn.trailers.xboxservices.com/high.mp4");
+  expect(app.clipboard()).toBe(new URL("high.mp4", dash).href);
   await app.press("id:trailer-quality");
   await app.press("360p");
   await app.press("id:trailer-switch");
@@ -373,18 +446,70 @@ test("DASH and HLS keep the selected quality across source changes and never cop
   expect(app.accessibility("id:trailer-copy")?.name).toBe("复制 360p 视频链接（不含音频）");
   await app.press("id:trailer-copy");
   expect(app.clipboard()).toBe(new URL("low.mp4.m3u8", stream).href);
+  expect(app.requests().slice(1).map(r => r.url)).toEqual([dash, trailer, stream]);
   await app.press("id:trailer-close");
 });
 
+test("failed trailer probes leave the clipboard intact and closing details cancels a pending copy", async () => {
+  let attempts = 0;
+  const app = await open("../App.tsx", { storage, clock: {}, reducedMotion: true,
+    network: {
+      [catalog]: { body },
+      [trailer]: () => ++attempts === 1 ? { status: 403 } : { delay: 1000, body: mediaPlaylist },
+      [stream]: { error: "offline" },
+    },
+  });
+  await app.press("id:game-" + id);
+  await app.waitFor("id:copy-trailer-0");
+  await app.press("id:copy-trailer-2");
+  expect(app.clipboard()).toBe(legacy);
+  await app.press("id:copy-trailer-0");
+  await app.waitFor("无法复制链接，请重试。");
+  expect(app.clipboard()).toBe(legacy);
+  await app.press("id:copy-trailer-0");
+  await app.press("id:close");
+  await app.wait(1200);
+  expect(app.clipboard()).toBe(legacy);
+  expect(app.requests().slice(1).map(r => r.url)).toEqual([trailer, stream, trailer]);
+});
+
+test("a timed out DASH probe preserves the query on fallback and retries after both URLs fail", async () => {
+  const dash = trailer.replace("preview.m3u8?packagedStreaming=true", "clip.mpd?key=a%2Fb&quality=high");
+  const backup = stream.replace("preview.m3u8?packagedStreaming=true", "clip.mpd?key=a%2Fb&quality=high");
+  const product = { Products: [{ ProductId: productId, LocalizedProperties: [{
+    Language: "zh-CN", CMSVideos: [{ VideoPurpose: "Trailer", DASH: dash, PreviewImage: { Uri: poster } }],
+  }] }] };
+  let attempts = 0;
+  const app = await open("../App.tsx", {
+    platform: "windows", storage, clock: {}, reducedMotion: true,
+    network: {
+      [catalog]: { body: product },
+      [dash]: () => ++attempts === 1 ? { delay: 8000, body: "<MPD></MPD>" } : { status: 404 },
+      [backup]: () => attempts === 1 ? { status: 503 } : { body: '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period/></MPD>' },
+    },
+  });
+  await app.press("id:game-" + id);
+  await app.waitFor("id:play-trailer-0");
+  await app.press("id:play-trailer-0");
+  await app.wait(5200);
+  await app.waitFor("无法播放宣传片。请重试或复制链接。");
+  expect(app.shows("id:trailer-video")).toBe(false);
+  await app.press("id:trailer-replay");
+  await app.waitFor("id:trailer-video");
+  await app.press("id:trailer-copy");
+  expect(app.clipboard()).toBe(backup);
+  expect(app.requests().slice(1).map(r => r.url)).toEqual([dash, backup, dash, backup]);
+});
+
 test("a late playlist cannot replace a switched source and a malformed manifest keeps the original URL", async () => {
-  const dash = "https://cdn.trailers.xboxservices.com/slow.mpd";
+  const dash = trailer.replace("preview.m3u8", "slow.mpd");
   const product = { Products: [{ ProductId: productId, LocalizedProperties: [{
     Language: "zh-CN", CMSVideos: [{ ...clips[0], DASH: dash }],
   }] }] };
   const app = await open("../App.tsx", {
     platform: "windows", width: 1220, height: 800, storage, clock: {}, reducedMotion: true,
     network: {
-      [catalog]: { body: product }, [stream]: { body: "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=oops\ninvalid.m3u8" },
+      [catalog]: { body: product }, [trailer]: { status: 404 }, [stream]: { body: "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=oops\ninvalid.m3u8" },
       [dash]: { delay: 1000, body: '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"><Period><AdaptationSet contentType="video"><Representation width="640" height="360" bandwidth="600"><BaseURL>late.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>' },
     },
   });
@@ -395,6 +520,7 @@ test("a late playlist cannot replace a switched source and a malformed manifest 
   await app.waitFor("id:trailer-video");
   await app.wait(1200);
   expect(app.shows("id:trailer-quality")).toBe(false);
+  expect(app.requests().some(r => r.url === stream.replace("preview.m3u8", "slow.mpd"))).toBe(false);
   await app.press("id:trailer-copy");
   expect(app.clipboard()).toBe(stream);
   await app.press("id:trailer-close");
@@ -407,7 +533,7 @@ test("Windows prefers DASH and keeps the trailer volume when switching to HLS or
   }] }] };
   const app = await open("../App.tsx", {
     platform: "windows", width: 1220, height: 800, storage, clock: {}, reducedMotion: true,
-    network: { [catalog]: { body: product } },
+    network: { [catalog]: { body: product }, [trailer]: { error: "offline" }, [stream]: { body: mediaPlaylist } },
   });
   await app.press("id:game-" + id);
   await app.waitFor("id:play-trailer-0");
@@ -450,7 +576,7 @@ test("a failed poster falls back to a screenshot while a separate video track lo
   const app = await open("../App.tsx", {
     width: 1220, height: 800, storage, clock: {}, reducedMotion: true,
     network: {
-      [catalog]: { body },
+      [catalog]: { body }, [trailer]: { status: 404 },
       [stream]: { body: [
         "#EXTM3U",
         '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",URI="https://cdn.trailers.xboxservices.com/audio.m3u8"',
@@ -473,6 +599,7 @@ test("a failed poster falls back to a screenshot while a separate video track lo
   await app.press("id:trailer-close");
   await app.press("id:close");
   await app.wait(1000);
+  expect(app.requests().filter(r => r.url === trailer).length).toBe(1);
   expect(app.requests().filter(r => r.url === stream).length).toBe(1);
 });
 
@@ -542,7 +669,7 @@ test("media can retry on mobile without blocking the rest of the game details", 
   let attempts = 0;
   const app = await open("../App.tsx", {
     platform: "android", width: 360, height: 740, safeArea: { top: 35, bottom: 48 }, storage,
-    network: { [catalog]: () => ++attempts === 1 ? { status: 400 } : { body } },
+    network: { [catalog]: () => ++attempts === 1 ? { status: 400 } : { body }, [trailer]: { body: mediaPlaylist } },
   });
   await app.press("id:game-" + id);
   await app.waitFor("id:media-retry");
@@ -566,6 +693,7 @@ test("media can retry on mobile without blocking the rest of the game details", 
   await app.waitFor("id:screenshot-full");
   await app.press("id:screenshot-close");
   await app.press("id:play-trailer-0");
+  await app.waitFor("id:trailer-video");
   for (const name of ["video", "replay", "copy", "mute", "volume", "close"]) {
     const box = app.layout("id:trailer-" + name)!;
     expect(box.width > 0 && box.x >= 0 && box.x + box.width <= 361).toBe(true);

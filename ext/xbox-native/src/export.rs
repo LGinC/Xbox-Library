@@ -187,11 +187,7 @@ pub(crate) fn csv(
         let hltb = &data["hltb"][id];
         let scored = mc["status"] == "ok";
         let timed = hltb["status"] == "ok";
-        let name = game["localized"][lang]["name"]
-            .as_str()
-            .filter(|name| !name.is_empty())
-            .or_else(|| game["name"].as_str())
-            .unwrap_or("");
+        let name = crate::localize::display_name(game, lang);
         let game_genres = row["genres"]
             .as_array()
             .or_else(|| scored.then(|| mc["genres"].as_array()).flatten())

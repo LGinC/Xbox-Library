@@ -53,22 +53,30 @@ pub(crate) fn supported_languages(product: &Value, ids: &Value) -> Value {
     product["supportedLanguages"].clone()
 }
 
-pub(crate) fn copy_metadata(target: &mut Value, source: &Value) {
-    for key in [
+fn present(value: &Value) -> bool {
+    match value {
+        Value::String(value) => !value.trim().is_empty(),
+        Value::Array(value) => !value.is_empty(),
+        _ => false,
+    }
+}
+
+pub(crate) fn metadata(source: &Value) -> impl Iterator<Item = (&'static str, &Value)> {
+    [
         "genres",
         "developer",
         "publisher",
         "releaseDate",
         "supportedLanguages",
-    ] {
-        let present = |value: &Value| match value {
-            Value::String(value) => !value.trim().is_empty(),
-            Value::Array(value) => !value.is_empty(),
-            _ => false,
-        };
-        if !target.get(key).is_some_and(present)
-            && let Some(value) = source.get(key).filter(|value| present(value))
-        {
+    ]
+    .into_iter()
+    .map(move |key| (key, &source[key]))
+    .filter(|(_, value)| present(value))
+}
+
+pub(crate) fn copy_metadata(target: &mut Value, source: &Value) {
+    for (key, value) in metadata(source) {
+        if !present(&target[key]) {
             target[key] = value.clone();
         }
     }
@@ -93,7 +101,13 @@ pub(crate) fn deduplicate(games: &mut Vec<Value>) {
     let products: HashMap<_, _> = games
         .iter()
         .enumerate()
-        .filter(|(_, game)| game["source"] == "xbox")
+        // Linking play history to a Store page does not grant a license for a bundle's base game.
+        .filter(|(_, game)| {
+            game["source"] == "xbox"
+                && !game["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("t:") || id.starts_with("n:"))
+        })
         .filter_map(|(i, game)| Some((game["productId"].as_str()?.to_owned(), i)))
         .collect();
     let mut skip = HashSet::new();

@@ -1,4 +1,4 @@
-import { computed, List, openUrl, signal, Text, View, type InputRef } from "nsh";
+import { computed, createAnimatedValue, List, locale, openUrl, platform, safeArea, Scroll, signal, Text, View, windowSize, type AnimatedNode, type InputRef } from "nsh";
 import { Button } from "nsh/base";
 import { t, type TranslationKey } from "nsh/i18n";
 import { dateS } from "../core/i18n.js";
@@ -12,17 +12,22 @@ const statuses = new Map<string, TranslationKey>([
   ["Purchased", "orders.purchased"], ["Charged", "orders.charged"], ["Refunded", "orders.refunded"],
   ["Cancelled", "orders.cancelled"], ["Canceled", "orders.cancelled"], ["Pending", "orders.pending"],
 ]);
+const narrow = () => !platform.desktop && compact();
+const detailWidth = 152;
 
 function status(value: string | null) {
   const key = value && statuses.get(value);
   return key ? t(key) : value || t("orders.unknown");
 }
 
-function Receipt(p: { order: Order }) {
+function Receipt(p: { order: Order; shift?: AnimatedNode }) {
   const total = computed(() => receiptAmounts(p.order));
+  const fixed = () => p.shift ? { translate: p.shift, marginEnd: detailWidth } : undefined;
   return <View class="pb-3">
-    <View class="bg-card rounded-lg px-4">
-      <View class="flex-row flex-wrap items-center gap-3 py-3">
+    <View class={p.shift ? "" : "bg-card rounded-lg px-4"}>
+      {p.shift && <View class="absolute inset-0 rounded-lg bg-card" style={fixed()} />}
+      <View class={p.shift ? "flex-row flex-wrap items-center gap-2 px-3 py-2" : "flex-row flex-wrap items-center gap-3 py-3"}
+          style={fixed()}>
         <Text class="text-sm font-semibold text-foreground">{p.order.orderDate == null ? t("orders.undated") : dateS(p.order.orderDate)}</Text>
         <Text class={p.order.orderState === "Purchased" ? "text-sm font-semibold text-primary" : "text-sm text-muted-foreground"}
           style={{ marginStart: total() ? undefined : "auto" }}>{status(p.order.orderState)}</Text>
@@ -31,22 +36,55 @@ function Receipt(p: { order: Order }) {
       {p.order.orderLineItems.map(item => {
         const price = receiptAmounts(item, p.order.currencyCode);
         const name = item.title || item.productId;
-        return <Button class="border-t border-divider py-3 gap-1 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+        const billing = item.billingState && item.billingState !== p.order.orderState ? status(item.billingState) : "";
+        const showPrice = !!price && (p.order.orderLineItems.length > 1 || price !== total());
+        return <Button class={p.shift ? "border-t border-divider flex-row items-center focus-visible:ring-2 focus-visible:ring-ring"
+            : "border-t border-divider py-3 gap-1 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"}
             accessibilityLabel={[t("app.xboxStore"), name, price].filter(Boolean).join(" · ")}
             onPress={() => attempt(() => openUrl(XBOX_STORE + encodeURIComponent(item.productId)))}>
-          <View class="flex-row flex-wrap items-center gap-2">
-            <Text class="text-base font-semibold text-foreground">{name}</Text>
-            {!!price && (p.order.orderLineItems.length > 1 || price !== total()) &&
-              <Text class="ms-auto text-end text-sm text-foreground">{price}</Text>}
-          </View>
-          <View class="flex-row flex-wrap items-center justify-between gap-2">
-            <Caption text={[item.title && item.productId, item.skuId && "SKU " + item.skuId].filter(Boolean).join("  ·  ")} />
-            {item.billingState && item.billingState !== p.order.orderState && <Caption text={status(item.billingState)} />}
-          </View>
+          {p.shift ? <>
+            <View class="flex-1 self-stretch justify-center rounded-lg bg-card px-3 py-2" style={{ translate: p.shift, zIndex: 1 }}>
+              <Text class="text-[15px] font-semibold text-foreground">{name}</Text>
+            </View>
+            <View class="pe-3 py-2 gap-1" style={{ width: detailWidth }}>
+              {showPrice && <Text class="text-end text-sm text-foreground">{price}</Text>}
+              {!!billing && <Text class="text-end text-sm text-muted-foreground">{billing}</Text>}
+            </View>
+            <View class="pe-3 py-2 gap-1" style={{ width: detailWidth }}>
+              <Text class="text-end text-sm text-foreground">{item.productId}</Text>
+              {item.skuId && <Text class="text-end text-sm text-muted-foreground">SKU {item.skuId}</Text>}
+            </View>
+          </> : <>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Text class="text-base font-semibold text-foreground">{name}</Text>
+              {showPrice && <Text class="ms-auto text-end text-sm text-foreground">{price}</Text>}
+            </View>
+            <View class="flex-row flex-wrap items-center justify-between gap-2">
+              <Caption text={[item.title && item.productId, item.skuId && "SKU " + item.skuId].filter(Boolean).join("  ·  ")} />
+              {!!billing && <Caption text={billing} />}
+            </View>
+          </>}
         </Button>;
       })}
     </View>
   </View>;
+}
+
+function Receipts(p: { orders: Order[]; shift?: AnimatedNode }) {
+  return <List class="flex-1" testID="order-list" each={p.orders} estimatedItemSize={p.shift ? 112 : 140}>
+    {order => <Receipt order={order()} shift={p.shift} />}
+  </List>;
+}
+
+function MobileReceipts(p: { orders: Order[] }) {
+  const origin = () => locale() === "ar" ? detailWidth : 0;
+  const offset = createAnimatedValue(origin());
+  const shift = computed(() => offset.sub(origin()));
+  return <Scroll horizontal testID="orders-horizontal" class="flex-1" scrollValue={offset} scrollsToTop={false}
+      snapToInterval={detailWidth}
+      contentStyle={{ width: windowSize().width - safeArea().left - safeArea().right - 2 * pad() + detailWidth }}>
+    <Receipts orders={p.orders} shift={shift()} />
+  </Scroll>;
 }
 
 export function Orders(p: { input: (ref: InputRef) => void }) {
@@ -62,7 +100,10 @@ export function Orders(p: { input: (ref: InputRef) => void }) {
     <View class="flex-row items-center justify-between gap-2">
       <View class="flex-1 gap-1">
         <Text role="header" class="text-2xl font-bold text-foreground">{t("views.orders")}</Text>
-        <Caption text={t("orders.count", { count: results().length })} />
+        <View class="flex-row items-center gap-2">
+          <Caption text={t("orders.count", { count: results().length })} />
+          {narrow() && results().length > 0 && <Caption text="↔" />}
+        </View>
       </View>
       <Action label={t(synced() ? "library.refreshXbox" : "setup.connect")} icon="sync" iconOnly={compact() && !empty()}
         tap={connect} id="orders-sync" />
@@ -72,10 +113,8 @@ export function Orders(p: { input: (ref: InputRef) => void }) {
       <Caption text={t("orders.syncHint")} />
     </View> : <>
       <Field id="order-search" label={t("orders.search")} value={query()} edit={query.set} inputRef={p.input} />
-      <List class="flex-1" testID="order-list" each={results()} estimatedItemSize={140}
-        empty={<Caption text={t("orders.noMatches")} />}>
-        {order => <Receipt order={order()} />}
-      </List>
+      {!results().length ? <Caption text={t("orders.noMatches")} /> :
+        narrow() ? <MobileReceipts orders={results()} /> : <Receipts orders={results()} />}
     </>}
   </View>;
 }

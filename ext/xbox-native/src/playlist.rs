@@ -30,10 +30,12 @@ fn trusted(base: &Url, raw: &str) -> Option<String> {
         return None;
     }
     let url = base.join(raw).ok()?;
-    (url.as_str()
+    const DYNAMIC_MEDIA: &str = "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/";
+    let allowed = url
+        .as_str()
         .starts_with("https://cdn.trailers.xboxservices.com/")
-        && url.fragment().is_none())
-    .then(|| url.into())
+        || (base.as_str().starts_with(DYNAMIC_MEDIA) && url.as_str().starts_with(DYNAMIC_MEDIA));
+    (allowed && url.fragment().is_none()).then(|| url.into())
 }
 
 // CODECS and audio names can contain quoted commas.
@@ -141,7 +143,7 @@ fn variants(url: &str, text: &str) -> Vec<Variant> {
 }
 
 // Media Foundation needs an HTTP master to pair the chosen video with its audio.
-// Only the in-memory playlists are served here. All media stays on the Xbox CDN.
+// Only the in-memory playlists are served here.
 async fn respond(
     mut socket: TcpStream,
     files: &[(String, String)],

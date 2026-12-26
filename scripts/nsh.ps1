@@ -142,22 +142,7 @@ try {
                         if (Test-Path -LiteralPath $temporaryArchive) { Remove-Item -LiteralPath $temporaryArchive -Force }
                     }
                 } elseif ($target -eq 'macos') {
-                    $temporary = New-Item -ItemType Directory -Path "$output/$([IO.Path]::GetRandomFileName())"
-                    $image = Join-Path $temporary "$app.dmg"
-                    try {
-                        $contents = New-Item -ItemType Directory -Path "$temporary/contents"
-                        & ditto "$output/$app.app" "$contents/$app.app"
-                        if ($LASTEXITCODE -ne 0) { throw 'Failed to copy the macOS app for the disk image.' }
-                        New-Item -ItemType SymbolicLink -Path "$contents/Applications" -Target '/Applications' | Out-Null
-                        Copy-Item -LiteralPath $notices -Destination $contents
-                        & hdiutil create -volname $app -srcfolder $contents -fs HFS+ -format UDZO $image
-                        if ($LASTEXITCODE -ne 0) { throw 'Failed to create the macOS disk image.' }
-                        & hdiutil verify $image
-                        if ($LASTEXITCODE -ne 0) { throw 'Failed to verify the macOS disk image.' }
-                        Move-Item -LiteralPath $image -Destination "dist/$app.dmg" -Force
-                    } finally {
-                        Remove-Item -LiteralPath $temporary -Recurse -Force
-                    }
+                    & "$PSScriptRoot/dmg.ps1" -Bundle "$output/$app.app" -Destination "dist/$app.dmg"
                 }
             }
         }

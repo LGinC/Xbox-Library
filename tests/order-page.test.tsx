@@ -187,6 +187,45 @@ test("split payments and unit prices keep their currencies on a narrow screen", 
   }
 });
 
+for (const platform of ["ios", "android"] as const) {
+  test(`${platform} scrolls orders horizontally and vertically`, async () => {
+    const receipts = Array.from({ length: 20 }, (_, index) => ({
+      orderDate: new Date(Date.UTC(2025, 0, 30 - index)).toISOString(), orderState: "Purchased",
+      currencyCode: "USD", totalAmount: 123.45 + index,
+      orderLineItems: [{ ...line("9NBLGGH4R" + String(index).padStart(3, "0"),
+        String(index).padStart(4, "0"), "Order item " + String(index).padStart(2, "0")), unitPrice: 7 + index }],
+    }));
+    const app = await open("../App.tsx", { platform, width: 360, height: 740, clock: {}, storage: { testLibrary: JSON.stringify({
+      games: [], orders: receipts, view: "orders", lang: "en", settings: { online: false },
+    }) } });
+    await app.waitFor("Order item 00");
+    const search = app.layout("id:order-search")!;
+    const detail = () => app.layout("text:9NBLGGH4R000")!;
+    const before = detail();
+    expect(before.clipped).toBe(true);
+    for (const value of ["123.45", "7.00"]) {
+      const price = app.texts().find(text => hasMoney(text, "USD", value))!;
+      expect(app.layout("text:" + price)!.clipped).toBe(false);
+    }
+    await app.drag("Order item 00", { x: -90 });
+    expect(detail().x < before.x).toBe(true);
+    expect(app.openedUrls()).toEqual([]);
+    expect(app.layout("id:order-search")!.x).toBe(search.x);
+    await app.scroll("id:orders-horizontal", -2000);
+    expect(detail().x).toBe(before.x);
+    await app.scroll("id:orders-horizontal", 2000);
+    expect(detail().clipped).toBe(false);
+    expect(app.layout("text:SKU 0000")!.clipped).toBe(false);
+    await app.press("text:SKU 0000");
+    expect(app.openedUrls()[0]).toContain("9NBLGGH4R000");
+    const row = app.layout("text:Order item 02")!.y;
+    await app.scroll("id:order-list", 72);
+    expect(app.layout("text:Order item 02")!.y < row).toBe(true);
+    await app.type("id:order-search", "0010");
+    await app.waitUntil(() => app.shows("Order item 10") && !app.shows("Order item 02"));
+  });
+}
+
 test("restoring the same sync timestamp clears receipts from the open orders page", async () => {
   const data = { games: [], view: "orders", lang: "en", sync: { libAt: 1000 }, settings: { online: false } };
   const app = await open("../App.tsx", {

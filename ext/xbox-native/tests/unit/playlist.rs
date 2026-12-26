@@ -1,6 +1,7 @@
 use super::*;
 
 const MASTER: &str = "https://cdn.trailers.xboxservices.com/game/main.m3u8?packagedStreaming=true";
+const DYNAMIC_MASTER: &str = "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/game/main.m3u8?packagedStreaming=true";
 const HLS: &str = r#"#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="main",NAME="English, stereo",DEFAULT=YES,URI="../audio.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=900,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="main"
@@ -33,6 +34,57 @@ fn only_trusted_and_complete_audio_groups_are_used() {
         )
         .is_empty()
     );
+}
+
+#[test]
+fn dynamic_media_playlists_keep_trusted_relative_video_and_audio() {
+    let tracks = variants(DYNAMIC_MASTER, HLS);
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(
+        tracks[0].url,
+        "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/game/best.mp4.m3u8"
+    );
+    assert!(tracks[0].manifest.as_deref().unwrap().contains(
+        "URI=\"https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/audio.m3u8\""
+    ));
+    assert_eq!(
+        TrailerPlaylist::preview(DYNAMIC_MASTER.into(), HLS.into()),
+        Some(tracks[1].url.clone())
+    );
+
+    let mpd = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"><Period>
+      <AdaptationSet contentType="video"><Representation width="640" height="360" bandwidth="600"><BaseURL>video.mp4</BaseURL></Representation></AdaptationSet>
+      <AdaptationSet contentType="audio"><Representation bandwidth="128"><BaseURL>audio.mp4</BaseURL></Representation></AdaptationSet>
+    </Period></MPD>"#;
+    let tracks = variants(
+        &DYNAMIC_MASTER.replace(".m3u8?packagedStreaming=true", ".mpd"),
+        mpd,
+    );
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(
+        tracks[0].url,
+        "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/game/video.mp4"
+    );
+    assert!(tracks[0].manifest.as_deref().unwrap().contains(
+        "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/game/audio.mp4"
+    ));
+}
+
+#[test]
+fn dynamic_media_playlists_reject_untrusted_hosts_and_paths() {
+    for bad in [
+        "http://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/a.m3u8",
+        "https://cdn-dynmedia-1.microsoft.com.evil.example/is/content/microsoftassets/a.m3u8",
+        "https://cdn-dynmedia-1.microsoft.com@evil.example/is/content/microsoftassets/a.m3u8",
+        "https://cdn-dynmedia-1.microsoft.com:8443/is/content/microsoftassets/a.m3u8",
+        "https://cdn-dynmedia-1.microsoft.com/is/content/other/a.m3u8",
+        "../../other/a.m3u8",
+        "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/a.m3u8#fragment",
+    ] {
+        assert!(variants(bad, HLS).is_empty());
+        assert!(variants(DYNAMIC_MASTER, &HLS.replace("../audio.m3u8", bad)).is_empty());
+    }
+    assert!(variants(MASTER, &HLS.replace("../audio.m3u8", DYNAMIC_MASTER)).is_empty());
 }
 
 #[tokio::test]

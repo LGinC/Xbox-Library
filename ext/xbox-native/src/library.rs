@@ -75,7 +75,11 @@ pub(crate) async fn apply(
         })
     })
     .ok_or("storage.failed")?;
-    if patch.translations.is_empty() && patch.fields.is_empty() && patch.meta.is_empty() {
+    if patch.translations.is_empty()
+        && patch.media.is_none()
+        && patch.fields.is_empty()
+        && patch.meta.is_empty()
+    {
         return Ok(());
     }
     let patch = Store::current()?.apply(patch).await?;

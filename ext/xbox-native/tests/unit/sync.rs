@@ -45,6 +45,31 @@ fn keeps_manual_games_user_edits_and_hidden_products_but_drops_play_data() {
 }
 
 #[test]
+fn linked_history_keeps_its_store_page_without_becoming_a_bundle_license() {
+    let history = json!({"id":"t:42","source":"xbox","titleId":"42","name":"Played","owned":false});
+    let mut linked = history.clone();
+    linked["productId"] = json!("BASE");
+    let edition = json!({"id":"p:ED","source":"xbox","name":"Edition","productId":"ED","baseProductIds":["BASE"],"owned":true});
+    let snapshot = json!({"games":[linked,edition]});
+    let inventory = Inventory {
+        games: vec![history.clone(), edition],
+        ..Default::default()
+    };
+    let (patch, _) = combine(&snapshot, json!({}), inventory, 1);
+    let reopened = crate::model::open(patch).unwrap();
+    assert_eq!(reopened["games"], snapshot["games"]);
+
+    let mut updated = history;
+    updated["productId"] = json!("NEW");
+    let inventory = Inventory {
+        games: vec![updated],
+        ..Default::default()
+    };
+    let (patch, _) = combine(&snapshot, json!({}), inventory, 2);
+    assert_eq!(patch["games"][0]["productId"], "NEW");
+}
+
+#[test]
 fn a_store_license_change_keeps_edits_hidden_games_and_the_monthly_baseline() {
     let mut snapshot = crate::model::open(json!({
         "games":[{"id":"t:21","source":"xbox","titleId":"21","name":"Pass game","minutes":180}],

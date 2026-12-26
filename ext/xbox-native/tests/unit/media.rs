@@ -2,6 +2,57 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn damaged_chinese_descriptions_use_readable_related_language() {
+    for (locale, related, description, short) in [
+        ("zh-CN", "zh-Hant", "繁體介紹", "简短介绍"),
+        ("zh-TW", "zh-Hans", "简体介绍", "簡短介紹"),
+    ] {
+        let mut product = json!({"LocalizedProperties": [
+            {"Language": locale, "ProductDescription": "??Game�?????", "ShortDescription": "?????",
+             "PublisherWebsiteUri": "https://studio.example/", "Images": [
+                 {"ImagePurpose": "Screenshot", "Uri": "https://images.xbox.com/local.png"}
+             ]},
+            {"Language": "en-US", "ProductDescription": "English description"},
+            {"Language": related, "ProductDescription": description,
+             "PublisherWebsiteUri": "https://other.example/", "Images": [
+                 {"ImagePurpose": "Screenshot", "Uri": "https://images.xbox.com/other.png"}
+             ]}
+        ]});
+        let media = parse(&product, locale);
+        assert_eq!(media.description, description, "{locale}");
+        assert_eq!(media.website.as_deref(), Some("https://studio.example/"));
+        assert_eq!(media.screenshots, ["https://images.xbox.com/local.png"]);
+
+        product["LocalizedProperties"][0]["ShortDescription"] = json!(short);
+        assert_eq!(parse(&product, locale).description, short, "{locale}");
+
+        product["LocalizedProperties"][0]["ShortDescription"] = json!("?????");
+        product["LocalizedProperties"][2]["ProductDescription"] = json!("?????");
+        assert_eq!(
+            parse(&product, locale).description,
+            "English description",
+            "{locale}"
+        );
+    }
+}
+
+#[test]
+fn damaged_cached_descriptions_refresh_without_losing_offline_screenshots() {
+    let mut media = StoreMedia {
+        description: "Game�???".into(),
+        ..Default::default()
+    };
+    assert!(decode(&encode(123, &media).unwrap()).is_none());
+    media
+        .screenshots
+        .push("https://images.xbox.com/art.png".into());
+    let CachedMedia(_, cached, version) = decode(&encode(123, &media).unwrap()).unwrap();
+    assert_ne!(version, MEDIA_VERSION);
+    assert!(cached.description.is_empty());
+    assert_eq!(cached.screenshots, media.screenshots);
+}
+
+#[test]
 fn features_and_ratings_work_without_localized_media() {
     let product = json!({
         "Properties":{"Attributes":[
@@ -338,7 +389,7 @@ fn english_fallback_fills_matching_missing_poster_without_adding_or_replacing_tr
 }
 
 #[test]
-fn dynamic_media_hls_and_dash_are_rewritten_with_paths_and_queries_intact() {
+fn dynamic_media_keeps_original_hls_and_dash_urls_for_on_demand_probing() {
     let product = json!({"LocalizedProperties": [{"Language": "en-US", "CMSVideos": [{
         "VideoPurpose": "Trailer",
         "Caption": "Preview",
@@ -350,12 +401,12 @@ fn dynamic_media_hls_and_dash_are_rewritten_with_paths_and_queries_intact() {
     assert_eq!(media.trailers[0].caption, "Preview");
     assert_eq!(
         media.trailers[0].url,
-        "https://cdn.trailers.xboxservices.com/trailers/00000000-0000-0000-0000-000000000000/is/content/microsoftassets/game/preview/master.m3u8?token=a%2Fb&quality=high"
+        "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/game/preview/master.m3u8?token=a%2Fb&quality=high"
     );
     assert_eq!(
         media.trailers[0].dash.as_deref(),
         Some(
-            "https://cdn.trailers.xboxservices.com/trailers/00000000-0000-0000-0000-000000000000/is/content/microsoftassets/game/preview/stream.mpd?token=c%2Fd&quality=high"
+            "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/game/preview/stream.mpd?token=c%2Fd&quality=high"
         )
     );
 }

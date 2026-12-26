@@ -313,11 +313,12 @@ impl GameIndex {
         let rules = rules_changed(&self.meta, &next.meta);
         let mut changed = BTreeSet::new();
         for (i, game) in patch.translations {
-            // An empty translation only caches a catalog miss.
+            // A Store refresh can change the game itself even when the translation is identical.
             let lang = self.text("lang");
             let prior = &self.records[i].game["localized"][lang];
             let translation = &game["localized"][lang];
-            if prior["name"] != translation["name"]
+            if patch.media.is_some()
+                || prior["name"] != translation["name"]
                 || prior["img"] != translation["img"]
                 || self.records[i].game["supportedLanguages"] != game["supportedLanguages"]
             {
@@ -436,12 +437,7 @@ impl GameIndex {
     }
 
     fn display(&self, i: usize) -> &str {
-        let game = &self.records[i].game;
-        game["localized"][self.text("lang")]["name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| game["name"].as_str())
-            .unwrap_or_default()
+        crate::localize::display_name(&self.records[i].game, self.text("lang"))
     }
 
     fn scope(&self, report: bool) -> Vec<&Value> {
@@ -478,7 +474,7 @@ impl GameIndex {
             "supportedLanguage": crate::xbox::supported_language(&g["supportedLanguages"], lang),
             "devices":g["devices"], "gamePass":g["gamePass"], "minutes":g["minutes"], "owned":g["owned"],
             "progress":r["prog"], "ach":g["ach"], "acquired":g["acquired"], "lastPlayed":g["lastPlayed"],
-            "baseProductIds":g["baseProductIds"], "skuIds":g["skuIds"], "subscription":g["subscription"],
+            "baseProductIds":g["baseProductIds"], "skuIds":crate::xbox::game_skus(g), "subscription":g["subscription"],
             "productId":g["productId"], "titleId":crate::history::title_id(&g["titleId"]),
             "played":r["played"], "touched":r["touched"], "sus":r["sus"], "year":r["year"], "hours":r["plus"],
             "mark":fields["marks"], "score":score, "length":fields["hltb"], "slug":fields["overrides"]

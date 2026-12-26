@@ -60,7 +60,6 @@ jobs:
         include:
           - { target: windows, os: windows-2025 }
           - { target: linux, os: ubuntu-24.04 }
-          - { target: macos, os: macos-26-intel, rust: aarch64-apple-darwin }
           - { target: ios, os: macos-26-intel, rust: aarch64-apple-ios }
           - { target: android, os: ubuntu-24.04, rust: aarch64-linux-android }
     runs-on: ${{ matrix.os }}
@@ -99,9 +98,6 @@ jobs:
         run: |
           $target = '${{ matrix.target }}'
           $options = @('--build', $env:GITHUB_RUN_NUMBER)
-          if ($target -eq 'macos') {
-            $options += '--arch', 'universal', '--sign', '-'
-          }
           if ($env:ANDROID_KEYSTORE_BASE64 -or $env:ANDROID_KEY_ALIAS -or $env:NSH_KEYSTORE_PASSWORD) {
             if (!$env:ANDROID_KEYSTORE_BASE64 -or !$env:ANDROID_KEY_ALIAS -or !$env:NSH_KEYSTORE_PASSWORD) {
               throw 'Set all three Android signing secrets or leave all three unset.'
@@ -117,22 +113,12 @@ jobs:
           switch ($target) {
             'windows' { Copy-Item 'dist/Xbox Library.zip' release/Xbox-Library-windows-x64.zip }
             'linux'   { Copy-Item 'dist/Xbox Library.tar.gz' release/Xbox-Library-linux-x64.tar.gz }
-            'macos'   { Copy-Item 'dist/Xbox Library.dmg' release/Xbox-Library-macos-universal.dmg }
             'ios'     { ditto -c -k --keepParent 'dist/ios/Xbox Library.app' release/Xbox-Library-ios-arm64-unsigned.zip }
             'android' {
               $signature = $env:ANDROID_KEYSTORE_BASE64 ? 'release' : 'debug'
               Copy-Item 'dist/android/Xbox Library.apk' "release/Xbox-Library-android-arm64-$signature.apk"
             }
           }
-      - name: Check macOS disk image
-        if: matrix.target == 'macos'
-        run: |
-          mount_dir=$(mktemp -d)
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" release/Xbox-Library-macos-universal.dmg
-          trap 'hdiutil detach "$mount_dir"' EXIT
-          test "$(readlink "$mount_dir/Applications")" = /Applications
-          test -f "$mount_dir/LICENSE"
-          codesign --verify --strict "$mount_dir/Xbox Library.app"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.target }}
@@ -141,8 +127,104 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  macos-arm64:
+    if: github.ref_type == 'tag'
+    runs-on: macos-26
+    # A hosted runner allocation failure can be recovered by the Intel job.
+    continue-on-error: true
+    outputs:
+      runner: ${{ runner.name }}
+      uploaded: ${{ steps.upload.outcome }}
+    env: &arm64
+      MAC_ARCH: arm64
+    steps: &macos-build
+      - *checkout
+      - *nsh
+      - *cargo
+      - name: Add ARM64 target for cross-compilation
+        if: runner.arch == 'X64' && env.MAC_ARCH == 'arm64'
+        run: rustup target add aarch64-apple-darwin
+      - name: Build macOS ${{ env.MAC_ARCH }}
+        env:
+          CARGO_PROFILE_RUNNER_LTO: thin
+          CARGO_PROFILE_RUNNER_CODEGEN_UNITS: '8'
+        run: |
+          nsh package --target macos --arch "$MAC_ARCH" --build "$GITHUB_RUN_NUMBER" --sign - -o dist
+          ditto -c -k --keepParent 'dist/Xbox Library.app' "macos-$MAC_ARCH.zip"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-${{ env.MAC_ARCH }}
+          path: macos-${{ env.MAC_ARCH }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  macos-x86_64:
+    if: github.ref_type == 'tag'
+    runs-on: macos-26-intel
+    env:
+      MAC_ARCH: x86_64
+    steps: *macos-build
+
+  macos-arm64-fallback:
+    needs: macos-arm64
+    if: ${{ !cancelled() && github.ref_type == 'tag' && !needs.macos-arm64.outputs.runner }}
+    runs-on: macos-26-intel
+    env: *arm64
+    steps: *macos-build
+
+  macos:
+    needs: [macos-arm64, macos-x86_64, macos-arm64-fallback]
+    if: ${{ !cancelled() && needs.macos-x86_64.result == 'success' && needs.macos-arm64-fallback.result != 'failure' }}
+    runs-on: macos-26-intel
+    steps:
+      - name: Require a successful native build when an ARM runner was assigned
+        if: needs.macos-arm64.outputs.runner && needs.macos-arm64.outputs.uploaded != 'success'
+        run: |
+          echo "::error::The native ARM64 job failed. Check macos-arm64 for details."
+          exit 1
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: macos-*
+          merge-multiple: true
+      - name: Merge and sign the universal macOS app
+        run: |
+          ditto -x -k macos-arm64.zip arm64
+          ditto -x -k macos-x86_64.zip dist
+          app="Xbox Library.app"
+          bin=$(plutil -extract CFBundleExecutable raw -o - "dist/$app/Contents/Info.plist")
+          lipo -create "arm64/$app/Contents/MacOS/$bin" "dist/$app/Contents/MacOS/$bin" -output "$RUNNER_TEMP/universal"
+          mv "$RUNNER_TEMP/universal" "dist/$app/Contents/MacOS/$bin"
+          codesign --force --sign - --preserve-metadata=entitlements,flags "dist/$app"
+      - name: Create macOS disk image
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release
+          ./scripts/dmg.ps1 -Bundle 'dist/Xbox Library.app' -Destination release/Xbox-Library-macos-universal.dmg
+      - name: Check macOS disk image
+        run: |
+          mount_dir=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" release/Xbox-Library-macos-universal.dmg
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          test "$(readlink "$mount_dir/Applications")" = /Applications
+          test -f "$mount_dir/LICENSE"
+          app="$mount_dir/Xbox Library.app"
+          bin=$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")
+          test -x "$app/Contents/MacOS/$bin"
+          lipo "$app/Contents/MacOS/$bin" -verify_arch arm64 x86_64
+          codesign --verify --strict --all-architectures "$app"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-macos
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
   release:
-    needs: [ci, package]
+    needs: [ci, package, macos]
     if: ${{ !cancelled() && github.ref_type == 'tag' && needs.ci.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:

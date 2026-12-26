@@ -132,11 +132,14 @@ fn first<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
 }
 
 pub(crate) fn product_id(value: &Value) -> Result<String, String> {
-    value
-        .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .map(str::to_ascii_uppercase)
-        .ok_or_else(|| "sync.incomplete".into())
+    store_id(value.as_str().ok_or("sync.incomplete")?)
+}
+
+fn store_id(id: &str) -> Result<String, String> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("sync.incomplete".into());
+    }
+    Ok(id.to_ascii_uppercase())
 }
 
 pub(crate) fn sku_id(value: &Value) -> Result<Option<String>, String> {
@@ -502,7 +505,7 @@ fn description_excerpt(property: &Value, short: &str) -> bool {
 
 fn localized_short_title<'a>(property: &'a Value, script: &str) -> Option<&'a str> {
     let short = property["ShortTitle"].as_str()?.trim();
-    if !has_script(short, script) {
+    if short.is_empty() || garbled(short) || (script != "latn" && !has_script(short, script)) {
         return None;
     }
     let confirmed = ["SortTitle", "VoiceTitle", "FriendlyTitle"]
@@ -519,8 +522,103 @@ pub(crate) fn release_date(markets: &[Value]) -> Option<&str> {
         .map(str::trim)
 }
 
-fn parse_catalog(products: &[Value], locale: &str) -> Result<Map<String, Value>, String> {
+pub(crate) fn garbled(text: &str) -> bool {
+    text.contains(char::REPLACEMENT_CHARACTER)
+        || text.split_once("???").is_some_and(|(before, after)| {
+            before.is_empty() || before.ends_with(char::is_whitespace) || !after.trim().is_empty()
+        })
+}
+
+pub(crate) fn nearby_locale(target: &(String, String)) -> Option<&'static str> {
+    match (target.0.as_str(), target.1.as_str()) {
+        ("zh", "hans") => Some("zh-TW"),
+        ("zh", "hant") => Some("zh-CN"),
+        ("pt", _) => Some("pt-PT"),
+        ("es", _) => Some("es-MX"),
+        ("fr", _) => Some("fr-CA"),
+        ("en", _) => Some("en-GB"),
+        _ => None,
+    }
+}
+
+fn title<'a>(property: &'a Value, script: &str) -> Option<&'a str> {
+    let name = crate::auth::text(&property["ProductTitle"]);
+    if (name.is_some_and(garbled) || (script != "latn" && !has_script(name.unwrap_or(""), script)))
+        && let Some(short) = localized_short_title(property, script)
+    {
+        return Some(short);
+    }
+    name
+}
+
+pub(crate) fn description(property: &Value) -> Option<&str> {
+    let long = crate::auth::text(&property["ProductDescription"]);
+    long.filter(|s| !garbled(s))
+        .or_else(|| crate::auth::text(&property["ShortDescription"]))
+        .or(long)
+}
+
+#[derive(Clone, Copy)]
+enum TextField {
+    Title,
+    Description,
+}
+
+impl TextField {
+    fn read<'a>(self, property: &'a Value, script: &str) -> Option<&'a str> {
+        match self {
+            Self::Title => title(property, script),
+            Self::Description => description(property),
+        }
+    }
+}
+
+// Only corrupt fields may borrow a different translation. Keep the original artwork and metadata.
+fn resolve<'a>(
+    props: &'a [Value],
+    property: &'a Value,
+    target: &(String, String),
+    field: TextField,
+    fallbacks: &[&str],
+) -> Option<&'a str> {
+    let value = field.read(property, &target.1)?;
+    if !garbled(value) {
+        return Some(value);
+    }
+    for parts in
+        std::iter::once(target.clone()).chain(fallbacks.iter().filter_map(|l| locale_parts(l)))
+    {
+        for other in props {
+            if other["Language"].as_str().and_then(locale_parts).as_ref() == Some(&parts)
+                && let Some(text) = field.read(other, &parts.1).filter(|s| !garbled(s))
+            {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn localized_description<'a>(
+    props: &'a [Value],
+    property: &'a Value,
+    target: &(String, String),
+) -> Option<&'a str> {
+    resolve(
+        props,
+        property,
+        target,
+        TextField::Description,
+        nearby_locale(target).as_slice(),
+    )
+}
+
+pub(crate) fn parse_catalog(
+    products: &[Value],
+    locale: &str,
+) -> Result<Map<String, Value>, String> {
     let target = locale_parts(locale).ok_or("Invalid catalog locale")?;
+    let fallbacks = fallback_locales(&target);
     let mut results = Map::new();
     for product in products {
         let id = product_id(&product["ProductId"])?;
@@ -535,16 +633,11 @@ fn parse_catalog(products: &[Value], locale: &str) -> Result<Map<String, Value>,
             })
             .or_else(|| (locale == "en-US").then(|| props.first()).flatten())
             .unwrap_or(&fallback);
-        let mut name = first(property, &["ProductTitle"])
-            .cloned()
-            .unwrap_or(Value::Null);
-        if localized.is_some()
-            && target.1 != "latn"
-            && !has_script(name.as_str().unwrap_or(""), &target.1)
-            && let Some(short) = localized_short_title(property, &target.1)
-        {
-            name = json!(short);
-        }
+        let name = if localized.is_some() {
+            resolve(props, property, &target, TextField::Title, &fallbacks)
+        } else {
+            crate::auth::text(&property["ProductTitle"]).filter(|s| !garbled(s))
+        };
         let markets = catalog_objects(&product["MarketProperties"])?;
         let release_date = release_date(markets);
         let mut genres = Vec::new();
@@ -620,27 +713,33 @@ fn parse_catalog(products: &[Value], locale: &str) -> Result<Map<String, Value>,
     Ok(results)
 }
 
-pub(crate) async fn catalog_products(ids: &[String], locale: &str) -> Result<Vec<Value>, String> {
-    locale_parts(locale).ok_or("Invalid catalog locale")?;
+async fn request_products(query: &str, locale: &str) -> Result<Vec<Value>, String> {
     let languages = if locale.eq_ignore_ascii_case("en-US") {
         "en-us,neutral".to_owned()
     } else {
         format!("{},en-us,neutral", locale.to_ascii_lowercase())
     };
+    let url = format!("{DISPLAY_CATALOG}/products{query}&market={MARKET}&languages={languages}");
+    let mut response = xbox_json(site(
+        HttpRequest::get(url).header("Accept", "application/json"),
+    ))
+    .await?;
+    if response["HasMorePages"] == true {
+        return Err("sync.incomplete".into());
+    }
+    let Value::Array(products) = response["Products"].take() else {
+        return Err("sync.incomplete".into());
+    };
+    Ok(products)
+}
+
+async fn fetch_products(ids: &[String], locale: &str) -> Result<Vec<Value>, String> {
     let query = ids
         .iter()
         .map(|id| http::encode(id))
         .collect::<Vec<_>>()
         .join(",");
-    let url =
-        format!("{DISPLAY_CATALOG}/products?bigIds={query}&market={MARKET}&languages={languages}");
-    let mut response = xbox_json(site(
-        HttpRequest::get(url).header("Accept", "application/json"),
-    ))
-    .await?;
-    let Value::Array(products) = response["Products"].take() else {
-        return Err("sync.incomplete".into());
-    };
+    let products = request_products(&format!("?bigIds={query}"), locale).await?;
     for product in &products {
         let id = product["ProductId"].as_str().ok_or("sync.incomplete")?;
         if !ids
@@ -651,6 +750,175 @@ pub(crate) async fn catalog_products(ids: &[String], locale: &str) -> Result<Vec
         }
     }
     Ok(products)
+}
+
+fn fallback_locales(target: &(String, String)) -> Vec<&'static str> {
+    nearby_locale(target)
+        .into_iter()
+        .chain((target.0 != "en").then_some("en-US"))
+        .collect()
+}
+
+pub(crate) fn game_skus(game: &Value) -> &[Value] {
+    match array(&game["skuIds"]) {
+        [] if game["skuId"].is_string() => std::slice::from_ref(&game["skuId"]),
+        ids => ids,
+    }
+}
+
+// A short SKU identifies an edition within one product. Store IDs can also be ProductId/SkuId.
+fn refresh_ids(game: &Value) -> Result<(Option<String>, BTreeSet<String>), String> {
+    let mut product = game["productId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(store_id)
+        .transpose()?;
+    let mut skus = BTreeSet::new();
+    for raw in game_skus(game) {
+        let raw = raw.as_str().ok_or("sync.incomplete")?;
+        if raw.is_empty() {
+            continue;
+        }
+        let sku = if let Some((id, sku)) = raw.split_once('/') {
+            let id = store_id(id)?;
+            if product.as_ref().is_some_and(|p| *p != id) {
+                return Err("sync.incomplete".into());
+            }
+            product = Some(id);
+            sku
+        } else {
+            raw
+        };
+        skus.insert(store_id(sku)?);
+    }
+    if product.is_none()
+        && !skus.is_empty()
+        && let Some(id) = game["id"].as_str().and_then(|s| s.strip_prefix("p:"))
+    {
+        product = Some(store_id(id)?);
+    }
+    Ok((product, skus))
+}
+
+pub(crate) async fn refresh_product(game: &Value, locale: &str) -> Result<Value, String> {
+    let (product, skus) = refresh_ids(game)?;
+    let mut products = if let Some(id) = product {
+        if skus.is_empty() {
+            fetch_products(&[id], locale).await?
+        } else {
+            let ids = skus
+                .iter()
+                .map(|sku| format!("{id}/{sku}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let products = request_products(&format!("?bigIds={ids}"), locale).await?;
+            for p in &products {
+                if product_id(&p["ProductId"])? != id {
+                    return Err("sync.incomplete".into());
+                }
+            }
+            products
+        }
+    } else {
+        let title = crate::history::title_id(&game["titleId"]).ok_or("sync.incomplete")?;
+        let query = format!("/lookup?alternateId=XboxTitleId&value={title}&fieldsTemplate=Details");
+        let mut products = request_products(&query, locale).await?;
+        products.retain(|p| {
+            first(p, &["ProductKind", "ProductType"]).is_some_and(|kind| kind == "Game")
+                && p["Properties"]["IsDemo"] != true
+                && array(&p["AlternateIds"]).iter().any(|item| {
+                    item["IdType"] == "XboxTitleId"
+                        && crate::history::title_id(&item["Value"]).as_ref() == Some(&title)
+                })
+        });
+        if products.len() != 1 {
+            return Err("sync.incomplete".into());
+        }
+        product_id(&products[0]["ProductId"])?;
+        products
+    };
+    if !skus.is_empty() {
+        select_skus(&mut products, skus)?;
+    }
+    if products.len() != 1 {
+        return Err("sync.incomplete".into());
+    }
+    fill_translations(&mut products, locale).await?;
+    Ok(products.remove(0))
+}
+
+// DisplayCatalog can return a separate copy of the same product for each requested SKU.
+fn select_skus(products: &mut Vec<Value>, mut pending: BTreeSet<String>) -> Result<(), String> {
+    let mut selected = Vec::new();
+    for product in products.iter_mut() {
+        let id = product_id(&product["ProductId"])?;
+        let Value::Array(offers) = product["DisplaySkuAvailabilities"].take() else {
+            return Err("sync.incomplete".into());
+        };
+        for offer in offers {
+            let sku = &offer["Sku"];
+            if sku["Properties"]["IsTrial"] != true && pending.remove(&product_id(&sku["SkuId"])?) {
+                if !sku["ProductId"].is_null() && product_id(&sku["ProductId"])? != id {
+                    return Err("sync.incomplete".into());
+                }
+                selected.push(offer);
+            }
+        }
+    }
+    if !pending.is_empty() {
+        return Err("sync.incomplete".into());
+    }
+    products.truncate(1);
+    products[0]["DisplaySkuAvailabilities"] = Value::Array(selected);
+    Ok(())
+}
+
+pub(crate) async fn catalog_products(ids: &[String], locale: &str) -> Result<Vec<Value>, String> {
+    let mut products = fetch_products(ids, locale).await?;
+    fill_translations(&mut products, locale).await?;
+    Ok(products)
+}
+
+async fn fill_translations(products: &mut [Value], locale: &str) -> Result<(), String> {
+    let target = locale_parts(locale).ok_or("Invalid catalog locale")?;
+    // DisplayCatalog may return just one locale even when several were requested.
+    let fallbacks = fallback_locales(&target);
+    for (i, language) in fallbacks.iter().enumerate() {
+        let mut damaged = Vec::new();
+        for product in products.iter() {
+            let props = array(&product["LocalizedProperties"]);
+            let Some(primary) = localized_property(props, locale, &target) else {
+                continue;
+            };
+            if [TextField::Title, TextField::Description]
+                .into_iter()
+                .any(|field| {
+                    field.read(primary, &target.1).is_some_and(garbled)
+                        && resolve(props, primary, &target, field, &fallbacks[..=i]).is_none()
+                })
+            {
+                damaged.push(product_id(&product["ProductId"])?);
+            }
+        }
+        if damaged.is_empty() {
+            break;
+        }
+        let Ok(extra) = fetch_products(&damaged, language).await else {
+            continue;
+        };
+        for mut other in extra {
+            let id = other["ProductId"].as_str().unwrap();
+            if let Some(product) = products
+                .iter_mut()
+                .find(|p| p["ProductId"].as_str().unwrap().eq_ignore_ascii_case(id))
+                && let Some(props) = product["LocalizedProperties"].as_array_mut()
+                && let Some(more) = other["LocalizedProperties"].as_array_mut()
+            {
+                props.append(more);
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn catalog_page(ids: &[String], locale: &str) -> Result<Map<String, Value>, String> {

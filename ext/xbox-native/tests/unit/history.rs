@@ -16,7 +16,8 @@ fn history_links_by_title_product_or_name_without_overwriting_store_editions() {
         json!({"name":"Ori", "modernTitleId":22}),
         json!({"name":"Trial","titleId":"18"}),
         json!({"name":"App","type":"App","titleId":"11"}),
-        json!({"name":"Pass", "titleId":"23","gamePass":{"isGamePass":true}}),
+        json!({"name":"Pass", "titleId":"23","gamePass":{"isGamePass":true},
+            "detail":{"availabilities":[{"ProductId":"bad/id"},{"ProductId":"pass","SkuId":"1"},{"ProductId":"PASS","SkuId":"2"}]}}),
         json!({"name":"Pass", "titleId":"23"}),
     ];
     merge(
@@ -40,6 +41,8 @@ fn history_links_by_title_product_or_name_without_overwriting_store_editions() {
     assert_eq!(games[1]["titleId"], "21");
     assert_eq!(games[2]["titleId"], "22");
     assert_eq!(games[3]["id"], "t:23");
+    assert_eq!(games[3]["productId"], "PASS");
+    assert!(games[3].get("skuIds").is_none());
     assert_eq!(games[3]["owned"], false);
     assert_eq!(games[3]["gamePass"], true);
     assert!(games.iter().all(|g| g.get("products").is_none()));

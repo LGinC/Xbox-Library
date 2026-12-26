@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn refresh_sku_ids_are_scoped_to_one_store_product() {
+    for game in [
+        json!({"productId":"game","skuIds":["001a","001A",""]}),
+        json!({"id":"p:GAME","skuIds":["001A"]}),
+        json!({"skuId":"game/001a"}),
+    ] {
+        let (product, skus) = refresh_ids(&game).unwrap();
+        assert_eq!(product.as_deref(), Some("GAME"));
+        assert_eq!(skus, BTreeSet::from(["001A".to_owned()]));
+    }
+    for game in [
+        json!({"productId":"GAME","skuId":"OTHER/0010"}),
+        json!({"skuIds":["A/0010","B/0011"]}),
+        json!({"skuIds":["A/0010?market=CN"]}),
+    ] {
+        assert!(refresh_ids(&game).is_err());
+    }
+}
+
+#[test]
+fn refresh_keeps_only_requested_non_trial_skus_of_the_matching_product() {
+    let offers = json!({"ProductId":"GAME","DisplaySkuAvailabilities":[
+        {"Sku":{"SkuId":"0010","ProductId":"GAME"}},
+        {"Sku":{"SkuId":"0011","ProductId":"GAME","Properties":{"IsTrial":true}}},
+        {"Sku":{"SkuId":"0012","ProductId":"OTHER"}}
+    ]});
+    let mut products = vec![offers.clone()];
+    select_skus(&mut products, BTreeSet::from(["0010".to_owned()])).unwrap();
+    assert_eq!(
+        products[0]["DisplaySkuAvailabilities"],
+        json!([offers["DisplaySkuAvailabilities"][0]])
+    );
+    for id in ["0011", "0012", "0013"] {
+        assert!(select_skus(&mut vec![offers.clone()], BTreeSet::from([id.to_owned()])).is_err());
+    }
+}
+
+#[test]
 fn collection_prefers_purchases_and_filters_non_licenses() {
     let response = json!({"continuationToken":"next", "items":[
         {"productId":"9game","productKind":"Game","status":"Active","licensingRequired":true},
@@ -181,6 +219,27 @@ fn catalog_keeps_language_tags_from_paid_skus_and_packages_only() {
         .unwrap()
         .games;
     assert_eq!(games[0]["supportedLanguages"], json!(["zh-tw"]));
+}
+
+#[test]
+fn damaged_titles_prefer_local_short_titles_then_nearby_languages() {
+    let mut product = json!({"ProductId":"test","LocalizedProperties":[
+        {"Language":"zh-Hans","ProductTitle":"?Game� 2? - ???","ShortTitle":"游戏传奇版"},
+        {"Language":"en","ProductTitle":"Game"},
+        {"Language":"zh-HK","ProductTitle":"遊戲傳奇版"},
+    ]});
+    let name = |p: &Value| {
+        parse_catalog(std::slice::from_ref(p), "zh-CN").unwrap()["TEST"]["name"].clone()
+    };
+    assert_eq!(name(&product), "游戏传奇版");
+    product["LocalizedProperties"][0]["ShortTitle"] = json!("??遊戲????");
+    assert_eq!(name(&product), "遊戲傳奇版");
+    product["LocalizedProperties"][2]["ProductTitle"] = json!("?????");
+    assert_eq!(name(&product), "Game");
+    product["LocalizedProperties"][1]["ProductTitle"] = json!("G�me");
+    assert!(name(&product).is_null());
+    product["LocalizedProperties"][0]["ProductTitle"] = json!("什么情况???");
+    assert_eq!(name(&product), "什么情况???");
 }
 
 #[test]

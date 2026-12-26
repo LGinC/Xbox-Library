@@ -36,6 +36,23 @@ fn cached(game: &Value, lang: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+pub(crate) fn display_name<'a>(game: &'a Value, lang: &str) -> &'a str {
+    let names = &game["localized"];
+    if let Some(name) = crate::auth::text(&names[lang]["name"]) {
+        if game["source"] != "xbox" || !xbox::garbled(name) {
+            return name;
+        }
+        if let Some(target) = xbox::locale_parts(lang)
+            && let Some(nearby) = xbox::nearby_locale(&target)
+            && let Some(other) =
+                crate::auth::text(&names[nearby]["name"]).filter(|s| !xbox::garbled(s))
+        {
+            return other;
+        }
+    }
+    game["name"].as_str().unwrap_or_default()
+}
+
 fn targets(index: &GameIndex, lang: &str, force: bool) -> Vec<Target> {
     let mut products = Vec::new();
     let synced = index.meta["sync"]["libAt"].is_number();
@@ -57,10 +74,10 @@ fn targets(index: &GameIndex, lang: &str, force: bool) -> Vec<Target> {
         }
         if !force && !missing_languages && truthy(&cached) {
             let recheck = product.is_some()
-                && cached["nameVerified"] != true
-                && cached["name"]
-                    .as_str()
-                    .is_some_and(|name| xbox::needs_title_check(name, lang));
+                && cached["name"].as_str().is_some_and(|name| {
+                    xbox::garbled(name)
+                        || (cached["nameVerified"] != true && xbox::needs_title_check(name, lang))
+                });
             if !recheck {
                 continue;
             }
@@ -79,6 +96,49 @@ fn targets(index: &GameIndex, lang: &str, force: bool) -> Vec<Target> {
         });
     }
     products
+}
+
+fn translation(game: &Value, lang: &str, entry: &Value, history: bool) -> Map<String, Value> {
+    let cached = &game["localized"][lang];
+    let mut translated = Map::new();
+    for field in ["name", "img"] {
+        if let Some(value) =
+            crate::auth::text(&entry[field]).or_else(|| crate::auth::text(&cached[field]))
+            && game[field].as_str() != Some(value)
+        {
+            translated.insert(field.to_owned(), json!(value));
+        }
+    }
+    // A verified name shouldn't be fetched again on every launch.
+    if !history
+        && translated
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| xbox::needs_title_check(name, lang))
+        && (crate::auth::text(&entry["name"]).is_some() || cached["nameVerified"] == true)
+    {
+        translated.insert("nameVerified".into(), json!(true));
+    }
+    translated
+}
+
+pub(crate) fn refresh_game(game: &mut Value, lang: &str, entry: &Value) {
+    if lang == "en" {
+        for field in ["name", "img"] {
+            if let Some(value) = crate::auth::text(&entry[field]) {
+                game[field] = json!(value);
+            }
+        }
+    } else {
+        let translated = translation(game, lang, entry, false);
+        if !game["localized"].is_object() {
+            game["localized"] = json!({});
+        }
+        game["localized"][lang] = Value::Object(translated);
+    }
+    for (key, value) in crate::merge::metadata(entry) {
+        game[key] = value.clone();
+    }
 }
 
 fn merge(
@@ -120,26 +180,7 @@ fn merge(
             }
             continue;
         }
-        let mut translated = Map::new();
-        for field in ["name", "img"] {
-            if let Some(value) = crate::auth::text(&entry[field])
-                .or_else(|| crate::auth::text(&target.cached[field]))
-                && game[field].as_str() != Some(value)
-            {
-                translated.insert(field.to_owned(), json!(value));
-            }
-        }
-        // A verified name shouldn't be fetched again on every launch.
-        if !target.history
-            && translated
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| xbox::needs_title_check(name, lang))
-            && (crate::auth::text(&entry["name"]).is_some()
-                || target.cached["nameVerified"] == true)
-        {
-            translated.insert("nameVerified".into(), json!(true));
-        }
+        let translated = translation(game, lang, entry, target.history);
         if languages.is_none() && target.cached.as_object() == Some(&translated) {
             continue;
         }

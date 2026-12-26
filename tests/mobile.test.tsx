@@ -42,6 +42,43 @@ for (const platform of ["ios", "android"] as const) {
     await app.press("id:close");
     expect(app.requests().map(r => r.url)).toEqual([deviceCode.slice(5), deviceCode.slice(5)]);
   });
+
+  test(`${platform} scrolls the library table horizontally and vertically`, async () => {
+    const games = Array.from({ length: 20 }, (_, i) => ({
+      id: "g" + String(i).padStart(2, "0"), name: "Game " + String(i).padStart(2, "0"), source: "manual",
+    }));
+    const testLibrary = JSON.stringify({
+      games, settings: { online: false }, sort: { key: "name", dir: "asc" },
+      mc: { g00: { status: "ok", user: 8.3, meta: 95, userCount: 857 } },
+    });
+    const app = await open("../App.tsx", { ...device, clock: {}, storage: { testLibrary } });
+    await app.waitFor("id:game-g00");
+    expect(app.layout("id:tab-all")!.y).toBe(app.layout("id:tab-later")!.y);
+    const header = app.layout("id:sort-meta")!;
+    expect(header.clipped).toBe(false);
+    expect(app.layout("text:95")!.x).toBe(header.x);
+    expect(app.layout("id:game-g05")!.clipped).toBe(false);
+    const rowY = app.layout("id:game-g02")!.y;
+    await app.drag("id:game-g01", { x: -96 });
+    const moved = app.layout("id:sort-meta")!.x;
+    expect(moved < header.x).toBe(true);
+    expect(app.layout("text:95")!.x).toBe(moved);
+    expect(app.shows("id:close")).toBe(false);
+    expect(app.layout("id:more-g00")!.clipped).toBe(false);
+    await app.press("id:more-g00");
+    expect(app.shows("id:menu-details")).toBe(true);
+    await app.press("id:close");
+    await app.scroll("id:games", 72);
+    expect(app.layout("id:game-g02")!.y < rowY).toBe(true);
+    await app.scroll("id:games-horizontal", 2000);
+    expect(app.layout("id:sort-mine")!.clipped).toBe(false);
+    await app.press("id:sort-mine");
+    expect(JSON.parse(app.storage().testLibrary).sort).toEqual({ key: "mine", dir: "desc" });
+    await app.press("id:grid");
+    await app.waitFor("id:game-g00");
+    await app.press("id:list");
+    expect(app.layout("id:sort-meta")!.x).toBe(header.x);
+  });
 }
 
 test("mobile exports send the generated file to the system share sheet", async () => {
