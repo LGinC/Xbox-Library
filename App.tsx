@@ -5,13 +5,15 @@ import { hasGames, ready, page, state } from "./src/core/state";
 import { animateAccent, edge } from "./src/ui/accent";
 import { Action, Caption, primary, Icon, ink, muted, pad, Sheet, wide } from "./src/ui/controls";
 import { Connect, Manual, Welcome } from "./src/pages/Import";
-import { busy, close, dialog, error, progress, selected, show, start, status, stopScores, switchPage, undo, unhide } from "./src/store";
+import { busy, close, connect, dialog, error, progress, selected, show, start, status, stopScores, switchPage, syncFailure, undo, unhide } from "./src/store";
 import icon from "./assets/icon.webp";
 import { Library } from "./src/pages/Library";
 import { Orders } from "./src/pages/Orders";
 import { Details, GameMenu } from "./src/pages/Details";
 import { Filters, Pick, Settings } from "./src/pages/Panels";
 import { Stats } from "./src/pages/Stats";
+import { UpdateNotice, Updates } from "./src/components/Updates";
+import { updates } from "./src/services/updates";
 
 let search: InputRef | undefined;
 let orderSearch: InputRef | undefined;
@@ -54,7 +56,7 @@ function Content() {
     r: () => { if (!dialog() && hasGames()) show("pick"); },
     s: () => { if (!dialog()) switchPage(page() === "stats" ? state().libraryView : "stats"); },
   }, { when: "notEditing" });
-  const titles: Record<string, TranslationKey> = { xbox: "setup.connect", add: "importTitle", settings: "menu.settings", filters: "chooseFilter", details: "app.details", gameMenu: "library.more", pick: "pick.title" };
+  const titles: Record<string, TranslationKey> = { xbox: "setup.connect", add: "importTitle", settings: "menu.settings", updates: "update.title", filters: "chooseFilter", details: "app.details", gameMenu: "library.more", pick: "pick.title" };
   return <View class="flex-1">
     <Header />
     {libraryPage() && empty() && <Welcome />}
@@ -64,20 +66,23 @@ function Content() {
     </View>
     {statistics() && !empty() && <Stats />}
     {page() === "orders" && <Orders input={el => orderSearch = el} />}
+    <UpdateNotice />
     {showStatus() && <View class="flex-row gap-3 items-center px-6 min-h-12 bg-muted">
       <View class="flex-1 gap-1.5 py-2">
         <Text role="status" class="text-sm line-clamp-2" style={{ color: error() ? token("destructive") : ink }}>
           {error() || (undo() && !showProgress() ? t("library.hiddenToast", { title: undo()!.title }) : status())}
         </Text>
+        {!!error() && !!syncFailure() && <Caption text={syncFailure()} />}
         {showProgress() && <Progress testID="sync-progress" value={progress()! * 100} accessibilityLabel={status()}
           trackClass="h-1.5 rounded bg-track overflow-hidden" indicatorClass="h-full rounded" indicatorStyle={{ backgroundColor: edge }} />}
       </View>
+      {!!error() && !!syncFailure() && <Action id="retry-sync" label={t("details.retry")} disabled={!!busy()} tap={connect} />}
       {undo() && !showProgress() && <Action flat label={t("common.undo")} tap={() => unhide(undo()!)} />}
       {busy() === "scores" ? <Action label={t("common.stop")} tap={stopScores} /> :
         !showProgress() && <Action iconOnly flat icon="close" label={t("common.close")} tap={() => { error.set(""); status.set(""); undo.set(null); }} />}
     </View>}
     <Sheet open={!!dialog()} title={dialog() ? t(titles[dialog()]) : ""} close={close}
-        width={isDetails() ? 680 : 570} fade={isDetails()}>
+        width={isDetails() ? 680 : 570} fade={isDetails()} scroll={dialog() !== "filters"}>
       {dialog() === "add" && <Manual />}
       {dialog() === "xbox" && <Connect />}
       {isDetails() && !!selected() && <Details />}
@@ -85,6 +90,7 @@ function Content() {
       {dialog() === "pick" && <Pick />}
       {dialog() === "filters" && <Filters />}
       {dialog() === "settings" && <Settings />}
+      {dialog() === "updates" && <Updates />}
       {!!error() && <Text role="alert" class="text-sm text-destructive">{error()}</Text>}
     </Sheet>
   </View>;
@@ -93,6 +99,7 @@ function Content() {
 function App() {
   animateAccent();
   start();
+  updates.start().catch(() => updates.stage.set("failed"));
   return <View class="flex-1 bg-background" style={{
     paddingTop: safeArea().top, paddingBottom: safeArea().bottom,
     paddingLeft: safeArea().left, paddingRight: safeArea().right,

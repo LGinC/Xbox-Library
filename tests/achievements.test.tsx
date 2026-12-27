@@ -55,6 +55,11 @@ test("missing totals are filled from all achievement pages and shared with the o
   await app.press("id:details-achievements");
   await app.waitFor("成就 0");
   expect(app.shows("已解锁 6 / 30 项成就 · 60 / 1000 G")).toBe(true);
+  await app.press("id:locked-only");
+  await app.waitFor("成就 6");
+  expect(app.shows("成就 0")).toBe(false);
+  await app.press("id:locked-only");
+  await app.waitFor("成就 0");
   await app.press("id:achievements-close");
   expect(app.shows("成就  20%")).toBe(true);
   expect(calls).toBe(2);

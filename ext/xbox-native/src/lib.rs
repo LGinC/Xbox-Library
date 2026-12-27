@@ -1,5 +1,6 @@
 //! Native operations shared by the Xbox Library screens.
 mod achievements;
+mod activity;
 mod auth;
 mod awards;
 mod backcompat;
@@ -21,6 +22,7 @@ mod media;
 mod merge;
 mod model;
 mod oauth;
+mod personal;
 mod playlist;
 mod profile;
 mod ratings;

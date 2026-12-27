@@ -15,7 +15,15 @@ const LISTS: TableDefinition<(&str, u64), &[u8]> = TableDefinition::new("lists")
 const MEDIA: TableDefinition<(&str, &str), &[u8]> = TableDefinition::new("media");
 const MEDIA_USED: TableDefinition<(&str, &str), i64> = TableDefinition::new("media_used");
 const MEDIA_RETENTION: i64 = 30 * 86_400_000;
-const MAPS: &[&str] = &["marks", "hidden", "overrides", "mc", "hltb"];
+const MAPS: &[&str] = &[
+    "marks",
+    "hidden",
+    "overrides",
+    "mc",
+    "hltb",
+    "stamps",
+    "_profiles",
+];
 
 #[derive(Default)]
 pub(crate) struct Patch {

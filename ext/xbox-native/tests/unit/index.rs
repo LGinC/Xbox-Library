@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn languages_status_tags_issues_and_named_filters_follow_edits() {
+    let data = crate::model::open(json!({
+        "games":[{"id":"a","name":"A","supportedLanguages":["zh_CN","zh-HK"]},
+            {"id":"b","name":"B","supportedLanguages":["en-US"]},{"id":"c","name":"C"}],
+        "mc":{"a":{"status":"notfound"},"b":{"status":"error"},"c":{"status":"ok","year":1995}},
+        "marks":{"a":{"later":1}}
+    }))
+    .unwrap();
+    let mut index = GameIndex::build(data);
+    for lang in ["zh", "hans", "hant"] {
+        assert_eq!(index.count(json!({"language":lang}), String::new()), 1);
+    }
+    assert_eq!(index.count(json!({"language":"unknown"}), "C".into()), 1);
+    assert_eq!(index.count(json!({"issues":"all"}), String::new()), 3);
+    for issue in ["unmatched", "suspect", "error"] {
+        assert_eq!(index.count(json!({"issues":issue}), String::new()), 1);
+    }
+    for (action, args) in [
+        ("tags", json!({"id":"a","tags":["RPG"]})),
+        ("status", json!({"id":"a","status":"finished"})),
+    ] {
+        index = index.updated(index.edit(action, &args, 50).unwrap());
+    }
+    let filters = json!({"language":"zh","status":"finished","tag":"RPG"});
+    assert_eq!(index.count(filters.clone(), String::new()), 1);
+    assert!(
+        index
+            .edit("status", &json!({"id":"a","status":"invalid"}), 51)
+            .is_err()
+    );
+    assert!(
+        index
+            .edit("tags", &json!({"id":"a","tags":[42]}), 51)
+            .is_err()
+    );
+    let mut snapshot = index.snapshot();
+    assert_eq!(snapshot["marks"]["a"]["later"], 1);
+    assert_eq!(snapshot["marks"]["a"]["statusAt"], 50);
+    crate::model::preference(&mut snapshot,"lists",json!({"My RPGs":{"view":"later","query":"A","filters":filters,"sort":{"key":"user","dir":"desc"}}})).unwrap();
+    let text = crate::backup::create(&snapshot);
+    let mut restored = crate::model::open(crate::backup::parse(&text).unwrap()).unwrap();
+    crate::model::preference(&mut restored, "applyList", json!("My RPGs")).unwrap();
+    assert_eq!(restored["filters"], filters);
+    assert_eq!(restored["view"], "later");
+    assert_eq!(restored["stamps"]["a"]["tags"], 50);
+}
+
+#[test]
 fn manual_play_state_precedes_thresholds_and_history() {
     let game = json!({"id":"1","name":"Halo","played":true,"minutes":119});
     let mut settings = json!({"rule":true,"minHours":2,"minPct":1});

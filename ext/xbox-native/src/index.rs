@@ -66,7 +66,9 @@ fn row(g: &Value, settings: &Value, fields: &Value) -> Value {
     } else {
         above(minutes, &settings["minHours"], 60.0) || above(pct, &settings["minPct"], 1.0)
     };
-    let played = truthy(&mark["played"]) || (!truthy(&mark["unplayed"]) && auto);
+    let played = crate::model::valid_status(&mark["status"])
+        || truthy(&mark["played"])
+        || (!truthy(&mark["unplayed"]) && auto);
     let year = crate::ratings::year_of(&[&mc["year"], &h["year"], &g["releaseDate"]]);
     let genres = mc["genres"]
         .as_array()
@@ -97,10 +99,26 @@ fn row(g: &Value, settings: &Value, fields: &Value) -> Value {
         .collect::<Vec<_>>()
         .join("\n");
     let last = timestamp(&g["lastPlayed"]);
+    let mut languages = BTreeSet::new();
+    for tag in g["supportedLanguages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if let Some((name, script)) = crate::xbox::locale_parts(&tag.trim().replace('_', "-"))
+            && !matches!(name.as_str(), "und" | "neutral")
+        {
+            languages.insert(if name == "zh" { script } else { name });
+        }
+    }
+    let scores = [&fields["mc"]["status"], &fields["hltb"]["status"]];
     json!({
         "id":id,"name":g["name"],"search":search,"type":g["type"],"devices":g["devices"],
         "gamePass":g["gamePass"],"owned":g["owned"],"played":played,"touched":touched,
         "later":mark["later"],"marked":mark["played"],"rating":mark["rating"],
+        "status":mark["status"], "tags":mark["tags"],"languages":languages,
+        "unmatched":scores.iter().any(|s| *s=="notfound"),"error":scores.iter().any(|s| *s=="error"),
         "genres":genres,"user":mc["user"],"meta":mc["meta"],"votes":mc["userCount"],
         "year":year,"sus":suspicious,"plus":plus,"main":h["main"],"full":h["full"].as_f64().or(plus),
         "minutes":g["minutes"],"hrs":minutes/60.0,"hasMin":minutes>0.0,"prog":progress,
@@ -108,7 +126,7 @@ fn row(g: &Value, settings: &Value, fields: &Value) -> Value {
     })
 }
 
-const FIELDS: [&str; 4] = ["marks", "mc", "hltb", "overrides"];
+const FIELDS: [&str; 5] = ["marks", "mc", "hltb", "overrides", "stamps"];
 
 fn rules_changed(before: &Value, after: &Value) -> bool {
     ["rule", "minHours", "minPct"]
@@ -179,7 +197,10 @@ impl GameIndex {
     pub(crate) fn reconcile(mut data: Value, previous: Option<&Self>) -> Self {
         let revision = revision();
         let mut rest = json!({});
-        for key in FIELDS.into_iter().chain(["orders", "extras", "hidden"]) {
+        for key in FIELDS
+            .into_iter()
+            .chain(["orders", "extras", "hidden", "activity", "_profiles"])
+        {
             rest[key] = data
                 .as_object_mut()
                 .unwrap()
@@ -266,6 +287,10 @@ impl GameIndex {
         Some((i, &self.records[i]))
     }
 
+    pub(crate) fn has_profile(&self, xuid: &str) -> bool {
+        self.rest["_profiles"].get(xuid).is_some()
+    }
+
     pub(crate) fn snapshot(&self) -> Value {
         let mut data = (*self.rest).clone();
         data.as_object_mut()
@@ -291,6 +316,7 @@ impl GameIndex {
             data[key][id] = entry.clone();
         }
         crate::edits::edit(&mut data, action, args, now)?;
+        crate::personal::stamp(&mut data, id, &record.fields["marks"], now);
         let mut patch = Patch::default();
         for key in FIELDS {
             let value = data[key].get(id);
@@ -486,7 +512,7 @@ impl GameIndex {
         json!({
             "revision":self.revision, "libraryRevision":self.library_revision, "genres":self.genres.keys().collect::<Vec<_>>(), "lang":data["lang"], "gamertag":data["account"]["gamertag"],
             "hiddenCount":self.rest["hidden"].as_object().map_or(0, |map|map.len()),
-            "layout":data["layout"], "view":data["view"], "libraryView":data["libraryView"],
+            "layout":data["layout"], "view":data["view"], "libraryView":data["libraryView"], "lists":data["lists"],
             "settings":data["settings"], "sort":data["sort"], "filters":data["filters"],
             "home":data["home"], "statsList":data["statsPrefs"]["list"],
             "libAt":data["sync"]["libAt"].as_i64(), "fetchAt":data["sync"]["fetchAt"].as_i64(),
@@ -497,6 +523,27 @@ impl GameIndex {
 
 #[class]
 impl GameIndex {
+    /// List inactive profiles without exposing their game or order data.
+    pub fn profiles(&self) -> Vec<Value> {
+        self.rest["_profiles"].as_object().into_iter().flatten().map(|(id,profile)|
+            json!({"id":id,"gamertag":profile["account"]["gamertag"],"count":profile["games"].as_array().map_or(0,Vec::len)})).collect()
+    }
+
+    /// Large, infrequently viewed collections stay off the per-edit bridge.
+    pub fn activity(&self) -> Value {
+        self.rest["activity"].clone()
+    }
+
+    /// Return names and IDs only, including dormant hidden licenses.
+    pub fn hidden_games(&self) -> Vec<Value> {
+        self.rest["hidden"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(id, entry)| json!({"id":id, "name":entry["name"].as_str().unwrap_or(id)}))
+            .collect()
+    }
+
     /// Read order summaries separately from the frequently updated game list.
     pub fn orders(&self) -> Value {
         self.rest["orders"].clone()

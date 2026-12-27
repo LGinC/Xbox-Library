@@ -86,7 +86,7 @@ export function Meter(p: { fraction: number; color?: string }) {
   </View>;
 }
 
-export function Sheet(p: { title: string; close: () => void; closeId?: string; children?: JSX.Element; width?: number; open: boolean; fade?: boolean }) {
+export function Sheet(p: { title: string; close: () => void; closeId?: string; children?: JSX.Element; width?: number; open: boolean; fade?: boolean; scroll?: boolean }) {
   return <Dialog open={p.open} animation={p.fade ? "fade" : "slide"} accessibilityLabel={p.title} onOpenChange={e => { if (!e.open) p.close(); }}
       android={{ statusBarTranslucent: true }}
       backdropClass="bg-scrim/65" class="m-auto shrink rounded-xl border border-border bg-popover"
@@ -98,6 +98,6 @@ export function Sheet(p: { title: string; close: () => void; closeId?: string; c
       <Heading text={p.title} />
       <Action flat iconOnly icon="close" label={t("common.close")} tap={p.close} id={p.closeId ?? "close"} />
     </View>}
-    {p.open && <Scroll class="shrink" contentClass={compact() ? "p-3 gap-3" : "p-6 gap-4"}>{p.children}</Scroll>}
+    {p.open && (p.scroll === false ? p.children : <Scroll class="shrink" contentClass={compact() ? "p-3 gap-3" : "p-6 gap-4"}>{p.children}</Scroll>)}
   </Dialog>;
 }

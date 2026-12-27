@@ -6,7 +6,8 @@ import { t } from "nsh/i18n";
 import { HU, dateS, fmtMin, genreName, nGames, nf } from "../core/i18n.js";
 import { HLTB_SITE, MC_GAME, XBOX_STORE } from "../core/urls";
 import { gameTags } from "../services/labels";
-import { Action, Caption, compact, Field, Heading, Meter, Sheet } from "../ui/controls";
+import { Action, Caption, Choice, compact, Field, Heading, Meter, Sheet } from "../ui/controls";
+import { statusOptions } from "../components/SmartLists";
 import { Achievements } from "../components/Achievements";
 import { StoreMedia } from "../components/StoreMedia";
 import { Purchase } from "../components/Purchase";
@@ -149,6 +150,27 @@ function releaseDate(raw?: string | null) {
   return dateS(date, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
 }
 
+function PlayInfo(p: { game: Game }) {
+  const tag = signal("");
+  const tags = () => p.game.mark?.tags ?? [];
+  const save = (value: string[]) => edit("tags", { id: p.game.id, tags: value }, () => tag.set(""));
+  return <View class="gap-2">
+    <View class="flex-row items-center justify-between flex-wrap gap-2">
+      <Caption text={t("play.status")} />
+      <Choice id="play-status" label={t("play.status")} value={p.game.mark?.status ?? ""}
+        options={statusOptions()} change={status => edit("status", { id: p.game.id, status })} />
+    </View>
+    <View class="flex-row items-center gap-2">
+      <View class="flex-1"><Field id="tag-name" label={t("play.tags")} value={tag()} edit={tag.set} max={40} /></View>
+      <Action id="add-tag" icon="plus" iconOnly label={t("play.addTag")} disabled={!tag().trim() || tags().includes(tag().trim()) || tags().length >= 32}
+        tap={() => save([...tags(), tag().trim()])} />
+    </View>
+    {!!tags().length && <View class="flex-row flex-wrap gap-1">
+      {tags().map(name => <Action label={name} hint={t("lists.delete") + " " + name} icon="close" flat tap={() => save(tags().filter(t => t !== name))} />)}
+    </View>}
+  </View>;
+}
+
 export function Details() {
   const initial = byId().get(selected());
   if (!initial) return <View />;
@@ -247,6 +269,7 @@ export function Details() {
     {refresh() === "failed" && <Text role="alert" class="text-sm text-end text-destructive">{t("details.storeRefreshFailed")}</Text>}
     {(g().titleId || g().ach || g().progress != null) && <Achievements game={g()} />}
     {productId() && <StoreMedia media={media} />}
+    <PlayInfo game={g()} />
     <View class="gap-2">
       <Heading text={t("app.rating")} />
       <View class="flex-row flex-wrap gap-1">

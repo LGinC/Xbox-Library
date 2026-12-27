@@ -75,6 +75,8 @@ fn a_store_license_change_keeps_edits_hidden_games_and_the_monthly_baseline() {
         "games":[{"id":"t:21","source":"xbox","titleId":"21","name":"Pass game","minutes":180}],
         "hidden":{"p:B":{"game":{"id":"p:B","source":"xbox","titleId":"22","name":"Hidden"}}},
         "marks":{"t:21":{"note":"Keep this","rating":9},"p:B":{"later":1}},
+        "stamps":{"t:21":{"rating":33}},
+        "activity":{"since":1,"log":[{"at":2,"changes":[{"id":"t:21","name":"Pass game","minutes":40,"achievements":1,"points":5,"added":false}]}]},
         "hltb":{"t:21":{"manual":true,"main":7}},
         "overrides":{"t:21":"game"}, "mc":{"t:21":{"status":"ok","user":9}},
         "home":{"challenge":{"month":"2026-12","base":["t:21","p:B"]}}
@@ -96,6 +98,8 @@ fn a_store_license_change_keeps_edits_hidden_games_and_the_monthly_baseline() {
     assert_eq!(summary.added, 0);
     assert_eq!(summary.hidden, 1);
     assert_eq!(snapshot["games"][0]["minutes"], 180);
+    assert_eq!(snapshot["activity"]["log"][0]["changes"][0]["id"], "p:A");
+    assert_eq!(snapshot["stamps"]["p:A"]["rating"], 33);
     assert_eq!(
         snapshot["marks"]["p:A"],
         json!({"note":"Keep this","rating":9})

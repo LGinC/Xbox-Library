@@ -3,11 +3,12 @@ import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { Library as NativeLibrary } from "xbox-native";
 import { dateS, fmtMin, fmtPct, genreName, nf } from "../core/i18n.js";
-import { filters, games, page, positions, query, results, rows, state, stats, type Game } from "../core/state";
+import { activeFilters, games, page, positions, query, results, rows, state, stats, type Game } from "../core/state";
 import { Action, Caption, Choice, compact, Field, Meter, pad, wide } from "../ui/controls";
 import { details, preference, resetFilters, selected, show, switchPage, toggle } from "../store";
-import { Home } from "../components/Home";
-import { gameTags } from "../services/labels";
+import { Home, smallScreen } from "../components/Home";
+import { FilterChips } from "../components/SmartLists";
+import { gameTags, matchTags } from "../services/labels";
 import { Cover, hours, LanguageBadge, languageName, Score } from "../components/Game";
 
 const mobile = !platform.desktop;
@@ -94,7 +95,7 @@ function Item(p: { g: Game; grid: boolean; size: number }) {
   const name = () => p.g.title;
   const label = () => p.g.supportedLanguage ? name() + " · " + languageName(p.g.supportedLanguage) : name();
   const subtitle = () => {
-    return [!p.grid && expanded() ? "" : p.g.year, ...gameTags(p.g), m().genres?.slice(0, 2).map(genreName).join(" / "),
+    return [!p.grid && expanded() ? "" : p.g.year, ...matchTags(p.g), ...gameTags(p.g), m().genres?.slice(0, 2).map(genreName).join(" / "),
       mk().rating ? "★ " + mk().rating : "", mk().note ? t("library.note") : ""].filter(Boolean).join("  ·  ") ||
       (p.g.played ? t("app.played") : t("app.notPlayed"));
   };
@@ -210,15 +211,17 @@ function MobileTable() {
 }
 
 export function Library(p: { input: (ref: InputRef) => void }) {
+  const homeOpen = signal(false);
+  const showHome = computed(() => !smallScreen() || homeOpen());
   const grid = computed(() => state().layout === "grid");
   const hasRows = computed(() => positions().length > 0);
   const sort = () => state().sort;
   const changeSort = (key: string, dir: string) => preference("sort", { key, dir });
   const labels = computed(() => Object.fromEntries(Object.entries(sortLabels).map(([key, s]) => [key, t(`sort.${s}`)])));
-  const active = computed(() => Object.values(filters()).some(v => v && v !== "0"));
+  const active = computed(() => activeFilters().length > 0);
   const canClear = computed(() => !!query() || active());
   return <View class={tight() ? "flex-1 pt-2" : "flex-1 pt-5"} style={{ paddingHorizontal: pad() }}>
-    {wide() && windowSize().height >= 680 && <Home />}
+    {showHome() && <Home closeMobile={() => homeOpen.set(false)} />}
     {compact() ? <Scroll horizontal class="h-10" fadingEdgeLength={12} scrollsToTop={false}>
       <ViewTabs />
     </Scroll> : <View class={tight() ? "flex-row items-center gap-1 pb-2" : "flex-row items-center gap-1 py-3"}>
@@ -232,6 +235,7 @@ export function Library(p: { input: (ref: InputRef) => void }) {
             hint={t("filters.search") + (compact() ? "" : "   /")} />
         </View>
         {canClear() && <Action icon="close" iconOnly label={t("filters.clear")} tap={resetFilters} />}
+        {!showHome() && <Action id="home-toggle" icon="dice" iconOnly label={t("home.show")} tap={() => homeOpen.set(true)} />}
         <Action icon="filter" iconOnly={compact()} label={t("chooseFilter")} active={active()} tap={() => show("filters")} id="filters" />
       </View>
       <View class="flex-row gap-2 items-center">
@@ -242,6 +246,7 @@ export function Library(p: { input: (ref: InputRef) => void }) {
         {compact() && <LayoutButtons />}
       </View>
     </View>
+    <FilterChips />
     {grid() ? hasRows() && <GameList grid /> : mobile ? hasRows() && <MobileTable /> : <>
       <TableHeader />
       <DesktopRows />

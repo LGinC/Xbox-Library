@@ -1,8 +1,16 @@
 {
   "name": "Xbox Library",
   "id": "io.github.lginc.xboxlibrary",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "build": 1,
+  "updater": {
+    "github": "LGinC/Xbox-Library",
+    "publicKey": "8qV5A+jXN8+GtuqB+yZ98vH+2c7spj547HhdIZQowos=",
+    "channels": {
+      "proxy": "https://gh-proxy.com/https://github.com/LGinC/Xbox-Library/releases/latest/download/latest.json",
+      "backup": "https://ghproxy.net/https://github.com/LGinC/Xbox-Library/releases/latest/download/latest.json"
+    }
+  },
   "icon": {
     "ios": "assets/icon-ios.svg",
     "android": "assets/icon.svg",
@@ -63,6 +71,7 @@
         "user.auth.xboxlive.com",
         "xsts.auth.xboxlive.com",
         "titlehub.xboxlive.com",
+        "catalog.gamepass.com",
         "achievements.xboxlive.com",
         "www.trueachievements.com",
         "userstats.xboxlive.com",

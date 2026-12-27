@@ -1,11 +1,13 @@
-import { cleanup, computed, locale, reduceMotion, signal, View } from "nsh";
-import { byId, filters, games, hasGames, index, query, sameData, state, stats } from "../core/state";
+import { cleanup, computed, locale, reduceMotion, Scroll, signal, View } from "nsh";
+import { activeFilters, byId, filters, games, hasGames, index, query, sameData, state, stats } from "../core/state";
 import { t } from "nsh/i18n";
 import { Library, Xbox } from "xbox-native";
 import { dateS, fmtMin, genreName, HU, nf } from "../core/i18n.js";
 import { Action, Caption, Choice, compact, Field, Heading, Toggle } from "../ui/controls";
 import { Cover, Extras, hours, Score } from "../components/Game";
-import { busy, clearCache, clearData, close, connect, details, download, languages, preference, resetFilters, restore, setLanguage, signOut, toggle, unhide, updateScores } from "../store";
+import { HiddenGames, SmartLists } from "../components/SmartLists";
+import { busy, clearCache, clearData, close, connect, details, download, languages, manageProfile, preference, resetFilters, restore, setLanguage, show, signOut, syncDevices, toggle, updateScores } from "../store";
+import { version } from "../services/updates";
 
 const numeric = (values: readonly number[], unit = "") => Object.fromEntries(values.map(n => [String(n), n.toLocaleString(locale()) + unit]));
 type Prefs = ReturnType<typeof state>["settings"];
@@ -69,21 +71,24 @@ export function Filters() {
   };
   const labels = ["filters.device", "filters.ownership", "filters.genre", "filters.score", "minTime", "maxTime"] as const;
   const apply = () => preference("filters", f(), close);
-  return <View class="gap-3">
-    {Object.entries(options).map(([key, opts], i) => <View class={compact() ? "gap-1" : "flex-row items-center justify-between gap-2"}>
-      <View class={compact() ? "" : "flex-1"}><Caption text={t(labels[i])} /></View>
-      {key === "maxHours" ? <Limit id={key} label={t(labels[i])} options={opts()} value={String(f()[key] ?? "0")}
-        change={v => f.set({ ...f(), [key]: v })} invalid={invalid.set} /> :
-        <Choice label={t(labels[i])} options={opts()} width={230} value={String(f()[key] ?? (i < 3 ? "" : "0"))}
-          change={v => f.set({ ...f(), [key]: v })} />}
-    </View>)}
-    {([["min100", "filters.minVotes"], ["hideNoScore", "filters.hasScore"], ["gpOnly", "device.gamePass"], ["hideApps", "filters.hideApps"]] as const).map(([key, label]) =>
-      (key !== "gpOnly" || showGamePass()) && <Toggle label={t(label)} checked={!!f()[key]} tap={() => f.set({ ...f(), [key]: !f()[key] })} />)}
-    <View class={compact() ? "flex-row flex-wrap justify-between gap-2 pt-3 border-t border-border" : "flex-row justify-between pt-3 border-t border-border"}>
+  return <>
+    <Scroll class="shrink" contentClass={compact() ? "p-3 gap-3" : "p-6 gap-3"}>
+      <SmartLists draft={f()} change={f.set} invalid={invalid()} />
+      {Object.entries(options).map(([key, opts], i) => <View class={compact() ? "gap-1" : "flex-row items-center justify-between gap-2"}>
+        <View class={compact() ? "" : "flex-1"}><Caption text={t(labels[i])} /></View>
+        {key === "maxHours" ? <Limit id={key} label={t(labels[i])} options={opts()} value={String(f()[key] ?? "0")}
+          change={v => f.set({ ...f(), [key]: v })} invalid={invalid.set} /> :
+          <Choice label={t(labels[i])} options={opts()} width={230} value={String(f()[key] ?? (i < 3 ? "" : "0"))}
+            change={v => f.set({ ...f(), [key]: v })} />}
+      </View>)}
+      {([["min100", "filters.minVotes"], ["hideNoScore", "filters.hasScore"], ["gpOnly", "device.gamePass"], ["hideApps", "filters.hideApps"]] as const).map(([key, label]) =>
+        (key !== "gpOnly" || showGamePass()) && <Toggle label={t(label)} checked={!!f()[key]} tap={() => f.set({ ...f(), [key]: !f()[key] })} />)}
+    </Scroll>
+    <View class={compact() ? "flex-row flex-wrap justify-between gap-2 p-3 border-t border-border" : "flex-row justify-between py-3 px-6 border-t border-border"}>
       <Action label={t("filters.clear")} flat tap={() => { resetFilters(); close(); }} />
       <Action id="apply" disabled={invalid()} label={t("result") + "  " + index().count(f(), query())} primary tap={apply} />
     </View>
-  </View>;
+  </>;
 }
 
 export function settingsDraft() {
@@ -121,6 +126,35 @@ function CacheSettings() {
   </View>;
 }
 
+function Profiles() {
+  const open = signal(false);
+  const saved = computed(() => open() ? index().profiles() as { id: string; gamertag?: string; count: number }[] : []);
+  const devices = signal(false);
+  return <View class="gap-2">
+    <View class="flex-row flex-wrap gap-2">
+      <Action id="profiles" active={open()} label={t("profiles.title")} tap={() => open.set(!open())} />
+      <Action id="devices" active={devices()} label={t("devices.title")} tap={() => devices.set(!devices())} />
+    </View>
+    {open() && <View class="p-3 gap-2 bg-secondary rounded-md">
+      <Heading text={t("profiles.current") + " · " + (state().gamertag || t("profiles.local"))} />
+      <Caption text={t("profiles.help")} />
+      {saved().map(profile => <View class="flex-row flex-wrap items-center gap-1">
+        <View class="flex-1"><Caption text={(profile.gamertag || (profile.id.startsWith("local-") ? t("profiles.local") : profile.id)) + " · " + profile.count} /></View>
+        <Action id={"switch-" + profile.id} disabled={!!busy()} label={t("profiles.switch")} tap={() => manageProfile(profile.id)} />
+        <Action id={"delete-" + profile.id} disabled={!!busy()} danger flat label={t("lists.delete")} tap={() => manageProfile(profile.id, true)} />
+      </View>)}
+      <Action id="new-profile" disabled={!!busy()} icon="plus" label={t("profiles.new")} tap={() => manageProfile("")} />
+    </View>}
+    {devices() && <View class="gap-2">
+      <Caption text={t("devices.help")} />
+      <View class="flex-row flex-wrap gap-2">
+        <Action id="send-marks" disabled={!!busy()} label={t("devices.send")} tap={() => syncDevices(true)} />
+        <Action id="receive-marks" disabled={!!busy()} label={t("devices.receive")} tap={() => syncDevices(false)} />
+      </View>
+    </View>}
+  </View>;
+}
+
 export function Settings() {
   const signedIn = signal(false);
   Xbox.signedIn().then(signedIn.set);
@@ -136,6 +170,10 @@ export function Settings() {
       <Choice label={t("settings.language")} value={locale()} options={languages}
         change={setLanguage} />
     </View>
+    <View class="flex-row flex-wrap items-center justify-between gap-2">
+      <Caption text={"Xbox Library  ·  v" + version} />
+      <Action id="updates" label={t("update.title")} icon="sync" tap={() => show("updates")} />
+    </View>
     <View class={compact() ? "gap-2" : "flex-row items-center gap-3"}>
       <View class={compact() ? "" : "flex-1"}><Caption text={state().gamertag || t("noSync")} /></View>
       <View class={compact() ? "flex-row items-center flex-wrap gap-2" : "flex-row items-center gap-3"}>
@@ -144,6 +182,7 @@ export function Settings() {
       </View>
     </View>
     {signedIn() && <View class="items-start"><Action flat label={t("auth.signOut")} tap={signOut} /></View>}
+    <Profiles />
     {hasGames() && <View class="gap-1">
       {!!libAt() && <Caption text={t("sync.lastXbox", { date: stamp(libAt()!) })} />}
       {!!fetchAt() && <Caption text={t("sync.lastScores", { date: stamp(fetchAt()!) })} />}
@@ -164,9 +203,7 @@ export function Settings() {
         <Action label={t("restore")} disabled={!!busy()} icon="restore" tap={restore} />
         <Action label={t("exportCsv")} disabled={!hasGames()} tap={() => download(true)} />
       </View>
-      <View class={hidden() > 0 ? "" : "hidden"}>
-        <Action label={t("settings.unhide") + "  ·  " + hidden()} tap={() => unhide()} />
-      </View>
+      {hidden() > 0 && <HiddenGames />}
       <CacheSettings />
       <View class="flex-row flex-wrap gap-3">
         <Action danger flat disabled={!!busy()} label={t("menu.clear")} tap={() => clearData(false)} />
@@ -181,7 +218,7 @@ export function Pick() {
   const hasResult = computed(() => !!result() && byId().has(result()));
   const pool = computed(() => index().pickCandidates(query()));
   const spinning = signal(false);
-  const filtered = () => query().trim() || Object.values(filters()).some(v => v && v !== "0");
+  const filtered = () => query().trim() || activeFilters().length > 0;
   let timer: number | undefined;
   cleanup(() => clearTimeout(timer));
   function next(restart = false) {

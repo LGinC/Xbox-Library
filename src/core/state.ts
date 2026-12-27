@@ -23,6 +23,7 @@ export type Order = Billing & {
     unitPrice?: Money; price?: Money; discountAmount?: Money;
   })[];
 };
+export type PlayStatus = "playing" | "finished" | "paused" | "dropped";
 export type Game = Readonly<{
   id: string; name: string; title: string; image?: string; devices?: string[]; minutes?: number;
   type?: string; developer?: string; publisher?: string; releaseDate?: string;
@@ -30,7 +31,7 @@ export type Game = Readonly<{
   progress?: number; productId?: string; titleId?: string; gamePass?: boolean; lastPlayed?: string; acquired?: string;
   ach?: { cur: number; total: number | null; gs: number; gsTotal: number };
   played: boolean; touched?: boolean; sus: boolean; year?: number; hours?: number; slug?: string;
-  mark?: Readonly<{ played?: number; unplayed?: number; later?: number; rating?: number; note?: string }>;
+  mark?: Readonly<{ played?: number; unplayed?: number; later?: number; rating?: number; note?: string; status?: PlayStatus; statusAt?: number; tags?: string[] }>;
   score?: Meta; length?: Lengths;
 }>;
 
@@ -48,6 +49,7 @@ type View = Readonly<{
   home: { collapsed?: boolean; challenge?: { month: string; goal?: number; base: string[]; celebrated?: boolean } };
   settings: Readonly<{ rule: boolean; online: boolean; daily: number; goal: number; minHours: number; minPct: number }>;
   sort: Readonly<{ key: string; dir: string }>; filters: Readonly<Record<string, string | boolean>>;
+  lists: Record<string, { view: string; query: string; filters: Record<string, string | boolean>; sort: { key: string; dir: string } }>;
 }>;
 
 const source = signal<Accessor<GameIndex | null> | null>(null);
@@ -90,7 +92,7 @@ const projection = computed<Projection | undefined>(previous => {
 export const ready = computed(() => !!projection());
 export const state = () => projection()!;
 // A restored backup can keep the sync timestamp while removing all orders.
-const libraryRevision = computed(() => projection()?.libraryRevision);
+export const libraryRevision = computed(() => projection()?.libraryRevision);
 export const orders = computed(() => libraryRevision() ? untracked(() => index().orders() as Order[]) : []);
 
 // Native revisions return fresh objects. Compare only the small JSON slices shown in a panel.
@@ -109,6 +111,7 @@ export const query = signal("");
 export const games = computed(() => projection()?.games ?? []);
 export const hasGames = computed(() => games().length > 0);
 export const filters = () => state().filters;
+export const activeFilters = computed(() => Object.entries(projection()?.filters ?? {}).filter(([key,value]) => value && (key === "tag" || value !== "0")));
 export const page = computed(() => projection()?.view ?? "all");
 export const byId = computed(() => {
   const data = projection();

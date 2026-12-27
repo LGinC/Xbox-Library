@@ -150,7 +150,13 @@ async fn authorize(
         vault::write(&grant.refresh, generation).await?;
     }
     let session = request(generation, oauth::exchange(&grant.access)).await?;
-    if let Some(Err(reason)) = library::read(|index| check_account(&index.meta, &session.xuid)) {
+    if let Some(Err(reason)) = library::read(|index| {
+        if index.has_profile(&session.xuid) {
+            Err("account.mismatch".into())
+        } else {
+            check_account(&index.meta, &session.xuid)
+        }
+    }) {
         if refresh.is_some() {
             vault::delete(generation).await?;
         }
@@ -288,7 +294,17 @@ fn merge_marks(target: &mut Value, source: Value) {
     let (Value::Object(target), Value::Object(mark)) = (target, source) else {
         return;
     };
+    let source_status = mark.get("statusAt").and_then(Value::as_u64);
+    let local_status = target.get("statusAt").and_then(Value::as_u64);
     for (field, mut value) in mark {
+        if matches!(field.as_str(), "status" | "statusAt") {
+            if local_status > source_status
+                || target.get("unplayed").and_then(Value::as_u64) > source_status
+            {
+                continue;
+            }
+            target.remove("unplayed");
+        }
         if matches!(field.as_str(), "played" | "unplayed") {
             if ["played", "unplayed"]
                 .into_iter()
@@ -298,6 +314,13 @@ fn merge_marks(target: &mut Value, source: Value) {
             }
             target.remove("played");
             target.remove("unplayed");
+            if field == "unplayed" {
+                if local_status > value.as_u64() {
+                    continue;
+                }
+                target.remove("status");
+                target.remove("statusAt");
+            }
         }
         if field == "note"
             && let Some(existing) = target.get("note").and_then(Value::as_str)
@@ -311,7 +334,7 @@ fn merge_marks(target: &mut Value, source: Value) {
 }
 
 fn move_personal_data(snapshot: &Value, patch: &mut Value, from: &str, to: &str) {
-    for key in ["marks", "overrides", "mc", "hltb", "hidden"] {
+    for key in ["marks", "stamps", "overrides", "mc", "hltb", "hidden"] {
         // The cache belongs to the chosen Metacritic match, even when it is still empty.
         let move_match = key == "mc" && snapshot["overrides"].get(from).is_some();
         if snapshot[key].get(from).is_none() && !(move_match && snapshot[key].get(to).is_some()) {
@@ -339,6 +362,11 @@ fn move_personal_data(snapshot: &Value, patch: &mut Value, from: &str, to: &str)
         // The source is the active game. Its edits take precedence over an inactive ID.
         match key {
             "marks" => merge_marks(target, source),
+            "stamps" => {
+                if let (Some(old), Value::Object(incoming)) = (target.as_object_mut(), source) {
+                    old.extend(incoming);
+                }
+            }
             "overrides" => *target = source,
             "hltb"
                 if source["manual"] == true
@@ -390,6 +418,8 @@ fn combine(
         }
     }
     let mut added = 0;
+    let mut changes = Vec::new();
+    let mut moved = HashMap::new();
     let before_hidden = games.len();
     let old: HashMap<_, _> = previous
         .iter()
@@ -435,6 +465,7 @@ fn combine(
                     return None;
                 }
                 move_personal_data(snapshot, &mut patch, from, id);
+                moved.insert(from, id.to_owned());
                 Some(prior)
             });
         let hidden = patch["hidden"].get_mut(id);
@@ -464,6 +495,11 @@ fn combine(
         if previous.is_none() && !old.is_empty() {
             added += 1;
         }
+        if snapshot["sync"]["libAt"].is_number()
+            && let Some(change) = crate::activity::change(game, previous, time_unavailable)
+        {
+            changes.push(change);
+        }
         true
     });
     let owned = games.iter().filter(|game| game["owned"] == true).count();
@@ -490,6 +526,16 @@ fn combine(
     patch["orders"] = Value::Array(orders);
     patch["extras"] = Value::Array(extras);
     patch["sync"]["libAt"] = json!(now);
+    patch["activity"] = crate::activity::record(snapshot, now, changes);
+    if !moved.is_empty() {
+        for log in patch["activity"]["log"].as_array_mut().unwrap() {
+            for change in log["changes"].as_array_mut().unwrap() {
+                if let Some(id) = change["id"].as_str().and_then(|id| moved.get(id)) {
+                    change["id"] = json!(id);
+                }
+            }
+        }
+    }
     (patch, summary)
 }
 

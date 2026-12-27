@@ -2,9 +2,9 @@ import { computed, effect, Image, lifecycle, linkedSignal, locale, Scroll, signa
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { dateS, fmtH, fmtRatio, HU, nGames, nf } from "../core/i18n.js";
-import { allAchievements, games, index, sameData, state, type Game } from "../core/state";
+import { allAchievements, games, sameData, state, type Game } from "../core/state";
 import { details, preference, status, toggle } from "../store";
-import { Action, Caption, compact, Meter } from "../ui/controls";
+import { Action, Caption, Meter, wide } from "../ui/controls";
 import { Cover, Score } from "./Game";
 import lookout from "../../assets/lookout.webp";
 
@@ -17,6 +17,32 @@ export const monthKey = (date: Date) => `${date.getFullYear()}-${String(date.get
 const dayKey = (date: Date) => date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
 const monthName = (date: Date) => dateS(date, { month: "long" });
 
+function pickFrom(pool: Game[], now: Date, offset: number) {
+  if (!pool.length) return null;
+  const day = Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / DAY);
+  const period = Math.min(pool.length, 7);
+  const order = (epoch: number) => pool.map(game => {
+    let hash = epoch;
+    for (let i = 0; i < game.id.length; i++) hash = Math.imul(hash ^ game.id.charCodeAt(i), 16777619);
+    hash = Math.imul(hash ^ (hash >>> 16), 0x7feb352d);
+    hash = Math.imul(hash ^ (hash >>> 15), 0x846ca68b);
+    hash ^= hash >>> 16;
+    const weight = Math.pow(Math.max(.5, (game.mark?.rating || game.score?.user || 7) - 6.5), 2) *
+      (isOwned(game) ? 1.6 : 1) * (game.mark?.later ? 1.5 : 1) * (game.sus ? .3 : 1);
+    return { game, rank: -Math.log(((hash >>> 0) + 1) / 4294967297) / weight };
+  }).sort((a, b) => a.rank - b.rank || a.game.id.localeCompare(b.game.id));
+  if (period === 2) {
+    const sorted = [...pool].sort((a, b) => a.id.localeCompare(b.id));
+    return sorted[((day + offset) % 2 + 2) % 2];
+  }
+  const epoch = Math.floor(day / period);
+  const position = ((day % period) + period) % period;
+  const choices = order(epoch);
+  if (period > 2 && choices[0].game.id === order(epoch - 1)[period - 1].game.id)
+    [choices[0], choices[1]] = [choices[1], choices[0]];
+  return choices[((position + offset) % choices.length + choices.length) % choices.length].game;
+}
+
 /** Pick the same weighted suggestion throughout the day, with a deterministic sequence of alternatives. */
 export function dailyPick(all: readonly Game[], now = new Date(), offset = 0) {
   let pool = all.filter(g => !g.played && good(g));
@@ -26,23 +52,8 @@ export function dailyPick(all: readonly Game[], now = new Date(), offset = 0) {
     pool = all.filter(g => g.played && ((g.mark?.rating ?? 0) >= 8 || (good(g) && (g.score?.user ?? 0) >= 8.3)) &&
       (!g.lastPlayed || now.getTime() - dateValue(g.lastPlayed) > 120 * DAY));
   }
-  pool.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  if (!pool.length) return null;
-  const weights = pool.map(g => Math.pow(Math.max(.5, (g.mark?.rating || g.score?.user || 7) - 6.5), 2) *
-    (isOwned(g) ? 1.6 : 1) * (g.mark?.later ? 1.5 : 1) * (g.sus ? .3 : 1));
-  const sum = weights.reduce((a, b) => a + b, 0);
-  let seed = dayKey(now) >>> 0;
-  let pick = pool[pool.length - 1];
-  for (let n = 0; n <= offset; n++) {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    let draw = seed / 4294967296 * sum;
-    pick = pool[pool.length - 1];
-    for (let i = 0; i < pool.length; i++) {
-      draw -= weights[i];
-      if (draw <= 0) { pick = pool[i]; break; }
-    }
-  }
-  return { game: pick, replay };
+  const game = pickFrom(pool, now, offset);
+  return game ? { game, replay } : null;
 }
 
 export function anniversaries(all: readonly Game[], now = new Date()) {
@@ -100,7 +111,7 @@ function greeting(all: readonly Game[], now: Date, name?: string) {
 }
 
 /** The first fact keeps the existing played/achievement summary visible for small libraries. */
-export function quickFacts(all: readonly Game[], now = new Date()) {
+export function quickFacts(all: readonly Game[], now = new Date(), daily = 2) {
   if (!all.length) return [];
   const played = all.filter(g => g.played).length;
   const achievements = all.reduce((n, g) => n + (g.ach?.cur || 0), 0);
@@ -141,8 +152,8 @@ export function quickFacts(all: readonly Game[], now = new Date()) {
   const backlog = all.filter(g => isOwned(g) && !g.played && g.hours != null && g.hours > 0);
   if (backlog.length >= 5) {
     const total = backlog.reduce((n, g) => n + (g.hours ?? 0), 0);
-    const finish = dateS(now.getTime() + total / 2 * DAY, { month: "long", year: "numeric" });
-    facts.push(t("home.factBacklog", { date: finish }));
+    const finish = dateS(now.getTime() + total / Math.max(.5, daily) * DAY, { month: "long", year: "numeric" });
+    facts.push(t("home.factBacklog", { date: finish, daily: nf(daily, daily % 1 ? 1 : 0) }));
   }
   const complete = all.filter(game => allAchievements(game)).length;
   if (complete) facts.push(t("home.factCompleted", { games: nGames(complete) }));
@@ -187,7 +198,9 @@ function PickBody(p: { item: Pick | null; next: () => void }) {
   </>;
 }
 
-export function Home() {
+export const smallScreen = () => !wide() || windowSize().height < 680;
+
+export function Home(p: { closeMobile: () => void }) {
   const clock = linkedSignal(() => {
     lifecycle();
     wakeCount();
@@ -200,20 +213,21 @@ export function Home() {
     const timer = setTimeout(() => clock.set(new Date()), next.setMinutes(60, 0, 0) - Date.now());
     return () => clearTimeout(timer);
   });
-  const nextPick = signal(0);
-  const randomPick = signal<number | null>(null);
+  const nextPick = signal({ day: dayKey(clock()), offset: 0 });
   const nextFact = signal(0);
+  const card = signal<"pick" | "goal" | "facts">("pick");
+  const pickOffset = () => nextPick().day === dayKey(clock()) ? nextPick().offset : 0;
   const pick = computed<Pick | null>(() => {
     const all = games();
-    const daily = dailyPick(all, clock(), nextPick());
+    const daily = dailyPick(all, clock(), pickOffset());
     if (daily) return daily;
-    const position = index().today(randomPick());
-    const game = position == null ? undefined : all[position];
+    const unplayed = all.filter(game => !game.played);
+    const game = pickFrom(unplayed.length ? unplayed : all, clock(), pickOffset());
     return game ? { game, replay: false, fallback: true } : null;
   }, { equals: sameData });
   const hasPick = computed(() => !!pick());
-  const collapsed = computed(() => !!state().home.collapsed);
-  const facts = computed(() => quickFacts(games(), clock()), { equals: sameData });
+  const collapsed = computed(() => !smallScreen() && !!state().home.collapsed);
+  const facts = computed(() => quickFacts(games(), clock(), state().settings.daily), { equals: sameData });
   const canCycleFacts = computed(() => facts().length > 1);
   let starting = false;
   let celebrating = false;
@@ -274,7 +288,7 @@ export function Home() {
   };
   const goalMessage = () => done().length >= goal() ? t("goal.reached") : done().length === 0
     ? t("goal.notStarted", { days: daysLeft() }) : t("goal.remaining", { count: goal() - done().length, days: daysLeft() });
-  const cardHeight = () => windowSize().height < 730 ? 160 : 184;
+  const cardHeight = () => smallScreen() || windowSize().height < 730 ? 160 : 184;
   return <View class="gap-2" testID="home">
     <View class="flex-row items-center gap-2">
       <View class="flex-1 gap-1">
@@ -283,18 +297,24 @@ export function Home() {
       </View>
       <Action id="home-toggle" icon={collapsed() ? "down" : "close"} iconOnly flat
         label={collapsed() ? t("home.show") : t("home.collapse")}
-        tap={() => void preference("home", { ...state().home, collapsed: !collapsed() })} />
+        tap={() => smallScreen() ? p.closeMobile() : void preference("home", { ...state().home, collapsed: !collapsed() })} />
     </View>
-    {!collapsed() && <View class={compact() ? "gap-3" : "flex-row gap-3"}>
-      <View class="rounded-lg overflow-hidden bg-card" style={{ height: cardHeight(), flex: compact() ? undefined : 1.2 }} testID="home-pick">
+    {!collapsed() && <>
+      {smallScreen() && <View class="flex-row gap-1">
+        <Action id="home-tab-pick" icon="dice" iconOnly flat active={card() === "pick"} label={t("home.dailyPick")} tap={() => card.set("pick")} />
+        <Action id="home-tab-goal" icon="flag" iconOnly flat active={card() === "goal"} label={t("goal.month", { month: monthName(clock()) })} tap={() => card.set("goal")} />
+        <Action id="home-tab-facts" icon="stats" iconOnly flat active={card() === "facts"} label={t("home.facts")} tap={() => card.set("facts")} />
+      </View>}
+      <View class={smallScreen() ? "gap-3" : "flex-row gap-3"}>
+      {(!smallScreen() || card() === "pick") && <View class="rounded-lg overflow-hidden bg-card" style={{ height: cardHeight(), flex: smallScreen() ? undefined : 1.2 }} testID="home-pick">
         <Image class="absolute inset-0 w-full h-full opacity-20" src={lookout} style={{ objectFit: "cover", objectPosition: "50% 52%" }} />
         <Scroll class="flex-1" contentClass="p-2 gap-1">
           <Text class="text-sm font-semibold text-primary">{pick()?.replay ? t("home.replay") : t("home.dailyPick")}</Text>
-          {hasPick() ? <PickBody item={pick()} next={() => { nextPick.set(nextPick() + 1); randomPick.set(Math.random()); }} />
+          {hasPick() ? <PickBody item={pick()} next={() => nextPick.set({ day: dayKey(clock()), offset: pickOffset() + 1 })} />
             : <Caption text={t("home.waitingForScores")} />}
         </Scroll>
-      </View>
-      <View class="rounded-lg overflow-hidden bg-card" style={{ height: cardHeight(), flex: compact() ? undefined : 1 }} testID="home-goal">
+      </View>}
+      {(!smallScreen() || card() === "goal") && <View class="rounded-lg overflow-hidden bg-card" style={{ height: cardHeight(), flex: smallScreen() ? undefined : 1 }} testID="home-goal">
         <Scroll class="flex-1" contentClass="p-2 gap-1">
           <Text class="text-sm font-semibold text-primary">{t("goal.month", { month: monthName(clock()) })}</Text>
           <View class="flex-row items-center gap-2">
@@ -313,8 +333,8 @@ export function Home() {
           </Button>)}
           {done().length > 4 && <Caption text={`+${done().length - 4}`} />}
         </Scroll>
-      </View>
-      <View class="rounded-lg overflow-hidden bg-card" style={{ height: cardHeight(), flex: compact() ? undefined : 1 }} testID="home-facts">
+      </View>}
+      {(!smallScreen() || card() === "facts") && <View class="rounded-lg overflow-hidden bg-card" style={{ height: cardHeight(), flex: smallScreen() ? undefined : 1 }} testID="home-facts">
         <Scroll class="flex-1" contentClass="p-2 gap-1">
           <View class="flex-row items-center">
             <Text class="flex-1 text-sm font-semibold text-primary">💡 {t("home.facts")}</Text>
@@ -327,7 +347,8 @@ export function Home() {
             <Text class="text-sm text-muted-foreground">{t(years === 1 ? "home.boughtOne" : "home.boughtMany", { years })} {game.title}{game.played ? "" : t("home.unplayed")}</Text>
           </Button>)}
         </Scroll>
+      </View>}
       </View>
-    </View>}
+    </>}
   </View>;
 }

@@ -194,7 +194,17 @@ impl Library {
         let mut raw = json!({});
         if !reset {
             let mut data = snapshot();
-            for key in ["lang", "account", "settings", "marks", "hidden"] {
+            for key in [
+                "lang",
+                "account",
+                "settings",
+                "marks",
+                "hidden",
+                "lists",
+                "activity",
+                "_profiles",
+                "stamps",
+            ] {
                 raw[key] = data[key].take();
             }
         }
@@ -205,7 +215,52 @@ impl Library {
     pub async fn restore(sys: System, text: String) -> Result<(), String> {
         Self::observe(sys).await?;
         let _write = lock().await;
-        replace(backup::parse(&text)?, true).await
+        let mut next = backup::parse(&text)?;
+        let current = snapshot();
+        if let Some(id) = model::open(next.clone())?["account"]["xuid"].as_str()
+            && current["_profiles"].get(id).is_some()
+        {
+            return Err("account.mismatch".into());
+        }
+        next["_profiles"] = current["_profiles"].clone();
+        replace(next, true).await
+    }
+
+    /// Swap the active library and the saved profile in the same write transaction.
+    pub async fn switch_profile(id: String) -> Result<(), String> {
+        let _write = lock().await;
+        let next = crate::personal::switch(snapshot(), &id, nsh_core::time::unix_ms() as i64)?;
+        replace(next, true).await
+    }
+
+    /// Remove one inactive local profile.
+    pub async fn delete_profile(id: String) -> Result<(), String> {
+        let write = lock().await;
+        let old = snapshot();
+        let mut next = old.clone();
+        next["_profiles"]
+            .as_object_mut()
+            .and_then(|p| p.remove(&id))
+            .ok_or("backup.invalid")?;
+        commit(write, old, next).await
+    }
+
+    /// Export the current profile's marks and their edit times.
+    pub async fn personal_data() -> String {
+        crate::personal::export(&snapshot())
+    }
+
+    /// Preview or merge validated changes from another device.
+    pub async fn merge_personal(text: String, choice: String) -> Result<Value, String> {
+        let write = lock().await;
+        let old = snapshot();
+        let mut next = old.clone();
+        let result =
+            crate::personal::merge(&mut next, &text, &choice, nsh_core::time::unix_ms() as i64)?;
+        if choice != "preview" && next != old {
+            commit(write, old, next).await?;
+        }
+        Ok(result)
     }
 
     /// Export a portable extension-format backup without session data.

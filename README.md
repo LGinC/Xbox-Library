@@ -35,6 +35,14 @@ Go to **Settings → Library data** to see how much space cached images and stor
 
 When the image cache exceeds 256 MiB, the app removes the least recently used images until the cache is about 192 MiB. At startup, the app removes store details you haven't viewed in over 30 days. Background updates follow a separate 7-day refresh cycle and don't extend the 30-day retention period.
 
+## App updates
+
+If you use v1.2.0 or earlier, first install a version with the updater from [GitHub Releases](https://github.com/LGinC/Xbox-Library/releases/latest). Then open **Settings → App updates** to check manually or turn off startup checks.
+
+Desktop builds notify you when an update is available. Download it manually or enable automatic downloads. After verification, choose **Install and restart** or **Install on exit**. Keep personal files outside the dedicated app folder because the updater replaces its contents. Read-only installations require a manual update. On Android and iOS, download the official attachment and follow the signing requirements above.
+
+The app tries GitHub first and falls back to mirrors on connection or verification failures. If GitHub is slow, enable **Prefer a mirror in mainland China**. Third-party proxies can see your IP address and the public update paths. The app checks the manifest signature and verifies each desktop archive's size and SHA-256.
+
 ## Features
 
 | Feature | What you can do |
@@ -51,13 +59,24 @@ When the image cache exceeds 256 MiB, the app removes the least recently used im
 | Library stats | See your most played games, favorite genres, and achievement progress. Compare your ratings with player and critic scores. |
 | Backlog calculator | Set your daily playtime to estimate how many days it will take to finish a list of games. The estimate includes only games with known completion times. |
 | Backups and exports | Create or restore a JSON backup, or export the current filtered results to CSV. |
+| Smart lists | Save a search, tab, filters and sort order together. Filter by Simplified, Traditional, any Chinese or unknown language support. |
+| Progress | Tag games and mark them in progress, finished, on hold or dropped. Xbox achievement completion is tracked separately. |
+| Spending | See net spending, discounts, unplayed purchases and cost per hour by year and currency. |
+| Sync history and recaps | Review newly added games, playtime, achievements and Gamerscore changes. Export monthly and annual recaps as PNGs. |
+
+On small screens, tap the dice next to the search field to switch between recommendations, monthly goals and facts. In the library filters, choose a smart list for short Chinese-language games, highly rated unplayed purchases, nearly complete achievements, untouched purchases over a year old, replay suggestions or recent activity. Combine it with other filters and remove individual filters on the toolbar. Match review groups missing, questionable and failed lookups. Open achievements to show locked items only.
+
+When online, the statistics overview checks the official US Xbox and PC Game Pass leaving-soon catalogs for eligible subscription titles. Product IDs are matched locally. Regional availability and editions can differ. The catalogs do not give exact departure dates. Language tags do not distinguish menus, subtitles and audio.
+
+Recaps group changes by sync date. The first sync establishes a baseline. Lifetime totals of newly discovered titles are excluded. Changes that span months count toward the later sync. Finishes use the date of each current finish mark and favorites use personal ratings for titles played in the period. Recap images hide spending and your gamertag by default. Spending uses UTC order dates and original currencies. Uncertain amounts are skipped. Per-game prices exclude ambiguous purchases, bundles with multiple base games, refunds and subscriptions.
 
 ## Sync and backups
 
 - Your library includes games from your play history even if you don't own them. Game Pass access and trials don't count as ownership.
 - The app saves order summaries locally in plain text. They exclude order numbers, payment methods, and billing addresses. Your system's credential store protects refresh tokens. Backups exclude order summaries and tokens.
 - In **Settings**, you can export a JSON backup or save the current filtered results as a CSV file. Both formats use plain text and may contain account identifiers and personal notes. Keep these files private.
-- Signing out removes local tokens and keeps your library. Before switching accounts, back up your library, then select **Reset all data…** to clear local data.
+- In **Settings → Local profiles**, add, switch or remove libraries. Switching saves your library and orders on this device and signs you out. Sign in again to refresh. Backups include only the active profile. Resetting all data deletes all profiles. You can also unhide individual games in Settings.
+- In **Settings → Sync personal data**, select **Send changes**, transfer the private JSON file to another device, then choose **Merge changes** there. Use the same Xbox account or two offline libraries. Ratings, notes, tags, Play Later and play status merge independently. Newer changes win and note conflicts prompt for a choice. Send the merged changes back for a two-way sync. Files can include the account ID and plain-text notes, and exclude orders and credentials. Share them only between trusted devices.
 
 ## Local development
 
@@ -74,6 +93,10 @@ Run the commands you need from the repository root.
 ```
 
 By default, the [build script](scripts/nsh.ps1) packages the app for your current desktop platform and writes the output to `dist/`. For mobile builds, add `-Target android` or `-Target ios`. See the [NSH packaging guide](https://nsh.dev/docs/packaging) for signing requirements.
+
+Local builds default to the version in `nsh.json`. To release, push a Git tag such as `v1.2.3`. CI sets the app version to `1.2.3` on all platforms and uses the workflow run number as the build number. It leaves `nsh.json` unchanged.
+
+CI signs `latest.json` with the repository's `NSH_UPDATE_KEY` Actions secret. Preserve this key. Forks publishing their own builds should use their own repository, update URLs and signing keys.
 
 ## License
 

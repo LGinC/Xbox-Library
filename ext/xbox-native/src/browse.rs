@@ -33,6 +33,40 @@ fn contains(row: &Value, field: &str, wanted: &str) -> bool {
         .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(wanted)))
 }
 
+fn collection(row: &Value, name: &str, now: i64) -> bool {
+    const DAY: i64 = 86_400_000;
+    let last = row["last"].as_i64();
+    match name {
+        "weekend" => {
+            !flag(&row["played"])
+                && chinese(row)
+                && number(&row["plus"]).is_some_and(|h| h > 0.0 && h <= 10.0)
+        }
+        "gems" => {
+            !flag(&row["played"])
+                && flag(&row["owned"])
+                && number(&row["user"]).is_some_and(|s| s >= 8.5)
+        }
+        "almost" => number(&row["prog"]).is_some_and(|p| (90.0..100.0).contains(&p)),
+        "dust" => {
+            flag(&row["owned"])
+                && !flag(&row["touched"])
+                && !flag(&row["played"])
+                && row["acq"].as_i64().is_some_and(|t| t <= now - 365 * DAY)
+        }
+        "replay" => {
+            number(&row["rating"]).is_some_and(|n| n >= 9.0)
+                && last.is_some_and(|t| t <= now - 180 * DAY)
+        }
+        "recent" => last.is_some_and(|t| (now - 30 * DAY..=now).contains(&t)),
+        _ => true,
+    }
+}
+
+fn chinese(row: &Value) -> bool {
+    contains(row, "languages", "hans") || contains(row, "languages", "hant")
+}
+
 pub(crate) fn filter(
     rows: &[impl Borrow<Value>],
     view: &str,
@@ -54,6 +88,7 @@ pub(crate) fn matching<'a>(
     query: &str,
 ) -> Vec<u32> {
     let query = normalize(query);
+    let now = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
     let min_user = number(&filters["minUser"]).unwrap_or(0.0);
     let min_hours = number(&filters["minHours"]).unwrap_or(0.0);
     let max_hours = number(&filters["maxHours"]).unwrap_or(0.0);
@@ -66,6 +101,40 @@ pub(crate) fn matching<'a>(
             return None;
         }
         let owned = row["owned"].as_bool();
+        let language = filters["language"].as_str().unwrap_or_default();
+        let status = filters["status"].as_str().unwrap_or_default();
+        let issues = filters["issues"].as_str().unwrap_or_default();
+        let tag = filters["tag"].as_str().unwrap_or_default();
+        if !collection(row, filters["collection"].as_str().unwrap_or_default(), now)
+            || (!tag.is_empty() && !contains(row, "tags", tag))
+            || !match language {
+                "" => true,
+                "unknown" => row["languages"].as_array().is_none_or(Vec::is_empty),
+                "zh" => chinese(row),
+                _ => contains(row, "languages", language),
+            }
+            || !match status {
+                "" => true,
+                "new" => !played,
+                "perfect" => {
+                    number(&row["prog"]) == Some(100.0)
+                        && (row["ach"].is_null()
+                            || row["ach"]["total"].as_u64().unwrap_or(0) > 0
+                            || (row["ach"]["cur"].as_u64().unwrap_or(0) > 0
+                                && row["ach"]["gsTotal"].as_u64().unwrap_or(0) > 0
+                                && row["ach"]["gsTotal"] == row["ach"]["gs"]))
+                }
+                _ => row["status"] == status,
+            }
+            || !match issues {
+                "" => true,
+                "all" => flag(&row["sus"]) || flag(&row["unmatched"]) || flag(&row["error"]),
+                "suspect" => flag(&row["sus"]),
+                _ => flag(&row[issues]),
+            }
+        {
+            return None;
+        }
         match filters["ownership"].as_str() {
             Some("owned") if owned != Some(true) => return None,
             Some("notowned") if owned != Some(false) => return None,

@@ -1,5 +1,8 @@
 import { Clipboard, token, computed, locale, signal, Scroll, Text, View } from "nsh";
 import { Bars, Collection, Personal, Ratings } from "../components/Reports";
+import { PlayStats, Recap, SyncHistory } from "../components/Recap";
+import { Spending } from "../components/Spending";
+import { Leaving } from "../components/Leaving";
 import { analyze, summaryText, type BacklogKey, type Summary } from "../services/report";
 import { t } from "nsh/i18n";
 import { HU, dateS, fmtMin, fmtRatio, genreName, nf } from "../core/i18n.js";
@@ -45,10 +48,12 @@ function Overview(p: { stats: () => Summary }) {
         <Meter fraction={backlog().known / Math.max(1, backlog().count)} />
       </View>
       <Bars title={t("popular")} data={top()} />
+      <PlayStats />
       <Bars title={t("timeDist")} data={playtime()} color={token("info")} />
       <Bars title={t("byYear")} data={purchases()} />
     </View>
     <View class="gap-4" style={{ flex: wide() ? 1 : undefined }}>
+      <Leaving />
       <Bars title={t("ratingCompare")} data={values()} color={token("info")} />
       <Bars title={t("gap")} data={gaps()} color={token("warning")} />
       <Bars title={t("genre")} data={genres()} />
@@ -93,8 +98,11 @@ export function Stats() {
     <View class="flex-row flex-wrap gap-2">
       {(["overview", "personal", "collection", "ratings"] as const).map(name => <Action label={t(`report.${name}`)} id={"report-" + name}
         active={tab() === name} flat tap={() => tab.set(name)} />)}
+      {([["recap", "activity.recap"], ["history", "activity.title"], ["spending", "spending.title"]] as const).map(([name,key]) =>
+        <Action label={t(key)} id={"report-" + name} active={tab() === name} flat tap={() => tab.set(name)} />)}
     </View>
-    {tab() === "personal" ? <Personal data={data()} /> : tab() === "collection" ? <Collection data={data()} /> :
+    {tab() === "recap" ? <Recap /> : tab() === "history" ? <SyncHistory /> : tab() === "spending" ? <Spending /> :
+      tab() === "personal" ? <Personal data={data()} /> : tab() === "collection" ? <Collection data={data()} /> :
       tab() === "ratings" ? <Ratings data={data()} /> : <Overview stats={stats} />}
     {stats().count > 0 && missing().length > 0 && <Caption text={t("stats.missingData", { details: missing().join(" · ") })} />}
   </Scroll>;

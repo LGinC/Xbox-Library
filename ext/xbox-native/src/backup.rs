@@ -12,10 +12,13 @@ const FIELDS: &[&str] = &[
     "hltb",
     "overrides",
     "marks",
+    "stamps",
     "hidden",
     "settings",
     "sort",
     "filters",
+    "lists",
+    "activity",
     "view",
     "libraryView",
     "home",
@@ -166,12 +169,15 @@ pub(crate) fn parse(text: &str) -> Result<Value, String> {
         "mc",
         "hltb",
         "marks",
+        "stamps",
         "hidden",
         "overrides",
         "settings",
         "sort",
         "sync",
         "filters",
+        "lists",
+        "activity",
         "statsPrefs",
         "account",
     ] {
@@ -204,7 +210,18 @@ pub(crate) fn parse(text: &str) -> Result<Value, String> {
             {
                 return Err(invalid());
             }
-            if key == "marks" && !optional_text(entry.get("note")) {
+            if key == "marks"
+                && (!optional_text(entry.get("note"))
+                    || entry
+                        .get("status")
+                        .is_some_and(|s| !crate::model::valid_status(s))
+                    || entry
+                        .get("tags")
+                        .is_some_and(|s| !crate::model::valid_tags(s))
+                    || entry
+                        .get("statusAt")
+                        .is_some_and(|v| !crate::activity::valid_time(v)))
+            {
                 return Err(invalid());
             }
             if key == "hidden" {

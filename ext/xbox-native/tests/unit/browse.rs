@@ -1,6 +1,23 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn smart_collections_cover_all_presets_and_boundaries() {
+    let now = 1_800_000_000_000;
+    let day = 86_400_000;
+    let mut row = json!({"languages":["hant"],"owned":true,"plus":10,"user":8.5,"prog":99.5,"rating":9,"last":now-180*day,"acq":now-365*day});
+    for name in ["weekend", "gems", "almost", "dust", "replay"] {
+        assert!(collection(&row, name, now), "{name}");
+    }
+    row["touched"] = json!(true);
+    row["last"] = json!(now - 30 * day);
+    row["prog"] = json!(100);
+    assert!(!collection(&row, "dust", now));
+    assert!(collection(&row, "recent", now));
+    assert!(!collection(&row, "replay", now));
+    assert!(!collection(&row, "almost", now));
+}
+
 fn rows() -> Vec<Value> {
     vec![
         json!({"id":"a","name":"Alpha","search":"alpha 极限竞速","owned":true,"played":false,"later":1,"devices":["Win32"],"genres":["Racing"],"user":8.8,"meta":85,"votes":145,"year":2008,"plus":7.5,"minutes":3,"acq":300,"last":200}),

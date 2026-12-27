@@ -62,3 +62,12 @@ test("purchase details format an unambiguous line in the app language", async ()
   expect(app.shows("id:details-purchase")).toBe(true);
   expect(app.texts().join(" ")).toContain(new Intl.NumberFormat("tr", { style: "currency", currency: "EUR" }).format(42.5));
 });
+
+test("purchase details show cost per hour when playtime is available", async () => {
+  const app = await open("../App.tsx", options([{ ...product("HOURLY", ["1"]), minutes: 120 }], [
+    order("2024-01-01", [charged("HOURLY", "1", 10)]),
+  ]));
+  await app.press("id:game-p:HOURLY");
+  const hourly = new Intl.NumberFormat("en", { style: "currency", currency: "USD", currencyDisplay: "code" }).format(5);
+  expect(app.texts().join(" ")).toContain(hourly + " per hour");
+});

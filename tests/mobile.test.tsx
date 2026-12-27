@@ -30,6 +30,7 @@ for (const platform of ["ios", "android"] as const) {
     await app.waitFor("id:game-m:hades");
     for (const id of ["settings", "search", "filters", "grid", "game-m:hades"]) visible(id);
     await app.press("id:filters");
+    visible("apply");
     await app.press("id:apply");
     await app.press("id:game-m:hades");
     visible("close");

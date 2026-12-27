@@ -6,8 +6,20 @@ import { state, type Game } from "../core/state";
 const devices = () => ({ Xbox: "Xbox", XboxSeries: "Series X|S", XboxOne: "One", PC: "PC", Win32: "PC", Xbox360: "360", XboxOriginal: t("device.xboxOriginal"), Mobile: t("device.mobile") });
 export const deviceName = (code: string) => devices()[code as keyof ReturnType<typeof devices>] || code;
 
-export function gameTags(game: Game) {
+export function matchTags(game: Game) {
   return [
+    game.sus ? t("lists.suspect") : "",
+    ...([["Metacritic", game.score?.status], ["HowLongToBeat", game.length?.status]] as const).flatMap(([name, status]) =>
+      status === "error" || status === "notfound" ? [name + " · " + t(status === "error" ? "lists.error" : "lists.unmatched")] : []),
+  ];
+}
+
+export function gameTags(game: Game) {
+  const remaining = game.ach?.total ? game.ach.total - game.ach.cur : 0;
+  return [
+    (game.progress ?? 0) >= 90 && remaining > 0 ? t("play.left", { count: remaining }) : "",
+    game.mark?.status ? t(`play.${game.mark.status}`) : "",
+    ...(game.mark?.tags ?? []),
     game.mark?.played ? t("app.played") : game.mark?.unplayed ? t("app.notPlayed") :
       game.touched && !game.played ? t("tag.brief") : "",
     game.subscription === "GamesWithGold" ? "Games with Gold" : game.owned === false ? t("tag.history") : "",

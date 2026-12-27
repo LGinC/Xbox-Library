@@ -89,6 +89,32 @@ fn update_mark(data: &Object, action: &str, args: &Object, now: i64) -> Result<O
     let mut mark = mark_for(&marks, id)?;
 
     match action {
+        "status" => {
+            let value = args.get("status").ok_or_else(invalid)?;
+            if value == "" {
+                mark.remove("status");
+                mark.remove("statusAt");
+            } else if crate::model::valid_status(value) {
+                mark.remove("unplayed");
+                if mark.get("status") != Some(value) {
+                    mark.insert("status".into(), value.clone());
+                    mark.insert("statusAt".into(), json!(now));
+                }
+            } else {
+                return Err(invalid());
+            }
+        }
+        "tags" => {
+            let tags = args
+                .get("tags")
+                .filter(|v| crate::model::valid_tags(v))
+                .ok_or_else(invalid)?;
+            if tags.as_array().unwrap().is_empty() {
+                mark.remove("tags");
+            } else {
+                mark.insert("tags".into(), tags.clone());
+            }
+        }
         "toggle" => {
             let key = args
                 .get("key")
@@ -108,6 +134,8 @@ fn update_mark(data: &Object, action: &str, args: &Object, now: i64) -> Result<O
                     }
                     "unplayed" => {
                         mark.remove("played");
+                        mark.remove("status");
+                        mark.remove("statusAt");
                     }
                     _ => {}
                 }
@@ -441,11 +469,14 @@ fn add(data: &Object, args: &Object) -> Result<Object, String> {
 pub(crate) fn edit(data: &mut Value, action: &str, args: &Value, now: i64) -> Result<(), String> {
     let root = data.as_object().ok_or_else(invalid)?;
     let args = args.as_object().ok_or_else(invalid)?;
-    if matches!(action, "toggle" | "rate" | "note" | "match" | "lengths") {
+    if matches!(
+        action,
+        "toggle" | "rate" | "note" | "status" | "tags" | "match" | "lengths"
+    ) {
         require_game(root, args)?;
     }
     let patch = match action {
-        "toggle" | "rate" | "note" => update_mark(root, action, args, now)?,
+        "toggle" | "rate" | "note" | "status" | "tags" => update_mark(root, action, args, now)?,
         "hide" => hide(root, args, now)?,
         "unhide" => unhide(root, args)?,
         "lengths" => lengths(root, args, now)?,

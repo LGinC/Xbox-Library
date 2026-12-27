@@ -33,6 +33,8 @@ function AchievementIcon(p: { item: Achievement; index: number }) {
 function AchievementList(p: { game: Game; items: Resource<Achievement[]> }) {
   const items = p.items;
   const opening = signal(-1);
+  const locked = signal(false);
+  const visible = computed(() => (items() ?? []).filter(item => !locked() || !item.unlocked));
   const request = new AbortController();
   cleanup(() => request.abort());
   async function guide(item: Achievement, index: number) {
@@ -57,7 +59,13 @@ function AchievementList(p: { game: Game; items: Resource<Achievement[]> }) {
       items.error() ? <View class="items-start gap-3">
         <Text role="alert" class="text-sm text-destructive">{t("details.achievementsFailed")}</Text>
         <Action id="achievements-retry" label={t("details.retry")} tap={() => items.refetch()} />
-      </View> : items()?.length ? <List viewport="parent" each={items()!} estimatedItemSize={108}>
+      </View> : items()?.length ? <>
+        <View class="flex-row items-center">
+          <Action id="locked-only" active={locked()} label={t("play.locked") + " · " + (items() ?? []).filter(i => !i.unlocked).length}
+            tap={() => locked.set(!locked())} />
+        </View>
+        {!visible().length && <Caption text={t("details.achievementComplete")} />}
+        <List viewport="parent" each={visible()} estimatedItemSize={108}>
         {(item, index) => <View class="flex-row items-center gap-3 py-3 border-t border-border">
           <AchievementIcon item={item()} index={index()} />
           <View class="flex-1 gap-1">
@@ -81,7 +89,7 @@ function AchievementList(p: { game: Game; items: Resource<Achievement[]> }) {
             </View>
           </View>
         </View>}
-      </List> : <Caption text={t("details.achievementsEmpty")} />}
+      </List></> : <Caption text={t("details.achievementsEmpty")} />}
   </View>;
 }
 

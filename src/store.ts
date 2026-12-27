@@ -7,7 +7,8 @@ import { writeFile } from "fs/promises";
 import process from "process";
 import { join } from "path";
 import { Library, Xbox, Scores, type SyncProgress } from "xbox-native";
-import { index, positions, query, subscribe, type Game } from "./core/state";
+import { index, positions, query, state, subscribe, type Game } from "./core/state";
+import { dateS } from "./core/i18n.js";
 import { csvLabels, progressLabel, resultLabel, syncLabel } from "./services/labels";
 
 export const languages = Object.fromEntries(availableLocales().map(tag => [tag, t("language.name", { locale: tag })]));
@@ -18,6 +19,7 @@ export const lengthDraft = signal<Record<string, string> | null>(null);
 export const busy = signal("");
 export const status = signal("");
 export const progress = signal<number | null>(null);
+export const syncFailure = signal("");
 export const error = signal("");
 export const undo = signal<{ id: string; title: string } | null>(null);
 export const deviceCode = signal("");
@@ -25,11 +27,12 @@ export const deviceCode = signal("");
 function fail(e: unknown) {
   const reason = e instanceof Error ? e.message : String(e);
   if (reason === "auth.cancelled") return;
-  const key = /^(auth\.[a-zA-Z]+|backup\.invalid|account\.mismatch|sync\.(empty|stopped|incomplete|igdbFailed)|storage\.failed|invalidLength|duplicate|match\.invalidUrl)$/.test(reason);
+  const key = /^(auth\.[a-zA-Z]+|backup\.invalid|account\.mismatch|devices\.mismatch|sync\.(empty|stopped|incomplete|igdbFailed)|storage\.failed|invalidLength|duplicate|match\.invalidUrl)$/.test(reason);
   error.set(key ? t(reason as TranslationKey) : reason);
 }
 export async function attempt(fn: () => Promise<unknown>) {
   error.set("");
+  syncFailure.set("");
   try { await fn(); } catch (e) { fail(e); }
 }
 export function close() {
@@ -125,7 +128,7 @@ export function updateScores(all = true, game?: Game, notice = "") {
 export const stopScores = () => Scores.stop().catch(fail);
 
 export async function connect() {
-  if (restarting) return;
+  if (restarting || busy() === "profile" || busy() === "devices") return;
   close();
   if (busy()) {
     restarting = true;
@@ -151,6 +154,12 @@ export async function connect() {
       status.set(label);
       await translateGames(true, notice);
     } catch (e) {
+      if (!restarting && (e instanceof Error ? e.message : e) !== "auth.cancelled") {
+        const at = state().libAt;
+        syncFailure.set([t("retry.stage", { stage: status() }), at
+          ? t("retry.previous", { date: dateS(at, { dateStyle: "medium", timeStyle: "short" }) })
+          : t("retry.first")].join(" · "));
+      }
       status.set("");
       throw e;
     } finally {
@@ -211,6 +220,51 @@ function reopen() {
   undo.set(null);
   query.set("");
 }
+
+export function manageProfile(id: string, remove = false) {
+  if (busy()) return;
+  return attempt(async () => {
+    if (!await confirmAction(t(remove ? "profiles.delete" : "profiles.title"),
+      remove ? id : t("profiles.help"), t(remove ? "lists.delete" : id ? "profiles.switch" : "profiles.new")) || busy()) return;
+    busy.set("profile");
+    try {
+      await pendingEdit;
+      if (remove) await Library.deleteProfile(id);
+      else {
+        await Library.switchProfile(id);
+        reopen();
+      }
+    } finally { busy.set(""); }
+  });
+}
+
+export function syncDevices(send: boolean) {
+  if (busy()) return;
+  busy.set("devices");
+  return attempt(async () => {
+    await pendingEdit;
+    if (send) return saveFile("Xbox-Personal", "json", await Library.personalData());
+    const [picked] = await Picker.pickFiles({ filters: [{ name: "JSON", extensions: ["json"] }], maxSize: 16 * 1024 * 1024 });
+    if (!picked) return;
+    if (!picked.file) throw new Error(t("backup.readError"));
+    const text = await picked.file.text();
+    const { count, conflicts } = await Library.mergePersonal(text, "preview") as { count: number; conflicts: number };
+    const result = await AlertDialog.show({
+      title: t("devices.merge", { count }),
+      description: conflicts ? t("devices.conflicts", { count: conflicts }) : t("devices.help"),
+      actions: [
+        { id: "cancel", label: t("common.cancel"), role: "cancel" },
+        ...(conflicts ? [{ id: "local", label: t("devices.local") }] : []),
+        { id: "remote", label: t(conflicts ? "devices.remote" : "devices.receive") },
+      ],
+    });
+    if (result.action !== "local" && result.action !== "remote") return;
+    await pendingEdit;
+    await Library.mergePersonal(text, result.action);
+    close();
+    status.set(t("devices.done"));
+  }).finally(() => busy.set(""));
+}
 export function clearCache() {
   return attempt(async () => {
     if (!await confirmAction(t("cache.confirm"), t("cache.help"), t("cache.clear"))) return;
@@ -220,7 +274,8 @@ export function clearCache() {
 }
 export function clearData(reset: boolean) {
   attempt(async () => {
-    if (!await confirmAction(t(reset ? "reset.confirm" : "clear.confirm"), t(reset ? "resetHelp" : "clearList"), t(reset ? "reset.accept" : "clear.accept"))) return;
+    const help = reset ? t("resetHelp") + " " + t("profiles.reset") : t("clearList");
+    if (!await confirmAction(t(reset ? "reset.confirm" : "clear.confirm"), help, t(reset ? "reset.accept" : "clear.accept"))) return;
     await pendingEdit;
     await Library.clear(reset);
     reopen();
@@ -243,15 +298,19 @@ export function download(csv: boolean) {
   attempt(async () => {
     await pendingEdit;
     const text = csv ? index().csv(positions(), csvLabels()) : await Library.backup();
-    if (!process.dataDir) throw new Error(t("backup.readError"));
-    const path = join(process.dataDir, "Xbox-Library-" + Date.now() + (csv ? ".csv" : ".json"));
-    await writeFile(path, text);
-    close();
-    if (platform.desktop) {
-      status.set(t("saved", { path }));
-      await revealPath(path);
-    } else {
-      await Share.show({ files: [path] });
-    }
+    await saveFile("Xbox-Library", csv ? "csv" : "json", text);
   });
+}
+
+export async function saveFile(name: string, ext: string, contents: string | Uint8Array) {
+  if (!process.dataDir) throw new Error(t("backup.readError"));
+  const path = join(process.dataDir, name + "-" + Date.now() + "." + ext);
+  await writeFile(path, contents);
+  close();
+  if (platform.desktop) {
+    status.set(t("saved", { path }));
+    await revealPath(path);
+  } else {
+    await Share.show({ files: [path] });
+  }
 }

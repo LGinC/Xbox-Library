@@ -20,6 +20,21 @@ test("daily suggestion prefers scored unplayed games and repeats the same draw",
   expect(dailyPick(all, now, 2)?.game.id).toBe(dailyPick(all, now, 2)?.game.id);
 });
 
+test("daily suggestions vary across days and cycle through alternatives without repeats", () => {
+  for (const count of [1, 2, 3, 10]) {
+    const all = Array.from({ length: count }, (_, i) => make(`game-${i}`, { score: { status: "ok", user: 8.5 } }));
+    const alternatives = Array.from({ length: count }, (_, i) => dailyPick(all, now, i)!.game.id);
+    expect(new Set(alternatives).size).toBe(count);
+    expect(dailyPick(all, now, count)?.game.id).toBe(alternatives[0]);
+    let previous = "";
+    for (let day = 1; day <= 62; day++) {
+      const current = dailyPick(all, new Date(2026, 10, day, 12))!.game.id;
+      if (count > 1 && previous) expect(current === previous).toBe(false);
+      previous = current;
+    }
+  }
+});
+
 test("replay suggestions need a high rating and must not be recent", () => {
   const recent = make("recent", { played: true, lastPlayed: "2026-12-01", mark: { rating: 10 } });
   const older = make("older", { played: true, lastPlayed: "2026-01-01", mark: { rating: 8 } });
@@ -54,6 +69,14 @@ test("recommendations explain the later list and facts use the library data", ()
   expect(pickReason(game, false, now).includes("play-later")).toBe(true);
   expect(quickFacts([game], now)[0]).toBe("You played 0 games and unlocked 0 achievements.");
   expect(quickFacts([game], now).length > 1).toBe(true);
+  setLocale(null);
+});
+
+test("backlog estimate follows the configured daily playtime", () => {
+  setLocale("en");
+  const all = Array.from({ length: 5 }, (_, i) => make(`game-${i}`, { hours: 20 }));
+  expect(quickFacts(all, now, 4).some(text => text.includes("4") && text.includes("January 2027"))).toBe(true);
+  expect(quickFacts(all, now, 1).some(text => text.includes("1") && text.includes("April 2027"))).toBe(true);
   setLocale(null);
 });
 
@@ -117,4 +140,32 @@ test("small desktop keeps the list visible and offers an offline suggestion", as
   expect((app.layout("id:games")?.height ?? 0) > 80).toBe(true);
   await app.press("id:home-next");
   expect(app.requests().length).toBe(0);
+});
+
+test("mobile home opens one card at a time and keeps the game list usable", async () => {
+  const app = await open("../App.tsx", {
+    platform: "android", width: 360, height: 740,
+    storage: { testLibrary: JSON.stringify({
+      lang: "en", settings: { online: false },
+      games: ["One", "Two", "Three"].map(name => ({ id: name, name, source: "manual" })),
+    }) },
+  });
+  expect(app.shows("id:home-pick")).toBe(false);
+  await app.press("id:home-toggle");
+  expect(app.shows("id:home-pick")).toBe(true);
+  expect((app.layout("id:games")?.height ?? 0) > 80).toBe(true);
+  const current = () => ["One", "Two", "Three"].find(name => app.shows(`id:home-pick >> text:${name}`));
+  const first = current();
+  await app.press("id:home-next");
+  const second = current();
+  await app.press("id:home-next");
+  const third = current();
+  expect(new Set([first, second, third]).size).toBe(3);
+  await app.press("id:home-tab-goal");
+  expect(app.shows("id:home-goal")).toBe(true);
+  expect(app.shows("id:home-pick")).toBe(false);
+  await app.press("id:home-tab-facts");
+  expect(app.shows("id:home-facts")).toBe(true);
+  await app.press("id:home-toggle");
+  expect(app.shows("id:home-facts")).toBe(false);
 });

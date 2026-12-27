@@ -99,6 +99,12 @@ test("collection paging includes history-only games and an incomplete refresh ke
   await app.press("从 Xbox 刷新");
   await app.waitUntil(() => app.texts().some(text => text.includes("HTTP 400")));
   expect(JSON.parse(app.storage().testLibrary).games).toEqual(games);
+  await app.waitFor("id:retry-sync");
+  expect(app.texts().some(text => text.includes("上次成功同步"))).toBe(true);
+  failSecondPage = false;
+  await app.press("id:retry-sync");
+  await app.waitUntil(() => !app.shows("id:retry-sync"));
+  await app.waitUntil(() => JSON.parse(app.storage().testLibrary).activity.log.length === 2);
 });
 
 test("an unknown Store ID is retried alone and never removes a previously imported game", async () => {
