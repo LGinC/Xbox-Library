@@ -10,6 +10,7 @@ import { Library, Xbox, Scores, type SyncProgress } from "xbox-native";
 import { index, positions, query, state, subscribe, type Game } from "./core/state";
 import { dateS } from "./core/i18n.js";
 import { csvLabels, progressLabel, resultLabel, syncLabel } from "./services/labels";
+import { watchOrderPrices } from "./services/exchange";
 
 export const languages = Object.fromEntries(availableLocales().map(tag => [tag, t("language.name", { locale: tag })]));
 export const dialog = signal("");
@@ -100,6 +101,7 @@ async function translateGames(force = false, notice = "") {
 export async function start() {
   try {
     await subscribe();
+    watchOrderPrices(fail);
     if (await Library.initialSync()) return connect();
     translateGames();
     updateScores(false);

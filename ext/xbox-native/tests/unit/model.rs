@@ -92,6 +92,41 @@ fn preferences_cannot_replace_library_fields_or_set_invalid_values() {
 }
 
 #[test]
+fn local_currency_defaults_to_language_and_survives_reopening() {
+    let mut data = open(json!({})).unwrap();
+    assert_eq!(data["settings"]["localCurrency"], "auto");
+    for invalid in [
+        json!("usd"),
+        json!("US"),
+        json!("US1"),
+        json!("CNYX"),
+        json!("AUTO"),
+        json!(""),
+        json!(null),
+        json!(12),
+    ] {
+        assert!(preference(&mut data, "localCurrency", invalid).is_err());
+        assert_eq!(data["settings"]["localCurrency"], "auto");
+    }
+    preference(&mut data, "localCurrency", json!("USD")).unwrap();
+    assert_eq!(
+        open(data.clone()).unwrap()["settings"]["localCurrency"],
+        "USD"
+    );
+    let backup = crate::backup::create(&data);
+    assert_eq!(
+        open(crate::backup::parse(&backup).unwrap()).unwrap()["settings"]["localCurrency"],
+        "USD"
+    );
+    preference(&mut data, "localCurrency", json!("auto")).unwrap();
+    assert_eq!(open(data).unwrap()["settings"]["localCurrency"], "auto");
+    assert_eq!(
+        open(json!({"settings":{"localCurrency":"usd"}})).unwrap()["settings"]["localCurrency"],
+        "auto"
+    );
+}
+
+#[test]
 fn generic_xbox_filter_survives_reopening() {
     let mut data = open(json!({})).unwrap();
     preference(&mut data, "filters", json!({"device":"Xbox"})).unwrap();

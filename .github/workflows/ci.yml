@@ -27,6 +27,8 @@ jobs:
         name: Configure build environment
         shell: pwsh
         run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             $version = $env:GITHUB_REF_NAME -creplace '^v', ''
             if (($version -as [semver])?.ToString() -cne $version) { throw "Invalid release tag '$env:GITHUB_REF_NAME'. Expected a tag like v1.2.3." }
@@ -277,7 +279,7 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $files = @(Get-ChildItem 'release/Xbox-Library-*' -File)
           if (!$files) { throw 'No packages to publish.' }
-          $files += Get-Item LICENSE,release/latest.json.sig,release/latest.json
+          $files += Get-Item LICENSE,THIRD_PARTY_NOTICES.txt,release/latest.json.sig,release/latest.json
           $existing = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | [.name, .digest] | @tsv'
           if ($LASTEXITCODE -eq 0) {
             $digests = @{}

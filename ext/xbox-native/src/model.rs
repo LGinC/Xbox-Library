@@ -74,7 +74,15 @@ fn valid_filters(value: &Value) -> bool {
     })
 }
 
-const SETTINGS: &[&str] = &["rule", "online", "minPct", "minHours", "daily", "goal"];
+const SETTINGS: &[&str] = &[
+    "rule",
+    "online",
+    "minPct",
+    "minHours",
+    "daily",
+    "goal",
+    "localCurrency",
+];
 
 pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<(), String> {
     let valid = match key {
@@ -122,6 +130,9 @@ pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<()
             .get(value.as_str().unwrap_or_default())
             .is_some(),
         "rule" | "online" => value.is_boolean(),
+        "localCurrency" => value.as_str().is_some_and(|v| {
+            v == "auto" || (v.len() == 3 && v.bytes().all(|byte| byte.is_ascii_uppercase()))
+        }),
         "minPct" => value.as_f64().is_some_and(|v| (0.0..=100.0).contains(&v)),
         "minHours" => value.as_f64().is_some_and(|v| v >= 0.0),
         "daily" => value.as_f64().is_some_and(|v| v > 0.0 && v <= 24.0),
@@ -154,7 +165,7 @@ pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<()
 }
 
 pub(crate) fn default_settings() -> Value {
-    json!({"rule":true, "online":true, "minHours":2, "minPct":1, "goal":3, "daily":2})
+    json!({"rule":true, "online":true, "minHours":2, "minPct":1, "goal":3, "daily":2, "localCurrency":"auto"})
 }
 
 /// Local storage and extension backups pass through the same migrations.
@@ -238,7 +249,7 @@ pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
         data["orders"] = Value::Array(
             orders
                 .iter()
-                .filter_map(crate::backcompat::order_summary)
+                .filter_map(crate::exchange::restore_order)
                 .collect(),
         );
     }

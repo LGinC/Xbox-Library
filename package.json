@@ -1,0 +1,10 @@
+{
+  "name": "xbox-library",
+  "private": true,
+  "scripts": {
+    "prepare": "node scripts/recap-currencies.mjs"
+  },
+  "dependencies": {
+    "flag-icons": "7.10.0"
+  }
+}

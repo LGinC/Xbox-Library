@@ -26,8 +26,51 @@ test("purchase details use the most recent charged line for the owned SKU", asyn
   expect(app.shows("id:details-purchase")).toBe(true);
   const texts = app.texts().join(" ");
   expect(texts).toContain(new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).format(0));
-  expect(texts).toContain(new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).format(10.5));
+  expect(texts.includes("10.50") || texts.includes("Discount") || texts.includes("Original price") || texts.includes("Full price")).toBe(false);
   expect(texts.includes("999.00") || texts.includes("80.00") || texts.includes("70.00")).toBe(false);
+});
+
+test("purchase details show the historical SKU price and savings for a paid game", async () => {
+  const app = await open("../App.tsx", options([product("SALE", ["0001"])], [
+    order("2024-01-01", [{ ...charged("SALE", "0001", 15), retailPrice: "20.00", listPrice: "15.00" }]),
+  ]));
+  await app.press("id:game-p:SALE");
+  for (const text of ["Purchase price  $15.00", "-25%", "Original price  $20.00", "Discount  $5.00", "USD"]) {
+    expect(app.shows("id:details-purchase >> text:" + text)).toBe(true);
+  }
+  expect(app.texts().some(text => text.includes("≈") || text.includes("exchange rate"))).toBe(false);
+});
+
+test("a full-price foreign purchase without a matching quote never shows a previous currency", async () => {
+  const app = await open("../App.tsx", options([product("FULL")], [
+    order("2024-01-01", [{ ...charged("FULL", "1", 12), retailPrice: 12 }], {
+      localPrice: { currency: "JPY", rates: { USD: { date: "2024-01-01", rate: .01 } }, totalMinor: 1200, lines: [1200] },
+    }),
+  ], "zh-CN"));
+  await app.press("id:game-p:FULL");
+  expect(app.shows("id:details-purchase >> text:原价购入")).toBe(true);
+  expect(app.shows("id:details-purchase >> text:CNY · 暂无历史汇率")).toBe(true);
+  expect(app.texts().some(text => text.includes("JPY") || text.includes("优惠金额"))).toBe(false);
+});
+
+test("a long rate message fits on mobile and a free redemption needs no quote", async () => {
+  const app = await open("../App.tsx", {
+    ...options([product("PAID"), product("FREE")], [
+      order("2024-01-01", [charged("PAID", "1", 10), { ...charged("FREE", "1", 0), retailPrice: 20 }]),
+    ], "de"), platform: "android", width: 360,
+  });
+  await app.press("id:game-p:PAID");
+  const card = app.layout("id:details-purchase")!;
+  const missing = "id:details-purchase >> text:EUR · Historischer Wechselkurs nicht verfügbar";
+  const hint = app.layout(missing)!;
+  expect(hint.x >= card.x && hint.x + hint.width <= card.x + card.width).toBe(true);
+  await app.press("id:close");
+  await app.press("id:game-p:FREE");
+  const zero = new Intl.NumberFormat("de", { style: "currency", currency: "EUR", currencyDisplay: "code" }).format(0);
+  expect(app.shows("id:details-purchase >> text:" + zero)).toBe(true);
+  expect(app.shows(missing)).toBe(false);
+  expect(app.shows("id:details-purchase >> text:Vollpreis")).toBe(false);
+  expect(app.shows("id:details-purchase >> text:" + (-1).toLocaleString("de", { style: "percent" }))).toBe(false);
 });
 
 test("purchase details omit ambiguous versions, refunds, order totals, and missing currency", async () => {
@@ -68,6 +111,7 @@ test("purchase details show cost per hour when playtime is available", async () 
     order("2024-01-01", [charged("HOURLY", "1", 10)]),
   ]));
   await app.press("id:game-p:HOURLY");
+  expect(app.shows("id:details-purchase >> text:Full price")).toBe(false);
   const hourly = new Intl.NumberFormat("en", { style: "currency", currency: "USD", currencyDisplay: "code" }).format(5);
   expect(app.texts().join(" ")).toContain(hourly + " per hour");
 });

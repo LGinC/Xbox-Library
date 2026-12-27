@@ -1,5 +1,6 @@
 import { locale } from "nsh";
 import { t } from "nsh/i18n";
+import { fmtPct, nf } from "../core/i18n.js";
 import type { Game, Order } from "../core/state";
 
 type Item = Order["orderLineItems"][number];
@@ -10,9 +11,21 @@ export function amount(value: number | string | undefined) {
   return Number.isFinite(parsed) && Math.abs(parsed) < Number.MAX_SAFE_INTEGER / 100 ? parsed : null;
 }
 
-export const lineAmount = (item: Item) => amount(item.paidAmount ?? item.totalAmount ?? item.totalPrice ?? item.amount);
+export const lineTotal = (item: Item) => item.paidAmount ?? item.totalAmount ?? item.totalPrice ?? item.amount;
+export const orderTotal = (order: Order) => order.totalAmount ?? order.totalPrice ?? order.paidAmount ?? order.amount;
+export const lineAmount = (item: Item) => amount(lineTotal(item));
 
-export function purchaseForGame(game: Game, orders: readonly Order[]) {
+function purchaseCurrency(order: Order, line: Item) {
+  const currency = currencyCode(line.currencyCode || order.currencyCode);
+  if (!currency || [line.refundAmount, order.refundAmount, order.totalRefundAmount].some(value => value != null && amount(value) !== 0)) return null;
+  const payments = line.payments ?? (line.currencyCode ? [] : order.payments) ?? [];
+  if (payments.some(payment => payment.currencyCode && currencyCode(payment.currencyCode) !== currency ||
+    payment.refundAmount != null && amount(payment.refundAmount) !== 0)) return null;
+  if (order.payments?.some(payment => payment.refundAmount != null && amount(payment.refundAmount) !== 0)) return null;
+  return currency;
+}
+
+export function purchaseForGame(game: Game, orders: readonly Order[], target?: string) {
   if (!game.productId || (game.baseProductIds?.length ?? 0) > 1) return null;
   const product = game.productId.toUpperCase();
   const lines = orders.flatMap(order => order.orderLineItems
@@ -28,19 +41,25 @@ export function purchaseForGame(game: Game, orders: readonly Order[]) {
   if (matching.length > 1 && matching[0].order.orderDate === matching[1].order.orderDate) return null;
   const { order, line } = matching[0];
   if (line.quantity != null && line.quantity !== 1) return null;
-  if ([line.refundAmount, order.refundAmount, order.totalRefundAmount].some(value => value != null && amount(value) !== 0)) return null;
-  const currency = line.currencyCode || order.currencyCode;
-  if (!currency || !/^[A-Za-z]{3}$/.test(currency)) return null;
-  const payments = line.payments ?? (line.currencyCode ? [] : order.payments) ?? [];
-  if (payments.some(payment => payment.currencyCode && payment.currencyCode !== currency ||
-    payment.refundAmount != null && amount(payment.refundAmount) !== 0)) return null;
-  if ((order.payments ?? []).some(payment => payment.refundAmount != null && amount(payment.refundAmount) !== 0)) return null;
+  const currency = purchaseCurrency(order, line);
   const paid = lineAmount(line);
-  if (paid == null || paid < 0) return null;
-  return { paid, discount: Math.abs(amount(line.discountAmount) ?? 0), currency, orderDate: order.orderDate };
+  if (!currency || paid == null || paid < 0) return null;
+  const pricing = itemDiscount(order, line, currency);
+  const localMinor = target && order.localPrice?.currency === target ? order.localPrice.lines[order.orderLineItems.indexOf(line)] : null;
+  return { paid, localMinor, discount: pricing ? pricing.discountMinor / 10 ** minorDigits(currency) : 0, pricing, currency, orderDate: order.orderDate };
 }
 
-type SpendingBucket = { year: number; month: number; currency: string; minor: number; discountMinor: number | null };
+type DiscountStats = { discountMinor: number | null; rateSum: number; rateCount: number };
+
+function addDiscount(stats: DiscountStats, discountMinor: number, rateSum: number, count = 1) {
+  const saved = (stats.discountMinor ?? 0) + discountMinor;
+  if (!Number.isSafeInteger(saved)) return;
+  stats.discountMinor = saved;
+  stats.rateSum += rateSum;
+  stats.rateCount += count;
+}
+
+type SpendingBucket = DiscountStats & { year: number; month: number; currency: string; minor: number };
 export type SpendingSummary = {
   buckets: SpendingBucket[];
   games: { game: Game; year: number | null; month: number | null; currency: string; minor: number; digits: number }[];
@@ -61,7 +80,7 @@ export function minorDigits(currency: string) {
   return digits;
 }
 
-function minorUnits(value: number | string | undefined, currency: string) {
+export function minorUnits(value: number | string | undefined, currency: string) {
   if (value == null || amount(value) == null) return null;
   const match = String(value).trim().match(/^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:e([+-]?\d+))?$/i);
   if (!match) return null;
@@ -85,21 +104,54 @@ function minorUnits(value: number | string | undefined, currency: string) {
   return match[1] === "-" ? -result : result;
 }
 
+export function itemDiscount(order: Order, line: Item, currency = purchaseCurrency(order, line)) {
+  const quantity = line.quantity ?? 1;
+  if (!currency || !Number.isSafeInteger(quantity) || quantity <= 0 ||
+      !["Purchased", "Charged"].includes(order.orderState ?? "") || !["Purchased", "Charged"].includes(line.billingState ?? "")) return null;
+  const total = orderTotal(order);
+  if (total != null && (amount(total) ?? 0) <= 0) return null;
+  const paid = minorUnits(lineTotal(line), currency);
+  if (paid == null || paid <= 0) return null;
+
+  // Xbox records retailPrice before discounts and listPrice after discounts, both per unit.
+  let charged = paid;
+  if (line.isTaxIncluded === false || line.taxType === "TaxesNotIncluded") {
+    const beforeTax = minorUnits(line.totalAmountBeforeTax, currency);
+    const tax = minorUnits(line.taxAmount, currency);
+    const list = minorUnits(line.listPrice, currency);
+    charged = beforeTax ?? (tax != null ? paid - tax : list != null ? list * quantity : paid);
+    if (charged <= 0 || charged > paid) return null;
+  }
+  const retail = minorUnits(line.retailPrice, currency);
+  const discount = minorUnits(line.discountAmount, currency);
+  if (retail == null && discount == null) return null;
+  const originalMinor = retail != null ? retail * quantity : charged + Math.abs(discount!);
+  if (!Number.isSafeInteger(originalMinor) || originalMinor < charged) return null;
+  const discountMinor = originalMinor - charged;
+  return { currency, quantity, originalMinor, discountMinor, rate: discountMinor * 100 / originalMinor };
+}
+
+export function originalPrice(price: NonNullable<ReturnType<typeof itemDiscount>>, display: "code" | "symbol" = "symbol", showRate = true) {
+  const { currency, quantity, originalMinor, rate } = price;
+  const unit = originalMinor / quantity / 10 ** minorDigits(currency);
+  return t("orders.originalPrice") + "  " + formatMoney(unit, currency, display) +
+    (quantity > 1 ? " × " + nf(quantity) : "") + (showRate && rate ? "  (" + fmtPct(-rate) + ")" : "");
+}
+
 function lineNet(line: Item, fallback?: string) {
   const currency = currencyCode(line.currencyCode || fallback);
   if (!currency || !["Purchased", "Charged", "Refunded"].includes(line.billingState ?? "")) return null;
   const payments = line.payments ?? [];
   if (payments.some(payment => payment.currencyCode && currencyCode(payment.currencyCode) !== currency)) return null;
-  const paid = minorUnits(line.paidAmount ?? line.totalAmount ?? line.totalPrice ?? line.amount, currency);
+  const paid = minorUnits(lineTotal(line), currency);
   const refundRaw = line.refundAmount ?? (payments.some(payment => payment.refundAmount != null)
     ? payments.reduce<number>((sum, payment) => sum + Math.abs(amount(payment.refundAmount) ?? 0), 0) : undefined);
   const refund = refundRaw == null ? 0 : minorUnits(refundRaw, currency);
   if (paid == null || paid < 0 || refund == null || line.billingState === "Refunded" && refundRaw == null) return null;
-  const discount = minorUnits(line.discountAmount, currency);
-  return { currency, minor: paid - Math.abs(refund), discountMinor: refund ? null : discount == null ? null : Math.abs(discount) };
+  return { currency, minor: paid - Math.abs(refund) };
 }
 
-function orderNet(order: Order) {
+export function orderNet(order: Order) {
   const currency = currencyCode(order.currencyCode);
   const codes = new Set([
     currency,
@@ -107,7 +159,7 @@ function orderNet(order: Order) {
     ...(order.payments ?? []).map(payment => currencyCode(payment.currencyCode)),
     ...order.orderLineItems.flatMap(line => (line.payments ?? []).map(payment => currencyCode(payment.currencyCode))),
   ].filter(Boolean));
-  const raw = order.totalAmount ?? order.totalPrice ?? order.paidAmount ?? order.amount;
+  const raw = orderTotal(order);
   if (currency && codes.size === 1 && raw != null) {
     const paid = minorUnits(raw, currency);
     const lineRefunds = order.orderLineItems.flatMap(line => line.refundAmount != null ? [line.refundAmount] :
@@ -120,10 +172,7 @@ function orderNet(order: Order) {
       (order.orderState === "Refunded" || order.orderLineItems.some(line => line.billingState === "Refunded")) && !refundParts.length) return null;
     const refund = parsed.reduce<number>((sum, value) => sum + Math.abs(value!), 0);
     if (!Number.isSafeInteger(refund)) return null;
-    const discounts = order.orderLineItems.filter(line => line.billingState === "Charged" || line.billingState === "Purchased")
-      .map(line => minorUnits(line.discountAmount, currency)).filter(value => value != null);
-    return [{ currency, minor: paid - refund,
-      discountMinor: refund || !discounts.length ? null : discounts.reduce((sum, value) => sum + Math.abs(value), 0) }];
+    return [{ currency, minor: paid - refund }];
   }
   if (order.payments?.length) {
     if ((order.totalRefundAmount != null && amount(order.totalRefundAmount) !== 0 ||
@@ -135,7 +184,7 @@ function orderNet(order: Order) {
       const paid = minorUnits(payment.paymentAmount ?? payment.amount, code);
       const refund = payment.refundAmount == null ? 0 : minorUnits(payment.refundAmount, code);
       if (paid == null || paid < 0 || refund == null || order.orderState === "Refunded" && payment.refundAmount == null) return null;
-      return { currency: code, minor: paid - Math.abs(refund), discountMinor: null };
+      return { currency: code, minor: paid - Math.abs(refund) };
     });
     return entries.every(entry => entry != null) ? entries : null;
   }
@@ -165,17 +214,26 @@ export function spendingSummary(orders: readonly Order[], games: readonly Game[]
       continue;
     }
     const year = date.getUTCFullYear(), month = date.getUTCMonth() + 1;
+    const paid = new Map<string, SpendingBucket>();
     for (const entry of entries) {
       const key = `${year}-${month}-${entry.currency}`;
-      const prior = buckets.get(key);
-      const minor = (prior?.minor ?? 0) + entry.minor;
-      const discountMinor = prior?.discountMinor == null && entry.discountMinor == null ? null :
-        (prior?.discountMinor ?? 0) + (entry.discountMinor ?? 0);
-      if (!Number.isSafeInteger(minor) || discountMinor != null && !Number.isSafeInteger(discountMinor)) {
+      const bucket = buckets.get(key) ?? {
+        year, month, currency: entry.currency, minor: 0, discountMinor: null, rateSum: 0, rateCount: 0,
+      };
+      if (!Number.isSafeInteger(bucket.minor + entry.minor)) {
         skipped++;
         continue;
       }
-      buckets.set(key, { year, month, currency: entry.currency, minor, discountMinor });
+      bucket.minor += entry.minor;
+      buckets.set(key, bucket);
+      if (entry.minor > 0) paid.set(entry.currency, bucket);
+    }
+    // Count a SKU once even when its order was split across several payments.
+    for (const line of order.orderLineItems) {
+      const price = itemDiscount(order, line);
+      if (!price) continue;
+      const bucket = paid.get(price.currency);
+      if (bucket) addDiscount(bucket, price.discountMinor, price.rate);
     }
   }
   const products = new Map<string, number>();
@@ -207,25 +265,52 @@ export function spendingSummary(orders: readonly Order[], games: readonly Game[]
   return { buckets: [...buckets.values()].sort((a, b) => b.year - a.year || b.month - a.month || a.currency.localeCompare(b.currency)), games: matched, skipped };
 }
 
-export function formatSpending(summary: SpendingSummary, year?: number, month?: number) {
-  const totals = new Map<string, number>();
-  for (const bucket of summary.buckets) {
-    if (year != null && bucket.year !== year || month != null && bucket.month !== month) continue;
-    const total = (totals.get(bucket.currency) ?? 0) + bucket.minor;
-    if (Number.isSafeInteger(total)) totals.set(bucket.currency, total);
+export type SpendingTotal = ReturnType<typeof spendingTotals>[number];
+
+export function spendingTotals(summary: SpendingSummary, year?: number, month?: number) {
+  const totals = new Map<string, DiscountStats & { currency: string; minor: number | null; unplayedMinor: number | null }>();
+  const during = (item: { year: number | null; month: number | null }) =>
+    (year == null || item.year === year) && (month == null || item.month === month);
+  function add(currency: string, field: "minor" | "unplayedMinor", value: number) {
+    const row = totals.get(currency) ?? { currency, minor: null, discountMinor: null, unplayedMinor: null, rateSum: 0, rateCount: 0 };
+    const total = (row[field] ?? 0) + value;
+    if (Number.isSafeInteger(total)) {
+      row[field] = total;
+      totals.set(currency, row);
+      return row;
+    }
   }
-  return [...totals].sort(([a], [b]) => a.localeCompare(b))
-    .map(([currency, minor]) => formatMoney(minor / 10 ** minorDigits(currency), currency, "code")).join(" · ");
+  for (const bucket of summary.buckets) {
+    if (!during(bucket)) continue;
+    const row = add(bucket.currency, "minor", bucket.minor);
+    if (row && bucket.discountMinor != null) addDiscount(row, bucket.discountMinor, bucket.rateSum, bucket.rateCount);
+  }
+  for (const item of summary.games) {
+    if (!item.game.played && during(item)) add(item.currency, "unplayedMinor", item.minor);
+  }
+  return [...totals.values()].map(({ rateSum, rateCount, ...row }) => ({
+    ...row, averageDiscount: rateCount ? rateSum / rateCount : null,
+  })).sort((a, b) => a.currency.localeCompare(b.currency));
+}
+
+export function formatMinor(minor: number | null, currency: string) {
+  if (minor == null) return "—";
+  const digits = minorDigits(currency);
+  return nf(minor / 10 ** digits, digits);
 }
 
 export function formatMoney(value: number, currency: string, currencyDisplay: "code" | "symbol" = "symbol") {
   return new Intl.NumberFormat(locale(), { style: "currency", currency, currencyDisplay }).format(value);
 }
 
+export function estimatedMoney(minor: number, currency: string) {
+  return "≈ " + formatMoney(minor / 10 ** minorDigits(currency), currency, "code");
+}
+
 export function receiptAmounts(bill: Order | Item, orderCurrency?: string) {
   const order = "orderLineItems" in bill;
   const currency = bill.currencyCode ?? orderCurrency;
-  const total = order ? amount(bill.totalAmount ?? bill.totalPrice ?? bill.paidAmount ?? bill.amount) : lineAmount(bill);
+  const total = order ? amount(orderTotal(bill)) : lineAmount(bill);
   const refund = amount(order ? bill.totalRefundAmount ?? bill.refundAmount : bill.refundAmount);
   const parts: string[] = [];
   if (currency && total != null) {

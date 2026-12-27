@@ -4,9 +4,10 @@ import { t, type TranslationKey } from "nsh/i18n";
 import { dateS } from "../core/i18n.js";
 import { orders, state, type Order } from "../core/state";
 import { XBOX_STORE } from "../core/urls";
-import { receiptAmounts } from "../services/money";
+import { estimatedMoney, itemDiscount, originalPrice, receiptAmounts } from "../services/money";
 import { attempt, connect } from "../store";
 import { Action, Caption, compact, Field, Heading, pad } from "../ui/controls";
+import { localCurrency } from "../ui/currency";
 
 const statuses = new Map<string, TranslationKey>([
   ["Purchased", "orders.purchased"], ["Charged", "orders.charged"], ["Refunded", "orders.refunded"],
@@ -22,6 +23,7 @@ function status(value: string | null) {
 
 function Receipt(p: { order: Order; shift?: AnimatedNode }) {
   const total = computed(() => receiptAmounts(p.order));
+  const local = computed(() => p.order.localPrice?.currency === localCurrency() ? p.order.localPrice : null);
   const fixed = () => p.shift ? { translate: p.shift, marginEnd: detailWidth } : undefined;
   return <View class="pb-3">
     <View class={p.shift ? "" : "bg-card rounded-lg px-4"}>
@@ -31,16 +33,23 @@ function Receipt(p: { order: Order; shift?: AnimatedNode }) {
         <Text class="text-sm font-semibold text-foreground">{p.order.orderDate == null ? t("orders.undated") : dateS(p.order.orderDate)}</Text>
         <Text class={p.order.orderState === "Purchased" ? "text-sm font-semibold text-primary" : "text-sm text-muted-foreground"}
           style={{ marginStart: total() ? undefined : "auto" }}>{status(p.order.orderState)}</Text>
-        {!!total() && <Text class="ms-auto text-end text-sm font-semibold text-foreground">{total()}</Text>}
+        {!!total() && <View class="ms-auto items-end gap-0.5">
+          <Text class="text-end text-sm font-semibold text-foreground">{total()}</Text>
+          {local()?.totalMinor != null && <Caption text={estimatedMoney(local()!.totalMinor!, localCurrency())} />}
+        </View>}
       </View>
-      {p.order.orderLineItems.map(item => {
+      {p.order.orderLineItems.map((item, i) => {
         const price = receiptAmounts(item, p.order.currencyCode);
+        const converted = local()?.lines[i];
+        const estimate = converted == null ? "" : estimatedMoney(converted, localCurrency());
+        const pricing = itemDiscount(p.order, item);
+        const original = pricing ? originalPrice(pricing, "code") : "";
         const name = item.title || item.productId;
         const billing = item.billingState && item.billingState !== p.order.orderState ? status(item.billingState) : "";
         const showPrice = !!price && (p.order.orderLineItems.length > 1 || price !== total());
         return <Button class={p.shift ? "border-t border-divider flex-row items-center focus-visible:ring-2 focus-visible:ring-ring"
             : "border-t border-divider py-3 gap-1 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"}
-            accessibilityLabel={[t("app.xboxStore"), name, price].filter(Boolean).join(" · ")}
+            accessibilityLabel={[t("app.xboxStore"), name, price, estimate, original].filter(Boolean).join(" · ")}
             onPress={() => attempt(() => openUrl(XBOX_STORE + encodeURIComponent(item.productId)))}>
           {p.shift ? <>
             <View class="flex-1 self-stretch justify-center rounded-lg bg-card px-3 py-2" style={{ translate: p.shift, zIndex: 1 }}>
@@ -48,6 +57,8 @@ function Receipt(p: { order: Order; shift?: AnimatedNode }) {
             </View>
             <View class="pe-3 py-2 gap-1" style={{ width: detailWidth }}>
               {showPrice && <Text class="text-end text-sm text-foreground">{price}</Text>}
+              {!!estimate && (showPrice || local()?.totalMinor == null) && <Text class="text-end text-sm text-primary">{estimate}</Text>}
+              {!!original && <Text class="text-end text-sm text-muted-foreground">{original}</Text>}
               {!!billing && <Text class="text-end text-sm text-muted-foreground">{billing}</Text>}
             </View>
             <View class="pe-3 py-2 gap-1" style={{ width: detailWidth }}>
@@ -58,9 +69,11 @@ function Receipt(p: { order: Order; shift?: AnimatedNode }) {
             <View class="flex-row flex-wrap items-center gap-2">
               <Text class="text-base font-semibold text-foreground">{name}</Text>
               {showPrice && <Text class="ms-auto text-end text-sm text-foreground">{price}</Text>}
+              {!!estimate && (showPrice || local()?.totalMinor == null) && <Text class="text-end text-sm text-primary">{estimate}</Text>}
             </View>
             <View class="flex-row flex-wrap items-center justify-between gap-2">
               <Caption text={[item.title && item.productId, item.skuId && "SKU " + item.skuId].filter(Boolean).join("  ·  ")} />
+              {!!original && <Text class="ms-auto text-end text-sm text-muted-foreground">{original}</Text>}
               {!!billing && <Caption text={billing} />}
             </View>
           </>}

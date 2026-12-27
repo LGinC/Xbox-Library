@@ -153,6 +153,25 @@ impl Library {
         Ok(())
     }
 
+    /// Apply local prices only to the order snapshot that produced them.
+    pub async fn save_order_prices(
+        revision: u32,
+        currency: String,
+        prices: Value,
+    ) -> Result<(), String> {
+        let write = lock().await;
+        if read(|index| index.library_revision) != Some(revision) {
+            return Ok(());
+        }
+        let old = snapshot();
+        let mut next = old.clone();
+        crate::exchange::save(&mut next["orders"], &currency, &prices)?;
+        if next["orders"] != old["orders"] {
+            commit(write, old, next).await?;
+        }
+        Ok(())
+    }
+
     /// Validate and persist one supported preference.
     pub async fn preference(key: String, value: Value) -> Result<(), String> {
         let write = lock().await;

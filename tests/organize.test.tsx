@@ -96,18 +96,89 @@ test("device merge preserves edits on both sides and propagates removal",async()
 const day = (m:number) => new Date(2026,m-1,4).getTime();
 const game:Game = {id:"a",name:"Apex",title:"Apex",played:true,sus:false,mark:{status:"finished",statusAt:day(3),rating:9},score:{genres:["Racing"]}};
 const history:History = {since:day(1),log:[2,3].map(m=>({at:day(m),changes:[{id:"a",name:"Apex",minutes:10*m,achievements:1,points:10,added:false}]}))};
-test("recaps use period deltas, count each game once and hide spending by default",()=>{
+test("recaps count active games once and omit playtime and time-based rankings",()=>{
   const year=recap(history,[game],2026,0);
   expect(year.played).toBe(1);
-  expect(year.minutes).toBe(50);
   expect(year.achievements).toBe(2);
   expect(year.finished).toBe(1);
-  expect(year.genre).toBe("Racing");
   expect(year.favorite).toBe("Apex");
   expect(recap(history,[game],2026,2).finished).toBe(0);
-  expect(recap(history,[game],2026,3).minutes).toBe(30);
-  expect(recap(history,[game],2025,0).minutes).toBe(0);
-  expect(recapRows(year,"USD 10").length).toBe(recapRows(year).length+1);
+  expect(recap(history,[game],2026,3).points).toBe(10);
+  expect(recap(history,[game],2025,0).played).toBe(0);
+  expect(recapRows(year).length).toBe(5);
+});
+
+test("playtime increases count as activity without breaking ties between personal ratings", () => {
+  const games = [game, { ...game, id:"b", title:"Berry" }];
+  const changes = games.map(({id, title}, i) => ({ id, name:title, minutes:i+1, achievements:0, points:0, added:false }));
+  const report = recap({ since:day(1), log:[{at:day(2), changes}] }, games, 2026, 2);
+  expect(report.played).toBe(2);
+  expect(report.favorite).toBe("Apex");
+});
+
+const older = { ...game, lastPlayed:"2025-10-12T08:15:00.1234567Z", acquired:"2024-04-13T04:00:00Z",
+  minutes:180, ach:{cur:3,gs:50,total:20,gsTotal:1000} };
+test("annual recaps before the first sync separate last played dates from acquisition dates", () => {
+  const games = [older, { ...older, id:"b", lastPlayed:"2024-10-01", acquired:"2025-02-05" },
+    { ...older, id:"c", owned:false }, { ...older, id:"d", lastPlayed:"invalid" }];
+  const year = recap(history, games, 2025, 0, true);
+  expect(year.played).toBe(1);
+  expect(year.added).toBe(1);
+  expect(year.finished).toBe(0);
+  expect(year.achievements).toBe(3);
+  expect(year.library?.byMonth[9]).toBe(1);
+  expect(recap(history, games, 2025, 0).played).toBe(2);
+  expect(recap(history, [older], 2025, 10).achievements).toBe(0);
+  const recent = { ...older, lastPlayed:"2026-02-13", acquired:"2026-02-13" };
+  const tracked = recap(history, [recent], 2026, 0);
+  expect([tracked.achievements, tracked.added]).toEqual([2, 0]);
+});
+
+test("a baseline allows library totals, a zero delta stays zero and missing counters stay unknown", () => {
+  const at = day(4);
+  const baseline = { since:at, log:[{at, changes:[]}] };
+  const recent = { ...older, lastPlayed:"2026-02-13" };
+  expect(recap(baseline, [recent], 2026, 0).achievements).toBe(3);
+  const unchanged = recap({ since:at, log:[...baseline.log, {at:at+1, changes:[]}] }, [recent], 2026, 0);
+  expect([unchanged.observed, unchanged.achievements]).toEqual([true, 0]);
+  const missing = recapRows(recap({}, [{ ...game, lastPlayed:older.lastPlayed }], 2025, 0));
+  expect([missing[0][1], missing[3][1]]).toEqual(["1", "—"]);
+});
+
+test("the full-year poster shows library totals when the selected year predates sync history", async () => {
+  const app = await open("../App.tsx", { ...options, storage:{testLibrary:JSON.stringify({
+    ...data, games:[{...older, source:"xbox"}], activity:history,
+    orders:[{ orderDate:"2025-03-12T00:00:00Z", orderState:"Purchased", currencyCode:"USD", totalAmount:10,
+      orderLineItems:[{productId:"9NBFGKQLMV33", skuId:"1", billingState:"Charged", paidAmount:10}] }],
+  })} });
+  await app.press("id:stats");
+  expect(app.shows("我的总游玩时长")).toBe(true);
+  await app.press("id:report-recap");
+  await app.press("id:recap-year");
+  expect(app.shows("text:2024")).toBe(true);
+  await app.press("text:2025");
+  const poster = () => app.accessibility("id:recap-poster")!.name;
+  const hasPlaytime = () => /时长|小时|分钟|游玩最久|最爱类型/.test(poster() + app.texts().join(" "));
+  expect(hasPlaytime()).toBe(false);
+  expect(poster()).toContain("已玩 1");
+  expect(poster()).toContain("累计成就 3  ·  50 G");
+  expect(poster().includes("USD")).toBe(false);
+  await app.press("显示消费金额");
+  expect(poster()).toContain("美国");
+  expect(poster()).toContain("美元");
+  expect(poster()).toContain("10.00");
+  expect(app.shows("10月")).toBe(true);
+  await app.press("id:recap-year");
+  await app.press("text:2026");
+  expect(hasPlaytime()).toBe(false);
+  expect(poster().includes("USD")).toBe(false);
+  expect(poster()).toContain("新增成就 2  ·  20 G");
+  await app.press("id:recap-month");
+  await app.press("二月");
+  expect(hasPlaytime()).toBe(false);
+  expect(poster()).toContain("新增成就 1  ·  10 G");
+  await app.press("id:report-history");
+  expect(app.texts().join(" ")).toContain("+30 分钟");
 });
 
 test("open the recap, changes and spending on a phone",async()=>{
@@ -115,6 +186,7 @@ test("open the recap, changes and spending on a phone",async()=>{
   await app.press("id:stats");
   await app.press("id:report-recap");
   await app.waitFor("id:export-recap");
+  expect(app.texts().some(text => text.includes("时长"))).toBe(false);
   await app.press("id:report-history");
   await app.waitFor("id:sync-entry-0");
   expect(app.shows("Apex")).toBe(true);

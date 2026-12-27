@@ -24,6 +24,8 @@ rustc-ice-*.txt
 #.idea/
 
 # Native Shell and local SDK
+node_modules/
+src/core/recapCurrencies.generated.ts
 .nsh/
 .work/
 dist/

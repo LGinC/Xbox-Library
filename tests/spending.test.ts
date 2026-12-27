@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { setLocale } from "nsh/i18n";
 import type { Game, Order } from "../src/core/state";
-import { formatSpending, purchaseForGame, spendingSummary } from "../src/services/money";
+import { formatMinor, purchaseForGame, spendingSummary, spendingTotals } from "../src/services/money";
 
 const date = (value: string) => new Date(value).getTime();
 const line = (productId: string, paidAmount?: number | string, fields: object = {}) =>
@@ -24,14 +24,30 @@ test("spending sums minor units by year and currency and handles partial refunds
   ];
   const summary = spendingSummary(orders, []);
   expect(summary.buckets).toEqual([
-    { year: 2026, month: 5, currency: "USD", minor: 1000, discountMinor: null },
-    { year: 2025, month: 1, currency: "USD", minor: 30, discountMinor: 20 },
+    { year: 2026, month: 5, currency: "USD", minor: 1000, discountMinor: null, rateSum: 0, rateCount: 0 },
+    { year: 2025, month: 1, currency: "USD", minor: 30, discountMinor: 20, rateSum: 2000 / 30, rateCount: 1 },
   ]);
   expect(summary.skipped).toBe(0);
   setLocale("en");
-  expect(formatSpending(summary, 2025)).toBe("USD 0.30");
-  expect(formatSpending(summary, 2026, 5)).toBe("USD 10.00");
+  expect(formatMinor(spendingTotals(summary, 2025)[0].minor, "USD")).toBe("0.30");
+  expect(formatMinor(spendingTotals(summary, 2026, 5)[0].minor, "USD")).toBe("10.00");
+  expect(spendingTotals(summary, 2026, 1)).toEqual([]);
   setLocale(null);
+});
+
+test("spending rows distinguish missing discounts and unplayed amounts from recorded zeroes", () => {
+  const summary = spendingSummary([
+    order("2025-01-01", [line("FREE", 0, { discountAmount: 0 })]),
+    order("2026-02-01", [line("FULL", 14, { discountAmount: 3 })]),
+    order("2026-02-02", [line("PLAYED", 500)], { currencyCode: "JPY" }),
+  ], [game("FREE"), game("FULL"), game("PLAYED", { played: true })]);
+  expect(spendingTotals(summary)).toEqual([
+    { currency:"JPY", minor:500, discountMinor:null, unplayedMinor:null, averageDiscount:null },
+    { currency:"USD", minor:1400, discountMinor:300, unplayedMinor:1400, averageDiscount:300 / 17 },
+  ]);
+  expect(spendingTotals(summary, 2025)).toEqual([
+    { currency:"USD", minor:0, discountMinor:null, unplayedMinor:0, averageDiscount:null },
+  ]);
 });
 
 test("mixed currencies and split payments stay separate and unknown orders are skipped", () => {
@@ -45,9 +61,9 @@ test("mixed currencies and split payments stay separate and unknown orders are s
   ];
   const summary = spendingSummary(orders, []);
   expect(summary.buckets).toEqual([
-    { year: 2026, month: 1, currency: "EUR", minor: 525, discountMinor: null },
-    { year: 2026, month: 1, currency: "JPY", minor: 600, discountMinor: null },
-    { year: 2026, month: 1, currency: "USD", minor: 1110, discountMinor: null },
+    { year: 2026, month: 1, currency: "EUR", minor: 525, discountMinor: null, rateSum: 0, rateCount: 0 },
+    { year: 2026, month: 1, currency: "JPY", minor: 600, discountMinor: null, rateSum: 0, rateCount: 0 },
+    { year: 2026, month: 1, currency: "USD", minor: 1110, discountMinor: null, rateSum: 0, rateCount: 0 },
   ]);
   expect(summary.skipped).toBe(2);
 });
@@ -98,6 +114,41 @@ test("discounts on cancelled lines are excluded", () => {
   expect(summary.buckets[0].discountMinor).toBe(200);
 });
 
+test("discounts use original SKU prices and average eligible lines across months without rounding", () => {
+  const summary = spendingSummary([
+    order("2025-01-01", [
+      line("SALE", 30, { retailPrice: "30.00", listPrice: "15.00", quantity: 2, isTaxIncluded: true, taxAmount: 5 }),
+      line("FULL", 10, { retailPrice: 10, listPrice: 10 }),
+      line("CODE", 0, { retailPrice: 100, listPrice: 0, discountAmount: 100 }),
+      line("UNKNOWN", 2, { listPrice: 2 }),
+    ], { totalAmount: 42 }),
+    order("2025-02-01", [line("TAX", "8.80", { retailPrice: 10, listPrice: 8, isTaxIncluded: false, taxAmount: "0.80" })]),
+    order("2025-03-01", [line("REFUND", 20, { retailPrice: 30 })], { totalAmount: 20, totalRefundAmount: 5 }),
+  ], []);
+  expect(spendingTotals(summary, 2025)).toEqual([
+    { currency: "USD", minor: 6580, discountMinor: 3200, unplayedMinor: null, averageDiscount: 70 / 3 },
+  ]);
+  expect(spendingTotals(summary, 2025, 1)[0].averageDiscount).toBe(25);
+  expect(spendingTotals(summary, 2025, 3)[0].averageDiscount).toBe(null);
+});
+
+test("a split payment counts each SKU once and never treats an invalid original price as savings", () => {
+  const summary = spendingSummary([
+    order("2025-01-01", [
+      line("JPY", 300, { currencyCode: "JPY", retailPrice: 500 }),
+      line("USD", 3, { currencyCode: "USD", retailPrice: 4 }),
+    ], { currencyCode: undefined, payments: [
+      { currencyCode: "JPY", amount: 200 }, { currencyCode: "JPY", amount: 100 }, { currencyCode: "USD", amount: 3 },
+    ] }),
+    order("2025-01-01", [line("BAD", 4, { retailPrice: 3 }), line("QTY", 5, { retailPrice: 15, quantity: 0 })]),
+    order("2025-01-01", [line("FREE", 20, { retailPrice: 80 })], { totalAmount: 0 }),
+  ], []);
+  expect(spendingTotals(summary)).toEqual([
+    { currency: "JPY", minor: 300, discountMinor: 200, unplayedMinor: null, averageDiscount: 40 },
+    { currency: "USD", minor: 1200, discountMinor: 100, unplayedMinor: null, averageDiscount: 25 },
+  ]);
+});
+
 test("spending report shows the yearly totals and the lowest cost per hour", async () => {
   const app = await open("../App.tsx", { width: 1220, height: 800, storage: { testLibrary: JSON.stringify({
     lang: "en", settings: { online: false },
@@ -107,8 +158,40 @@ test("spending report shows the yearly totals and the lowest cost per hour", asy
   await app.press("id:stats");
   await app.press("id:report-spending");
   await app.waitFor("id:spending-report");
-  const total = new Intl.NumberFormat("en", { style: "currency", currency: "USD", currencyDisplay: "code" }).format(10);
   const perHour = new Intl.NumberFormat("en", { style: "currency", currency: "USD", currencyDisplay: "code" }).format(5);
-  expect(app.texts().join(" ")).toContain(total);
+  expect(app.accessibility("id:spending-row-USD")?.name).toContain("10.00");
   expect(app.texts().join(" ")).toContain(perHour + " per hour");
+});
+
+test("recap shows every currency without exposing spending when hidden", async () => {
+  const currencies = ["USD", "EUR", "GBP", "CAD", "JPY", "KWD", "XAF", "ZZZ"];
+  const year = new Date().getFullYear();
+  const app = await open("../App.tsx", { width: 1220, height: 800, storage: { testLibrary: JSON.stringify({
+    lang: "en", settings: { online: false },
+    games: [{ ...game("HOURLY"), id: "p:HOURLY", source: "xbox" }],
+    orders: currencies.map(currencyCode => order(`${year}-02-01T12:00:00Z`, [line("HOURLY", 10)], { currencyCode, totalAmount: 10 })),
+  }) } });
+  await app.press("id:stats");
+  await app.press("id:report-recap");
+  await app.waitFor("id:recap-poster");
+  const poster = () => app.accessibility("id:recap-poster")?.name ?? "";
+  const before = app.layout("id:recap-poster")!;
+  expect(before.width).toBeGreaterThan(0);
+  for (const currency of currencies) expect(poster().includes(currency)).toBe(false);
+  await app.press("Show spending");
+  const shown = app.layout("id:recap-poster")!;
+  for (const currency of currencies) expect(poster()).toContain(currency);
+  expect(poster()).toContain("United States US Dollar USD 10.00");
+  expect(poster()).toContain("European Union Euro EUR 10.00");
+  expect(poster()).toContain("Japan Japanese Yen JPY 10 ");
+  expect(poster()).toContain("KWD 10.000");
+  expect(poster()).toContain("CFA Franc XAF 10 ");
+  expect(poster()).toContain("ZZZ 10.00");
+  expect(Math.abs(shown.width - before.width)).toBeLessThan(1);
+  expect(shown.height - before.height).toBeGreaterThan(before.width * 0.18);
+  await app.press("Show spending");
+  const hidden = app.layout("id:recap-poster")!;
+  expect(Math.abs(hidden.height - before.height)).toBeLessThan(1);
+  expect(poster().includes("US Dollar")).toBe(false);
+  for (const currency of currencies) expect(poster().includes(currency)).toBe(false);
 });

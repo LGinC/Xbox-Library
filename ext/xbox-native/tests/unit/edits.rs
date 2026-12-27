@@ -287,7 +287,7 @@ fn mark_match_and_length_edits_require_an_existing_game() {
 fn add_appends_new_games_restores_hidden_and_resets_view_filters() {
     let mut data = json!({"games": [{"id": "x:1", "name": "Halo", "source": "xbox"}],
         "hidden": {"m:hades": {"name": "Hades"}, "m:other": {"name": "Other"}},
-        "settings": {"rule": false, "goal": 8}, "view": "played", "filters": {"device": "PC"}, "marks": {"x:1": {"note": "keep"}}});
+        "settings": {"rule": false, "goal": 8, "localCurrency": "JPY"}, "view": "played", "filters": {"device": "PC"}, "marks": {"x:1": {"note": "keep"}}});
     call(
         &mut data,
         "add",
@@ -304,7 +304,7 @@ fn add_appends_new_games_restores_hidden_and_resets_view_filters() {
     assert_eq!(data["hidden"], json!({"m:other": {"name": "Other"}}));
     assert_eq!(
         data["settings"],
-        json!({"rule": false, "minHours": 2, "minPct": 1, "goal": 8, "daily": 2, "online": false})
+        json!({"rule": false, "minHours": 2, "minPct": 1, "goal": 8, "daily": 2, "online": false, "localCurrency": "JPY"})
     );
     assert_eq!(data["view"], "all");
     assert_eq!(data["filters"], json!({}));
@@ -364,7 +364,7 @@ fn add_accepts_default_fields_and_empty_snapshots() {
         );
         assert_eq!(
             data["settings"],
-            json!({"rule": true, "minHours": 2, "minPct": 1, "goal": 3, "daily": 2, "online": true})
+            json!({"rule": true, "minHours": 2, "minPct": 1, "goal": 3, "daily": 2, "online": true, "localCurrency": "auto"})
         );
         if data.get("filters").is_some() {
             assert_eq!(data["filters"], json!({}));

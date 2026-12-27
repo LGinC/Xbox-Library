@@ -12,15 +12,23 @@ type Lengths = Readonly<{
 }>;
 export type Extra = Readonly<{ name: string; productId: string; parentProductId: string; parentName?: string; subscription?: string; igdbId?: number }>;
 type Money = number | string;
+export type LocalPrice = {
+  currency: string;
+  rates: Record<string, { date: string; rate: number }>;
+  totalMinor: number | null;
+  lines: (number | null)[];
+};
 type Billing = {
   currencyCode?: string; paidAmount?: Money; totalAmount?: Money; totalPrice?: Money; amount?: Money; refundAmount?: Money;
   payments?: { currencyCode?: string; amount?: Money; paymentAmount?: Money; refundAmount?: Money }[];
 };
 export type Order = Billing & {
   orderDate: number | null; orderState: string | null; totalRefundAmount?: Money;
+  localPrice?: LocalPrice;
   orderLineItems: (Billing & {
     productId: string; skuId: string | null; title: string | null; billingState: string | null; quantity?: number;
-    unitPrice?: Money; price?: Money; discountAmount?: Money;
+    retailPrice?: Money; listPrice?: Money; unitPrice?: Money; price?: Money; discountAmount?: Money;
+    totalAmountBeforeTax?: Money; taxAmount?: Money; isTaxIncluded?: boolean; taxType?: string;
   })[];
 };
 export type PlayStatus = "playing" | "finished" | "paused" | "dropped";
@@ -47,7 +55,7 @@ type View = Readonly<{
   libAt?: number; fetchAt?: number;
   view: string; libraryView: string; layout: string; statsScope: string; statsList: string; pickScope: string; pickMood: string;
   home: { collapsed?: boolean; challenge?: { month: string; goal?: number; base: string[]; celebrated?: boolean } };
-  settings: Readonly<{ rule: boolean; online: boolean; daily: number; goal: number; minHours: number; minPct: number }>;
+  settings: Readonly<{ rule: boolean; online: boolean; localCurrency: string; daily: number; goal: number; minHours: number; minPct: number }>;
   sort: Readonly<{ key: string; dir: string }>; filters: Readonly<Record<string, string | boolean>>;
   lists: Record<string, { view: string; query: string; filters: Record<string, string | boolean>; sort: { key: string; dir: string } }>;
 }>;

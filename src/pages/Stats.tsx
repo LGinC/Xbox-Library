@@ -72,7 +72,7 @@ export function Stats() {
     catch { copied.set("failed"); }
   }
   const missing = () => [
-    !stats().minutes ? t("stats.missingPlaytime") : "",
+    tab() !== "recap" && !stats().minutes ? t("stats.missingPlaytime") : "",
     stats().scores.reduce((total, value) => total + value, 0) < stats().count * .5 && !busy() ? t("stats.missingScores") : "",
   ].filter(Boolean);
   return <Scroll class="flex-1" testID="stats-page" contentStyle={{ paddingHorizontal: pad(), paddingVertical: 26, gap: 18 }}>
@@ -87,7 +87,7 @@ export function Stats() {
     {copied() === "failed" && <Caption text={t("stats.copySummaryFailed")} />}
     <View class="flex-row flex-wrap justify-between gap-4 border-y border-border py-5">
       {(["overview.games", "overview.played", "overview.unplayed", "overview.playtime", "app.achievements"] as const).map((label, i) =>
-        <View class="gap-1">
+        (label !== "overview.playtime" || tab() !== "recap") && <View class="gap-1">
           <Caption text={t(label)} />
           <Text class="text-xl text-foreground font-semibold">
             {[stats().count, stats().played, stats().count - stats().played, fmtMin(stats().minutes) || "—",

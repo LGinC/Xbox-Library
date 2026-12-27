@@ -8,6 +8,7 @@ mod backup;
 mod browse;
 mod database;
 mod edits;
+mod exchange;
 mod export;
 mod history;
 mod http;

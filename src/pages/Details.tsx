@@ -267,6 +267,7 @@ export function Details() {
     </View>
     {refresh() === "done" && <Text role="status" class="text-sm text-end text-primary">{t("details.storeRefreshed")}</Text>}
     {refresh() === "failed" && <Text role="alert" class="text-sm text-end text-destructive">{t("details.storeRefreshFailed")}</Text>}
+    {productId() && <Purchase game={g()} />}
     {(g().titleId || g().ach || g().progress != null) && <Achievements game={g()} />}
     {productId() && <StoreMedia media={media} />}
     <PlayInfo game={g()} />
@@ -296,7 +297,6 @@ export function Details() {
       {!!released() && <Caption text={t("app.released") + "  " + released()} />}
       {g().lastPlayed && <Caption text={t("app.lastPlayed") + "  " + dateS(g().lastPlayed!)} />}
       {g().acquired && <Caption text={t("app.purchased") + "  " + dateS(g().acquired!)} />}
-      {productId() && <Purchase game={g()} />}
     </View>
     <Extras game={g()} />
     {similar().length > 0 && <View class="gap-2">

@@ -72,7 +72,7 @@ try {
             & $nsh test tests/App.test.tsx --target windows --headless
         }
         'package'      {
-            $notices = @('LICENSE')
+            $notices = @('LICENSE', 'THIRD_PARTY_NOTICES.txt')
             if ($target -in 'android', 'ios', 'ios-simulator') {
                 $output = "dist/$target"
                 $packageArgs = @()

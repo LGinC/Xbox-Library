@@ -398,7 +398,7 @@ fn combine(
 ) -> (Value, SyncResult) {
     let Inventory {
         mut games,
-        orders,
+        mut orders,
         extras,
         time_unavailable,
         ..
@@ -523,6 +523,7 @@ fn combine(
             .cloned(),
     );
     patch["games"] = Value::Array(games);
+    crate::exchange::retain_prices(&snapshot["orders"], &mut orders);
     patch["orders"] = Value::Array(orders);
     patch["extras"] = Value::Array(extras);
     patch["sync"]["libAt"] = json!(now);

@@ -3,7 +3,9 @@ import { activeFilters, byId, filters, games, hasGames, index, query, sameData, 
 import { t } from "nsh/i18n";
 import { Library, Xbox } from "xbox-native";
 import { dateS, fmtMin, genreName, HU, nf } from "../core/i18n.js";
+import { names as currencyNames } from "../core/recapCurrencies.generated";
 import { Action, Caption, Choice, compact, Field, Heading, Toggle } from "../ui/controls";
+import { currencyForLanguage, currencyInfo } from "../ui/currency";
 import { Cover, Extras, hours, Score } from "../components/Game";
 import { HiddenGames, SmartLists } from "../components/SmartLists";
 import { busy, clearCache, clearData, close, connect, details, download, languages, manageProfile, preference, resetFilters, restore, setLanguage, show, signOut, syncDevices, toggle, updateScores } from "../store";
@@ -164,11 +166,28 @@ export function Settings() {
   const fetchAt = computed(() => state().fetchAt);
   const minutes = computed(() => stats().minutes);
   const stamp = (ms: number) => dateS(ms, { dateStyle: "medium", timeStyle: "short" });
+  const currencyOptions = computed(() => {
+    const preferred = ["CNY", "USD", "HKD", "TWD", "JPY", "EUR", "GBP", "SAR", "KRW", "BRL", "RUB", "THB", "TRY", "VND"];
+    const current = String(setting("localCurrency"));
+    const codes = [...new Set([...preferred, ...(current === "auto" ? [] : [current]), ...Object.keys(currencyNames.en)])];
+    return {
+      auto: t("settings.followLanguage") + " · " + currencyForLanguage(state().lang),
+      ...Object.fromEntries(codes.map(code => {
+        const unit = currencyInfo(code).unit;
+        return [code, unit ? code + " · " + unit : code];
+      })),
+    };
+  });
   return <View class="gap-4" testID="settings-panel">
     <View class={compact() ? "gap-1" : "flex-row justify-between items-center"}>
       <Caption text={t("settings.language")} />
       <Choice label={t("settings.language")} value={locale()} options={languages}
         change={setLanguage} />
+    </View>
+    <View class={compact() ? "gap-1" : "flex-row justify-between items-center"}>
+      <Caption text={t("settings.localCurrency")} />
+      <Choice id="local-currency" label={t("settings.localCurrency")} width={230} value={String(setting("localCurrency"))}
+        options={currencyOptions()} change={value => setPref("localCurrency", value)} />
     </View>
     <View class="flex-row flex-wrap items-center justify-between gap-2">
       <Caption text={"Xbox Library  ·  v" + version} />

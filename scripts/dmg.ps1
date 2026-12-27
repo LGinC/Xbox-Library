@@ -13,7 +13,7 @@ try {
     & ditto $Bundle "$contents/$app.app"
     if ($LASTEXITCODE -ne 0) { throw 'Failed to copy the macOS app for the disk image.' }
     New-Item -ItemType SymbolicLink -Path "$contents/Applications" -Target '/Applications' | Out-Null
-    Copy-Item -LiteralPath "$PSScriptRoot/../LICENSE" -Destination $contents
+    Copy-Item -LiteralPath "$PSScriptRoot/../LICENSE", "$PSScriptRoot/../THIRD_PARTY_NOTICES.txt" -Destination $contents
     & hdiutil create -volname $app -srcfolder $contents -fs HFS+ -format UDZO $image
     if ($LASTEXITCODE -ne 0) { throw 'Failed to create the macOS disk image.' }
     & hdiutil verify $image

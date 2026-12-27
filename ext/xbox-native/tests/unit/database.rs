@@ -69,7 +69,7 @@ fn library_survives_reopen_and_can_exceed_old_storage_quota() {
     data["marks"]["g"] = json!({"note":"x".repeat(6 * 1024 * 1024)});
     let order: Value = serde_json::from_str(
         r#"{
-        "currencyCode":"HKD", "totalAmount":12.340000000000000001,
+        "orderDate":"2024-06-08", "currencyCode":"HKD", "totalAmount":12.340000000000000001,
         "payments":[{"currency":"HKD","amount":"2.34","paymentInstrumentId":"private-id"},
                     {"amount":10,"accountNumber":"private-account"},{"card":"private-card"}],
         "orderLineItems":[{"productId":"9PP5G1F0C2B6","title":"Game","paidAmount":"12.34",
@@ -78,6 +78,13 @@ fn library_survives_reopen_and_can_exceed_old_storage_quota() {
     )
     .unwrap();
     data["orders"] = json!([crate::backcompat::order_summary(&order).unwrap()]);
+    crate::exchange::save(
+        &mut data["orders"],
+        "CNY",
+        &json!([{"currency":"CNY","rates":{"HKD":{"rate":1.1,"date":"2024-06-07"}},
+            "totalMinor":1122,"lines":[1122]}]),
+    )
+    .unwrap();
     {
         let db = open(&dir).unwrap();
         save(&db, None, &data, false).unwrap();

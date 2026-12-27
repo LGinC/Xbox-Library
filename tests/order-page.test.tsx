@@ -13,14 +13,17 @@ const purchases = [
     orderId: "private-order-first", paymentInstrument: { accountNumber: "private-payment-first" },
     orderState: "Purchased", orderDate: "2024-07-15T12:00:00Z", purchaseDate: "1990-01-01T12:00:00Z",
     currencyCode: "USD", totalAmount: "109.25",
-    orderLineItems: [{ ...line(productId, "0001", "Old Forza title"), paidAmount: "78.20" },
-      { ...line(secondId, "0019", "Old second title"), currencyCode: "EUR", totalPrice: 31.05 }],
+    orderLineItems: [{ ...line(productId, "0001", "Old Forza title"), quantity: 1, isTaxIncluded: true, taxAmount: 0,
+      retailPrice: "156.40", listPrice: "78.20", totalAmount: "78.20" },
+      { ...line(secondId, "0019", "Old second title"), currencyCode: "EUR", quantity: 1, isTaxIncluded: true,
+        taxAmount: 0, retailPrice: "62.10", listPrice: "31.05", totalAmount: 31.05 }],
   },
   {
     orderId: "private-order-second", paymentInstrument: { accountNumber: "private-payment-second" },
     orderState: "Purchased", orderDate: "2023-07-15T12:00:00Z",
     currencyCode: "USD", totalAmount: 0,
-    orderLineItems: [{ ...line(productId, "0021", "Old Forza title"), paidAmount: 0 }],
+    orderLineItems: [{ ...line(productId, "0021", "Old Forza title"), quantity: 1, isTaxIncluded: true,
+      taxAmount: 0, retailPrice: 20, listPrice: 0, totalAmount: 0 }],
   },
   {
     orderId: "private-order-third", paymentInstrument: { accountNumber: "private-payment-third" },
@@ -97,7 +100,13 @@ test("order history keeps each purchase and refund grouped with its date, items 
   expectMoney(groups["2024"], "USD", "109.25");
   expectMoney(groups["2024"], "USD", "78.20");
   expectMoney(groups["2024"], "EUR", "31.05");
+  expectMoney(groups["2024"], "USD", "156.40");
+  expectMoney(groups["2024"], "EUR", "62.10");
+  expect(groups["2024"]).toContain("Original price");
+  expect(groups["2024"]).toContain("50%");
   expectMoney(groups["2023"], "USD", "0.00");
+  expect(groups["2023"].includes("Original price") || groups["2023"].includes("100%") ||
+    hasMoney(groups["2023"], "USD", "20.00")).toBe(false);
   expectMoney(groups["2022"], "GBP", "12.50");
   expect(app.texts().some(text => text.includes("1990") || text.includes("Old Forza title"))).toBe(false);
 
@@ -143,7 +152,13 @@ test("order history keeps each purchase and refund grouped with its date, items 
   expectMoney(restored["2024"], "USD", "109.25");
   expectMoney(restored["2024"], "USD", "78.20");
   expectMoney(restored["2024"], "EUR", "31.05");
+  expectMoney(restored["2024"], "USD", "156.40");
+  expectMoney(restored["2024"], "EUR", "62.10");
+  expect(restored["2024"]).toContain("Original price");
+  expect(restored["2024"]).toContain("50%");
   expectMoney(restored["2023"], "USD", "0.00");
+  expect(restored["2023"].includes("Original price") || restored["2023"].includes("100%") ||
+    hasMoney(restored["2023"], "USD", "20.00")).toBe(false);
   expectMoney(restored["2022"], "GBP", "12.50");
 });
 
