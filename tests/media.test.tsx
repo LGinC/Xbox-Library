@@ -450,6 +450,58 @@ test("DASH and HLS keep the selected quality across source changes and never cop
   await app.press("id:trailer-close");
 });
 
+test("Android skips missing MP4s and uses combined audio and video for split HLS and DASH tracks", async () => {
+  const asset = (n: number) => "_media_/ace/ace00000-0000-0000-0000-00000000000" + n;
+  const cdn = new URL(asset(1), stream).href;
+  const mp4 = new URL(asset(1) + ".mp4", trailer).href;
+  const missing = new URL(asset(2) + ".mp4", trailer).href;
+  const dash = trailer.replace(".m3u8", ".mpd");
+  const product = { Products: [{ ProductId: productId, LocalizedProperties: [{
+    Language: "zh-CN", CMSVideos: [{ ...clips[0], DASH: dash }],
+  }] }] };
+  const hls = [
+    "#EXTM3U",
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio.m3u8"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,AUDIO="a"',
+    new URL(asset(2) + ".mp4.m3u8", stream).href,
+    '#EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=640x360,AUDIO="a"',
+    cdn + ".mp4.m3u8",
+  ].join("\n");
+  const mpd = `<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"><Period>
+    <AdaptationSet contentType="video"><Representation width="640" height="360" bandwidth="600000">
+    <BaseURL>${cdn}-stream.mp4?utm_medium=fmp4_dash</BaseURL></Representation></AdaptationSet>
+    <AdaptationSet contentType="audio"><Representation><BaseURL>audio.mp4</BaseURL></Representation></AdaptationSet>
+    </Period></MPD>`;
+  let available = true;
+  const app = await open("../App.tsx", {
+    platform: "android", storage, reducedMotion: true, network: {
+      [catalog]: { body: product }, [trailer]: { status: 404 }, [stream]: { body: hls }, [dash]: { body: mpd },
+      ["HEAD " + missing]: { status: 404 }, ["HEAD " + mp4]: () => ({ status: available ? 200 : 404 }),
+    },
+  });
+  await app.waitFor("id:game-" + id);
+  await app.press("id:game-" + id);
+  await app.waitFor("id:play-trailer-0");
+  await app.press("id:play-trailer-0");
+  await app.waitFor("id:trailer-quality");
+  expect(app.requests().filter(r => r.method === "HEAD").map(r => r.url)).toEqual([missing, mp4]);
+  expect(app.accessibility("id:trailer-copy")?.name).toBe("复制 360p 链接");
+  await app.press("id:trailer-copy");
+  expect(app.clipboard()).toBe(mp4);
+  await app.press("id:trailer-switch");
+  await app.waitFor("360p");
+  expect(app.requests().filter(r => r.method === "HEAD").map(r => r.url)).toEqual([missing, mp4, mp4]);
+  await app.press("id:trailer-copy");
+  expect(app.clipboard()).toBe(mp4);
+  available = false;
+  await app.press("id:trailer-switch");
+  await app.waitFor("id:trailer-video");
+  expect(app.shows("id:trailer-quality")).toBe(false);
+  await app.press("id:trailer-copy");
+  expect(app.clipboard()).toBe(stream);
+  await app.press("id:trailer-close");
+});
+
 test("failed trailer probes leave the clipboard intact and closing details cancels a pending copy", async () => {
   let attempts = 0;
   const app = await open("../App.tsx", { storage, clock: {}, reducedMotion: true,
@@ -548,6 +600,19 @@ test("Windows prefers DASH and keeps the trailer volume when switching to HLS or
   await app.press("id:trailer-mute");
   expect(app.texts()).toContain("0%");
   expect(app.accessibility("id:trailer-mute")?.name).toBe("取消静音");
+  const win = app.window("main");
+  const mode = win.state()?.mode;
+  const original = app.layout("id:trailer-video")!;
+  await app.press("id:trailer-fullscreen");
+  expect(win.state()?.mode).toBe("fullScreen");
+  expect(app.accessibility("id:trailer-fullscreen")?.name).toBe("退出全屏");
+  expect(app.count("id:trailer-video")).toBe(1);
+  expect(app.shows("id:trailer-volume")).toBe(false);
+  expect(app.layout("id:trailer-video")!.height > original.height).toBe(true);
+  await app.keyboard.press("Escape");
+  expect(win.state()?.mode).toBe(mode);
+  expect(app.layout("id:trailer-video")).toEqual(original);
+  expect(app.texts()).toContain("0%");
   app.clock!.pause();
   await app.press("id:trailer-switch");
   expect(app.count("id:trailer-video")).toBe(0);
@@ -654,7 +719,7 @@ test("translated trailer controls stay visible when a narrow phone rotates", asy
     expect(app.clipboard()).toBe("https://cdn.trailers.xboxservices.com/full.m3u8");
     for (const [width, height] of [[320, 640], [640, 320]]) {
       await app.setViewport(width, height);
-      for (const name of ["video", "copy", "quality", "replay", "switch", "mute", "volume", "close"]) {
+      for (const name of ["video", "copy", "quality", "replay", "switch", "mute", "volume", "fullscreen", "close"]) {
         const box = app.layout("id:trailer-" + name)!;
         expect(box.width > 0 && box.height > 0 && box.x >= 0 && box.x + box.width <= width + 1).toBe(true);
         expect(box.y >= 23 && box.y + box.height <= height - 19).toBe(true);
@@ -694,11 +759,23 @@ test("media can retry on mobile without blocking the rest of the game details", 
   await app.press("id:screenshot-close");
   await app.press("id:play-trailer-0");
   await app.waitFor("id:trailer-video");
-  for (const name of ["video", "replay", "copy", "mute", "volume", "close"]) {
+  for (const name of ["video", "replay", "copy", "mute", "volume", "fullscreen", "close"]) {
     const box = app.layout("id:trailer-" + name)!;
     expect(box.width > 0 && box.x >= 0 && box.x + box.width <= 361).toBe(true);
     expect(box.y >= 34 && box.y + box.height <= 693).toBe(true);
   }
+  await app.press("id:trailer-fullscreen");
+  expect(app.shows("id:trailer-replay")).toBe(false);
+  await app.setViewport(740, 360);
+  const video = app.layout("id:trailer-video")!;
+  expect([video.width, video.height]).toEqual([740, 360]);
+  expect(app.layout("id:trailer-fullscreen")!.y >= 35).toBe(true);
+  await app.press("id:trailer-fullscreen");
+  expect(app.accessibility("id:trailer-fullscreen")?.name).toBe("进入全屏");
+  await app.press("id:trailer-fullscreen");
+  await app.back();
+  expect(app.shows("id:trailer-close")).toBe(true);
+  expect(app.requests().filter(r => r.url === trailer).length).toBe(1);
   await app.press("id:trailer-close");
   await app.press("id:close");
   expect(attempts).toBe(2);

@@ -45,6 +45,7 @@
   },
   "capabilities": {
     "application": true,
+    "statusBar": true,
     "windows": true,
     "picker": true,
     "clipboard": true,

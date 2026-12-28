@@ -1,5 +1,6 @@
 import { cleanup, Clipboard, computed, Image, locale, openUrl, platform, type Resource, safeArea, Scroll, signal, Text, Video, type VideoRef, View, windowSize } from "nsh";
 import { Button, Dialog, Slider } from "nsh/base";
+import { currentWindow, type WindowMode } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { TrailerPlaylist, type StoreMedia as Media, type Trailer, type TrailerQuality } from "xbox-native";
 import { StoreFacts } from "./StoreFacts";
@@ -79,6 +80,25 @@ function trailerFallback(url: string) {
   }
 }
 
+// Android MediaPlayer cannot combine the Store's fragmented HLS or DASH tracks.
+function androidMp4(url: string) {
+  if (platform.os !== "android") return;
+  const path = url.split("?")[0];
+  const asset = /\/is\/content\/microsoftassets\/(_media_\/[a-f0-9]{3}\/[a-f0-9-]{36})(?:\.mp4\.m3u8|-stream\.mp4)$/i.exec(path);
+  if (asset) return dynamicMedia + asset[1] + ".mp4";
+}
+
+async function androidTracks(choices: TrailerQuality[], signal: AbortSignal) {
+  const files = choices.flatMap(track => {
+    if (track.source === track.url) return [];
+    const url = androidMp4(track.url);
+    return url ? [{ height: track.height, url, source: url }] : [];
+  });
+  // MediaPlayer can spend 30 seconds retrying a single 404.
+  const first = await firstAvailableUrl(files.map(file => file.url), signal);
+  return first ? files.slice(files.findIndex(file => file.url === first)) : [];
+}
+
 async function manifest(url: string, cache: ManifestCache, signal: AbortSignal, fallbackOnly = false) {
   if (fallbackOnly) cache.delete(url);
   const saved = cache.get(url);
@@ -107,7 +127,10 @@ function FirstFrame(p: { url: string; index: number; cache: ManifestCache }) {
   const timer = setTimeout(async () => {
     try {
       const result = await manifest(p.url, p.cache, request.signal);
-      if (result && !request.signal.aborted) track.set(TrailerPlaylist.preview(result.url, result.text) ?? "");
+      if (result && !request.signal.aborted) {
+        const preview = TrailerPlaylist.preview(result.url, result.text) ?? "";
+        track.set(androidMp4(preview) ?? preview);
+      }
     } catch { /* The screenshot or placeholder stays visible. */ }
   }, 800);
   cleanup(() => { clearTimeout(timer); request.abort(); });
@@ -142,6 +165,24 @@ function playbackSources(item: Trailer) {
 }
 
 function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; copy: (url: string, probe?: boolean) => void; copied: string; cache: ManifestCache }) {
+  const win = currentWindow();
+  const fullscreen = signal(false);
+  let restoreMode: WindowMode | undefined;
+  function exitFullscreen() {
+    fullscreen.set(false);
+    if (restoreMode) win.setMode(restoreMode);
+    restoreMode = undefined;
+  }
+  function toggleFullscreen() {
+    if (fullscreen()) return exitFullscreen();
+    const mode = win.state()?.mode;
+    if (mode && mode !== "fullScreen") {
+      restoreMode = mode;
+      win.setMode("fullScreen");
+    }
+    fullscreen.set(true);
+  }
+  cleanup(exitFullscreen);
   const sources = playbackSources(p.item);
   const source = signal(sources[0]);
   const resolved = signal(sources[0]);
@@ -151,13 +192,16 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
   const mounted = signal(false);
   const loading = signal(true);
   const tracks = signal<TrailerQuality[]>([]);
+  const mp4s = signal<string[]>([]);
   const quality = signal("auto");
   const selected = computed(() => tracks().find(track => track.height + "p" === quality()));
   const options = computed(() => ({
     ...Object.fromEntries(tracks().map(track => [track.height + "p", track.height + "p"])),
     auto: t("details.qualityAuto"),
   }));
-  const copyUrl = () => selected()?.url ?? resolved();
+  const autoUrl = () => mp4s()[0] ?? resolved();
+  const playbackUrl = () => selected()?.source ?? autoUrl();
+  const copyUrl = () => selected()?.url ?? autoUrl();
   const copyLabel = () => {
     if (p.copied === copyUrl()) return t("details.copied");
     const track = selected();
@@ -190,6 +234,7 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
     loading.set(true);
     status.set(t("details.trailerLoading"));
     tracks.set([]);
+    mp4s.set([]);
     source.set(url);
     resolved.set(url);
     const controller = new AbortController();
@@ -208,8 +253,18 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
         try {
           const opened = await TrailerPlaylist.open(result.url, result.text);
           if (controller.signal.aborted) return opened.dispose();
-          playlist = opened;
-          tracks.set(opened.tracks());
+          const choices = opened.tracks();
+          if (platform.os === "android") {
+            // Packaged Android apps also block the loopback HTTP playlists used for split tracks.
+            opened.dispose();
+            const files = await androidTracks(choices, controller.signal);
+            if (controller.signal.aborted) return;
+            mp4s.set(files.map(file => file.url));
+            tracks.set(files.length ? files : choices.filter(track => track.source === track.url));
+          } else {
+            playlist = opened;
+            tracks.set(choices);
+          }
         } catch { /* The native player can still open the resolved master. */ }
       }
     }
@@ -236,8 +291,10 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
   }
   function failed() {
     if (!mounted()) return;
-    if (selected()) {
+    if (selected() || mp4s().length) {
+      const failedUrl = playbackUrl();
       replay(true);
+      mp4s.set(mp4s().filter(url => url !== failedUrl));
       quality.set("auto");
       return;
     }
@@ -248,9 +305,12 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
     status.set(t("details.trailerFailed"));
   }
   return <Dialog testID="trailer-viewer" animation="fade" accessibilityLabel={p.title}
-      onOpenChange={e => { if (!e.open) p.close(); }} backdropClass="bg-scrim/95"
-      class="m-auto bg-background rounded-xl overflow-hidden" style={{ width: viewerWidth() }}>
-    <View class="flex-row items-center gap-2 ps-4 pe-2 py-2">
+      closeOnEscape={false} onCancel={() => fullscreen() ? exitFullscreen() : p.close()}
+      statusBar={fullscreen() ? { hidden: true } : undefined} android={{ statusBarTranslucent: true }}
+      backdropClass="bg-scrim/95"
+      class={fullscreen() ? "w-full h-full bg-black" : "m-auto bg-background rounded-xl overflow-hidden"}
+      style={fullscreen() ? undefined : { width: viewerWidth() }}>
+    {!fullscreen() && <View class="flex-row items-center gap-2 ps-4 pe-2 py-2">
       <Text class="flex-1 text-foreground font-semibold line-clamp-1">{p.title}</Text>
       <Action id="trailer-mute" flat iconOnly icon={volume() ? "volume" : "muted"}
         label={t(volume() ? "details.mute" : "details.unmute")} tap={() => volume.set(volume() ? 0 : audible)} />
@@ -265,10 +325,10 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
         }} />
       <Text class="w-11 text-sm text-secondary-foreground text-end">{volume() + "%"}</Text>
       <Action id="trailer-close" flat iconOnly icon="close" label={t("common.close")} tap={p.close} />
-    </View>
-    <View class="bg-scrim items-center justify-center" style={{ height: viewerHeight(viewerWidth() < 340 ? 164 : 120) }}>
+    </View>}
+    <View class="bg-scrim items-center justify-center" style={{ height: fullscreen() ? "100%" : viewerHeight(viewerWidth() < 340 ? 164 : 120) }}>
       {mounted() && <Video testID="trailer-video" accessibilityLabel={p.title} class="w-full h-full" ref={node => { player = node; }}
-        src={selected()?.source ?? resolved()} poster={p.item.poster ? sized(p.item.poster, 400) : undefined} controls
+        src={playbackUrl()} poster={p.item.poster ? sized(p.item.poster, 400) : undefined} controls
         volume={volume() / 100} muted={volume() === 0}
         onLoad={e => {
           // Media Foundation can advance an audio-only stream without reporting a playback error.
@@ -287,8 +347,13 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
       {!!status() && <View style={{ pointerEvents: "none" }} class="absolute inset-0 items-center justify-center px-4">
         <Text role="status" class="text-sm text-center text-foreground bg-background/90 rounded-md p-3">{status()}</Text>
       </View>}
+      <View class="absolute bg-scrim/75 rounded-md"
+          style={{ top: fullscreen() ? safeArea().top + 8 : 8, right: fullscreen() ? safeArea().right + 8 : 8 }}>
+        <Action id="trailer-fullscreen" flat iconOnly icon={fullscreen() ? "exitFullscreen" : "fullscreen"}
+          label={t(fullscreen() ? "details.exitFullscreen" : "details.fullscreen")} tap={toggleFullscreen} />
+      </View>
     </View>
-    <View class="flex-row flex-wrap justify-center gap-2 p-2">
+    {!fullscreen() && <View class="flex-row flex-wrap justify-center gap-2 p-2">
       <Action id="trailer-replay" icon="sync" iconOnly={small()} disabled={loading()} label={t("details.replayTrailer")}
         tap={() => mounted() ? replay() : void load(source())} />
       {tracks().length > 0 && <Choice id="trailer-quality" label={t("details.quality")} width={108}
@@ -303,8 +368,8 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
         label={small() ? switchLabel() : t("details.switchSource") + " " + switchLabel()} />}
       <Action id="trailer-copy" icon={p.copied === copyUrl() ? "check" : "copy"} iconOnly={small()} disabled={loading()}
         label={copyLabel()} tap={() => p.copy(copyUrl(), !mounted() && !selected())} />
-    </View>
-    {p.copied === "failed" && <Text role="alert" class="text-sm text-destructive text-center pb-2">{t("details.copyFailed")}</Text>}
+    </View>}
+    {!fullscreen() && p.copied === "failed" && <Text role="alert" class="text-sm text-destructive text-center pb-2">{t("details.copyFailed")}</Text>}
   </Dialog>;
 }
 
