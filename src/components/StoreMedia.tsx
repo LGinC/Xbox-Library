@@ -1,5 +1,5 @@
 import { cleanup, Clipboard, computed, Image, locale, openUrl, platform, type Resource, safeArea, Scroll, signal, Text, Video, type VideoRef, View, windowSize } from "nsh";
-import { Button, Dialog, Slider } from "nsh/base";
+import { Button, createNavStack, Dialog, NavPage, NavStack, Slider } from "nsh/base";
 import { currentWindow, type WindowMode } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { TrailerPlaylist, type StoreMedia as Media, type Trailer, type TrailerQuality } from "xbox-native";
@@ -310,6 +310,12 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
       backdropClass="bg-scrim/95"
       class={fullscreen() ? "w-full h-full bg-black" : "m-auto bg-background rounded-xl overflow-hidden"}
       style={fullscreen() ? undefined : { width: viewerWidth() }}>
+    {/* NSH rotates an open dialog through a page. Keep the video mounted across rotations. */}
+    {fullscreen() && (platform.os === "android" || platform.os === "ios") &&
+      <NavStack state={createNavStack(["fullscreen"])} class="absolute inset-0" style={{ pointerEvents: "none" }}>
+        {() => <NavPage testID="trailer-landscape" headerVisible={false} class="bg-black"
+          android={{ supportedOrientations: ["landscape"] }} ios={{ supportedOrientations: ["landscape"] }} />}
+      </NavStack>}
     {!fullscreen() && <View class="flex-row items-center gap-2 ps-4 pe-2 py-2">
       <Text class="flex-1 text-foreground font-semibold line-clamp-1">{p.title}</Text>
       <Action id="trailer-mute" flat iconOnly icon={volume() ? "volume" : "muted"}

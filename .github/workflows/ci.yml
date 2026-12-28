@@ -22,7 +22,7 @@ jobs:
       - &nsh
         uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
         with:
-          version: '0.10.1'
+          version: '0.11.1'
       - &build-env
         name: Configure build environment
         shell: pwsh
@@ -46,7 +46,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            ~/.cargo/targets/nsh-0.10
+            ~/.cargo/targets/nsh-0.11
             .nsh/rust-describe/Cargo.lock
             .nsh/rust/Cargo.lock
           key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTC_VERSION }}-${{ hashFiles('ext/xbox-native/Cargo.lock', 'nsh.lock') }}
@@ -122,8 +122,8 @@ jobs:
             'linux'   { Copy-Item 'dist/Xbox Library.tar.gz' "release/Xbox-Library-$env:APP_VERSION-linux-x86_64.tar.gz" }
             'ios'     { ditto -c -k --keepParent 'dist/ios/Xbox Library.app' release/Xbox-Library-ios-arm64-unsigned.zip }
             'android' {
-              $signature = $env:ANDROID_KEYSTORE_BASE64 ? 'release' : 'debug'
-              Copy-Item 'dist/android/Xbox Library.apk' "release/Xbox-Library-android-arm64-$signature.apk"
+              $name = $env:ANDROID_KEYSTORE_BASE64 ? "Xbox-Library-$env:APP_VERSION-android-aarch64.apk" : 'Xbox-Library-android-arm64-debug.apk'
+              Copy-Item 'dist/android/Xbox Library.apk' "release/$name"
             }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -264,8 +264,10 @@ jobs:
               (Get-Item "release/Xbox-Library-$($app.version)-$suffix").FullName
             }
             $release = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME"
-            $apk = Get-Item release/Xbox-Library-android-arm64-*.apk
+            $apk = Get-Item release/Xbox-Library-*.apk
             if (@($apk).Count -ne 1) { throw 'Expected one Android APK.' }
+            # Only a stable signing key allows in-place upgrades. Keep the link for older clients.
+            if ($apk.Name -eq "Xbox-Library-$($app.version)-android-aarch64.apk") { $archives += $apk.FullName }
             # Resolve from releases/latest/download/ on each route, pinned to the checked tag.
             nsh update-manifest --key $key --base-url "../../download/$env:GITHUB_REF_NAME" `
               --link "android=$release/$($apk.Name)" --link "ios=$release/Xbox-Library-ios-arm64-unsigned.zip" -o release @archives

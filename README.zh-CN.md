@@ -48,7 +48,7 @@
 
 ## 本地开发
 
-安装 PowerShell 7、Node.js LTS、[Native Shell 0.10.1](https://nsh.dev/docs/installation)、Rust stable（含 rustfmt 和 Clippy）及 libclang。将 `nsh` 加入 PATH。
+安装 PowerShell 7、Node.js LTS、[Native Shell 0.11.1](https://nsh.dev/docs/installation)、Rust stable（含 rustfmt 和 Clippy）及 libclang。将 `nsh` 加入 PATH。
 
 Windows 还需 MSVC 和 Windows SDK，macOS 需 Xcode 命令行工具，Linux 需 clang、GTK 4 和 WebKitGTK 6.0 开发包。
 

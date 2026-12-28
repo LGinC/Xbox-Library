@@ -1,14 +1,14 @@
-import { appInfo, locale, signal, Storage } from "nsh";
+import { appInfo, locale, platform, signal, Storage } from "nsh";
 import * as native from "nsh/updater";
 
-type Stage = "idle" | "checking" | "current" | "available" | "manual" | "downloading" | "ready" | "installing" | "scheduled" | "failed";
+type Stage = "idle" | "checking" | "current" | "available" | "manual" | "downloading" | "ready" | "installing" | "installFailed" | "permissionRequired" | "scheduled" | "failed";
 type Updater = Pick<typeof native, "checkForUpdate" | "downloadUpdate" | "installAndRestart" | "installOnQuit">;
 const defaults = { startup: true, auto: false, mirror: false };
 const installed = native.shellInfo().version;
 export const version = installed ?? appInfo().version;
 export const releases = "https://github.com/LGinC/Xbox-Library/releases/latest";
 
-export function createUpdater(api: Updater) {
+export function createUpdater(api: Updater, android = platform.os === "android") {
   const prefs = signal(defaults);
   const stage = signal<Stage>("idle");
   const available = signal<native.AppUpdate | null>(null);
@@ -17,7 +17,8 @@ export function createUpdater(api: Updater) {
   let source: string | undefined;
   let request: AbortController | undefined;
   const channels = () => prefs().mirror ? ["proxy", "backup", undefined] : [undefined, "proxy", "backup"];
-  const canCheck = () => ["idle", "current", "failed", "available", "manual"].includes(stage());
+  const canCheck = () => ["idle", "current", "failed", "available", "manual", "installFailed", "permissionRequired"].includes(stage());
+  const canInstall = () => ["ready", "installFailed", "permissionRequired"].includes(stage());
 
   async function start() {
     const [startup, auto, mirror] = await Promise.all(["startup", "auto", "mirror"].map(key => Storage.getItem("update." + key)));
@@ -90,16 +91,22 @@ export function createUpdater(api: Updater) {
   }
 
   async function install(onQuit: boolean) {
-    if (stage() !== "ready") return;
+    if (!canInstall() || (android && onQuit)) return;
     stage.set("installing");
     try {
       if (onQuit) {
         await api.installOnQuit();
         stage.set("scheduled");
-      } else await api.installAndRestart();
-    } catch { stage.set("failed"); }
+      } else {
+        await api.installAndRestart();
+        if (android) stage.set("ready");
+      }
+    } catch (error) {
+      const denied = error && typeof error === "object" && "code" in error && error.code === "ERR_NSH_UPDATE_PERMISSION_REQUIRED";
+      stage.set(!android ? "failed" : denied ? "permissionRequired" : "installFailed");
+    }
   }
-  return { prefs, stage, available, progress, dismissed, start, toggle, canCheck, check, download, cancel: () => request?.abort(), install };
+  return { prefs, stage, available, progress, dismissed, start, toggle, canCheck, canInstall, check, download, cancel: () => request?.abort(), install };
 }
 
 export const updates = createUpdater(native);

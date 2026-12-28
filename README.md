@@ -46,9 +46,11 @@ Order summaries are stored locally in plain text. Backups and sync files exclude
 
 Check for updates in **Settings → App updates**. Desktop updates replace the app folder, so keep personal files elsewhere. Third-party mirrors can see your IP address and public update paths.
 
+On Android, the app downloads and verifies the release APK, then opens the system installer. Allow installs from Xbox Library if prompted and confirm the update. Older builds and builds signed with a temporary debug key use the browser download link.
+
 ## Local development
 
-Install PowerShell 7, Node.js LTS, [Native Shell 0.10.1](https://nsh.dev/docs/installation), stable Rust with rustfmt and Clippy, and libclang. Add `nsh` to your `PATH`.
+Install PowerShell 7, Node.js LTS, [Native Shell 0.11.1](https://nsh.dev/docs/installation), stable Rust with rustfmt and Clippy, and libclang. Add `nsh` to your `PATH`.
 
 Windows also needs MSVC and the Windows SDK, macOS needs Xcode Command Line Tools, and Linux needs clang and the GTK 4 and WebKitGTK 6.0 development packages.
 
@@ -64,6 +66,8 @@ npm ci
 The [build script](scripts/nsh.ps1) writes desktop packages to `dist/`. For mobile, add `-Target android` or `-Target ios`. See the [NSH signing requirements](https://nsh.dev/docs/packaging).
 
 On `v*` tags, CI signs the update manifest with `NSH_UPDATE_KEY`. Forks publishing releases should use their own update URLs and signing keys.
+
+For Android updates, set `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS` and `ANDROID_KEYSTORE_PASSWORD` in GitHub Actions and keep the same signing key across releases.
 
 ## License
 

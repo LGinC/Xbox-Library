@@ -605,6 +605,7 @@ test("Windows prefers DASH and keeps the trailer volume when switching to HLS or
   const original = app.layout("id:trailer-video")!;
   await app.press("id:trailer-fullscreen");
   expect(win.state()?.mode).toBe("fullScreen");
+  expect(app.shows("id:trailer-landscape")).toBe(false);
   expect(app.accessibility("id:trailer-fullscreen")?.name).toBe("退出全屏");
   expect(app.count("id:trailer-video")).toBe(1);
   expect(app.shows("id:trailer-volume")).toBe(false);
@@ -717,6 +718,10 @@ test("translated trailer controls stay visible when a narrow phone rotates", asy
     expect(app.accessibility("id:trailer-video")?.name).toBe(lang === "tr" ? "Fragman 2" : "Trailer 2");
     await app.press("id:trailer-copy");
     expect(app.clipboard()).toBe("https://cdn.trailers.xboxservices.com/full.m3u8");
+    await app.press("id:trailer-fullscreen");
+    expect(app.shows("id:trailer-landscape")).toBe(true);
+    await app.press("id:trailer-fullscreen");
+    expect(app.shows("id:trailer-landscape")).toBe(false);
     for (const [width, height] of [[320, 640], [640, 320]]) {
       await app.setViewport(width, height);
       for (const name of ["video", "copy", "quality", "replay", "switch", "mute", "volume", "fullscreen", "close"]) {
@@ -766,14 +771,17 @@ test("media can retry on mobile without blocking the rest of the game details", 
   }
   await app.press("id:trailer-fullscreen");
   expect(app.shows("id:trailer-replay")).toBe(false);
+  expect(app.shows("id:trailer-landscape")).toBe(true);
   await app.setViewport(740, 360);
   const video = app.layout("id:trailer-video")!;
   expect([video.width, video.height]).toEqual([740, 360]);
   expect(app.layout("id:trailer-fullscreen")!.y >= 35).toBe(true);
   await app.press("id:trailer-fullscreen");
   expect(app.accessibility("id:trailer-fullscreen")?.name).toBe("进入全屏");
+  expect(app.shows("id:trailer-landscape")).toBe(false);
   await app.press("id:trailer-fullscreen");
   await app.back();
+  expect(app.shows("id:trailer-landscape")).toBe(false);
   expect(app.shows("id:trailer-close")).toBe(true);
   expect(app.requests().filter(r => r.url === trailer).length).toBe(1);
   await app.press("id:trailer-close");

@@ -72,7 +72,7 @@ test("cancel stops failover, and a different signed version cannot replace the s
   expect(app.stage()).toBe("failed");
 });
 
-test("a mobile or read-only installation never downloads or replaces files", async () => {
+test("an installation without updater support never downloads or replaces files", async () => {
   let downloads = 0;
   const app = createUpdater({
     ...api,
@@ -84,6 +84,35 @@ test("a mobile or read-only installation never downloads or replaces files", asy
   await app.download();
   expect(app.stage()).toBe("manual");
   expect(downloads).toBe(0);
+});
+
+test("Android can retry after denied install permission or returning from the installer", async () => {
+  let downloads = 0;
+  let installs = 0;
+  const app = createUpdater({
+    ...api,
+    async downloadUpdate() { downloads++; },
+    async installAndRestart() {
+      installs++;
+      if (installs === 1) throw Object.assign(new Error("Permission required"), { code: "ERR_NSH_UPDATE_PERMISSION_REQUIRED" });
+      if (installs === 2) throw new Error("Installation failed");
+    },
+  }, true);
+  await app.check();
+  await app.download();
+  await app.install(true);
+  expect(app.stage()).toBe("ready");
+  await app.install(false);
+  expect(app.stage()).toBe("permissionRequired");
+  expect(app.canCheck()).toBe(true);
+  await app.install(false);
+  expect(app.stage()).toBe("installFailed");
+  expect(app.canCheck()).toBe(true);
+  await app.install(false);
+  expect(app.stage()).toBe("ready");
+  await app.install(false);
+  expect(downloads).toBe(1);
+  expect(installs).toBe(4);
 });
 
 test("a stale mirror does not hide a newer signed release, and unavailable feeds do not report success", async () => {

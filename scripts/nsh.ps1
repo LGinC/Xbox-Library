@@ -13,7 +13,7 @@ $project = Split-Path -Parent $PSScriptRoot
 $manifest = 'ext/xbox-native/Cargo.toml'
 $cargoHome = if ([string]::IsNullOrWhiteSpace($env:CARGO_HOME)) { Join-Path $HOME '.cargo' } else { $env:CARGO_HOME }
 $defaults = @{
-    CARGO_TARGET_DIR = Join-Path $cargoHome 'targets/nsh-0.10'
+    CARGO_TARGET_DIR = Join-Path $cargoHome 'targets/nsh-0.11'
     CARGO_INCREMENTAL = '0'
     CARGO_BUILD_JOBS = '2'
     CARGO_PROFILE_DEV_DEBUG = '0'
@@ -54,9 +54,9 @@ try {
         }
     }
     $command = Get-Command $nshName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    $nsh = if ($command) { $command.Source } else { Join-Path $HOME ".nsh/sdk/0.10.1/bin/$nshName" }
+    $nsh = if ($command) { $command.Source } else { Join-Path $HOME ".nsh/sdk/0.11.1/bin/$nshName" }
     if ($Action -notin 'lint', 'cache' -and -not (Test-Path -LiteralPath $nsh)) {
-        throw "Install NSH 0.10.1 and add $nshName to PATH. See https://nsh.dev/docs/installation"
+        throw "Install NSH 0.11.1 and add $nshName to PATH. See https://nsh.dev/docs/installation"
     }
     switch ($Action) {
         'run'          {

@@ -12,7 +12,7 @@ base64 = "0.23"
 getrandom = "0.4"
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-nsh-core = "=0.10.1"
+nsh-core = "=0.11.1"
 percent-encoding = "2"
 redb = "4.6"
 serde = { version = "1", features = ["derive"] }
@@ -28,4 +28,4 @@ url = "2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [target.'cfg(not(windows))'.dependencies]
-nsh-secure-storage = "=0.3.2"
+nsh-secure-storage = "=0.4.1"
