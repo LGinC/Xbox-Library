@@ -7,6 +7,7 @@ use nsh_core::{
 use redb::{
     Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, TableError,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -14,6 +15,9 @@ const FIELDS: TableDefinition<(&str, &str), &[u8]> = TableDefinition::new("field
 const LISTS: TableDefinition<(&str, u64), &[u8]> = TableDefinition::new("lists");
 const MEDIA: TableDefinition<(&str, &str), &[u8]> = TableDefinition::new("media");
 const MEDIA_USED: TableDefinition<(&str, &str), i64> = TableDefinition::new("media_used");
+const SYNC_PAGES: TableDefinition<&str, &[u8]> = TableDefinition::new("sync_pages");
+const SYNC_VERSION: u32 = 1;
+const SYNC_MAX_AGE: u64 = 86_400_000;
 const MEDIA_RETENTION: i64 = 30 * 86_400_000;
 const MAPS: &[&str] = &[
     "marks",
@@ -194,6 +198,12 @@ fn prepare(
         tx.delete_table(FIELDS)?;
         tx.delete_table(LISTS)?;
     }
+    if old.is_none()
+        || (next["sync"]["libAt"].is_number()
+            && old.is_some_and(|data| data["sync"]["libAt"] != next["sync"]["libAt"]))
+    {
+        tx.delete_table(SYNC_PAGES)?;
+    }
     if reset_media {
         clear_media(&tx)?;
     }
@@ -242,7 +252,141 @@ fn prepare(
     Ok(tx)
 }
 
+#[derive(Deserialize, Serialize)]
+struct SyncCheckpoint {
+    version: u32,
+    xuid: String,
+    started: u64,
+    lease: u64,
+}
+
+fn sync_checkpoint(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<Option<SyncCheckpoint>> {
+    Ok(table
+        .get("")?
+        .and_then(|row| serde_json::from_slice(row.value()).ok()))
+}
+
+fn start_sync(db: &Database, xuid: String, now: u64, lease: u64) -> Result<()> {
+    let tx = db.begin_write()?;
+    {
+        let mut pages = tx.open_table(SYNC_PAGES)?;
+        let resume = sync_checkpoint(&pages)?.filter(|checkpoint| {
+            checkpoint.version == SYNC_VERSION
+                && checkpoint.xuid == xuid
+                && now
+                    .checked_sub(checkpoint.started)
+                    .is_some_and(|age| age < SYNC_MAX_AGE)
+        });
+        if resume.is_none() {
+            pages.retain(|_, _| false)?;
+        }
+        let checkpoint = SyncCheckpoint {
+            version: SYNC_VERSION,
+            xuid,
+            started: resume.map_or(now, |checkpoint| checkpoint.started),
+            lease,
+        };
+        pages.insert("", serde_json::to_vec(&checkpoint)?.as_slice())?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) struct SyncResume {
+    store: Store,
+    lease: u64,
+}
+
+impl SyncResume {
+    pub(crate) async fn get(&self, key: &str) -> std::result::Result<Option<Value>, String> {
+        let key = key.to_owned();
+        let lease = self.lease;
+        self.store
+            .run(move |db| {
+                let read = db.begin_read()?;
+                let pages = match read.open_table(SYNC_PAGES) {
+                    Ok(pages) => pages,
+                    Err(TableError::TableDoesNotExist(_)) => return Ok(None),
+                    Err(error) => return Err(error.into()),
+                };
+                if !sync_checkpoint(&pages)?.is_some_and(|checkpoint| checkpoint.lease == lease) {
+                    return Ok(None);
+                }
+                Ok(pages
+                    .get(key.as_str())?
+                    .and_then(|row| serde_json::from_slice(row.value()).ok()))
+            })
+            .await
+    }
+
+    pub(crate) async fn put(&self, key: &str, value: Value) -> std::result::Result<(), String> {
+        let key = key.to_owned();
+        self.update(move |pages| {
+            pages.insert(key.as_str(), serde_json::to_vec(&value)?.as_slice())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn forget_from(&self, prefix: &str) -> std::result::Result<(), String> {
+        let prefix = prefix.to_owned();
+        self.update(move |pages| {
+            pages.retain(|key, _| !key.starts_with(&prefix))?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn update(
+        &self,
+        change: impl FnOnce(&mut redb::Table<&'static str, &'static [u8]>) -> Result<()>
+        + Send
+        + 'static,
+    ) -> std::result::Result<(), String> {
+        let lease = self.lease;
+        self.store
+            .run(move |db| {
+                let tx = db.begin_write()?;
+                {
+                    let mut pages = tx.open_table(SYNC_PAGES)?;
+                    // A cancelled request may finish its blocking write after a new attempt starts.
+                    if !sync_checkpoint(&pages)?.is_some_and(|checkpoint| checkpoint.lease == lease)
+                    {
+                        return Ok(());
+                    }
+                    change(&mut pages)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
+}
+
 impl Store {
+    pub(crate) async fn resume_sync(&self, xuid: &str) -> std::result::Result<SyncResume, String> {
+        let xuid = xuid.to_owned();
+        let now = nsh_core::time::unix_ms() as u64;
+        let lease = getrandom::u64().map_err(failure)?;
+        self.run(move |db| start_sync(db, xuid, now, lease)).await?;
+        Ok(SyncResume {
+            store: self.clone(),
+            lease,
+        })
+    }
+
+    pub(crate) async fn clear_sync(&self) -> std::result::Result<(), String> {
+        self.run(|db| {
+            let tx = db.begin_write()?;
+            tx.delete_table(SYNC_PAGES)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     pub(crate) fn current() -> std::result::Result<Self, String> {
         global::<Option<Self>>()
             .with(Clone::clone)

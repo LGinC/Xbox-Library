@@ -11,7 +11,9 @@ use futures_util::lock::Mutex;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 
-use crate::{achievements, auth, library, localize, merge::Inventory, oauth, vault, xbox};
+use crate::{
+    achievements, auth, database::Store, library, localize, merge::Inventory, oauth, vault, xbox,
+};
 
 #[derive(JsObject)]
 pub struct SyncProgress {
@@ -67,6 +69,10 @@ fn cancel_pending() -> u64 {
         login.generation.set(next);
         next
     })
+}
+
+pub(crate) async fn forget_login() -> Result<(), String> {
+    vault::delete(cancel_pending()).await
 }
 
 pub(crate) fn check_login(generation: u64) -> Result<(), String> {
@@ -209,7 +215,8 @@ impl Xbox {
         let session = authorize(generation, Some(&show)).await?;
         check_login(generation)?;
         show.post(String::new());
-        let inventory = request(generation, xbox::owned(&session, &progress)).await?;
+        let resume = Store::current()?.resume_sync(&session.xuid).await?;
+        let inventory = request(generation, xbox::owned(&session, &progress, &resume)).await?;
         let write = library::lock().await;
         check_login(generation)?;
         report(&progress, "saving", 0, 0);
@@ -247,7 +254,14 @@ impl Xbox {
 
     /// Forget the protected refresh token.
     pub async fn logout() -> Result<(), String> {
-        vault::delete(cancel_pending()).await
+        let generation = cancel_pending();
+        let gate = global::<Login>().with(|login| login.gate.clone());
+        let _guard = gate.lock().await;
+        vault::delete(generation).await?;
+        if let Ok(store) = Store::current() {
+            store.clear_sync().await?;
+        }
+        Ok(())
     }
 
     /// Load one game's achievements without starting interactive sign-in or a library sync.

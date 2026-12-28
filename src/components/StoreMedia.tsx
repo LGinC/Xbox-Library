@@ -1,10 +1,10 @@
-import { cleanup, Clipboard, computed, Image, locale, openUrl, platform, type Resource, safeArea, Scroll, signal, Text, Video, type VideoRef, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, Image, locale, openUrl, platform, type Resource, safeArea, Scroll, type ScrollRef, signal, Text, Video, type VideoRef, View, windowSize } from "nsh";
 import { Button, createNavStack, Dialog, NavPage, NavStack, Slider } from "nsh/base";
 import { currentWindow, type WindowMode } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { TrailerPlaylist, type StoreMedia as Media, type Trailer, type TrailerQuality } from "xbox-native";
 import { StoreFacts } from "./StoreFacts";
-import { fmtRatio } from "../core/i18n.js";
+import { fmtPct, fmtRatio } from "../core/i18n.js";
 import { firstAvailableUrl, storeImage as sized } from "../core/urls";
 import { attempt } from "../store";
 import { Action, Caption, Choice, compact, Heading, Icon, ink } from "../ui/controls";
@@ -15,14 +15,28 @@ const thumbWidth = () => compact() ? 144 : 192;
 const thumbSize = () => ({ width: thumbWidth(), height: thumbWidth() * 9 / 16 });
 const videoCdn = "https://cdn.trailers.xboxservices.com/";
 const dynamicMedia = "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/";
-const viewerHeight = (bars: number, width = viewerWidth()) => Math.max(0, Math.min(width * 9 / 16,
-  windowSize().height - 2 * Math.max(16, safeArea().top, safeArea().bottom) - bars));
+const availableHeight = (bars: number) => Math.max(0,
+  windowSize().height - 2 * Math.max(16, safeArea().top, safeArea().bottom) - bars);
+const viewerHeight = (bars: number, width = viewerWidth()) => Math.max(0, Math.min(width * 9 / 16, availableHeight(bars)));
 
-function Gallery(p: { urls: string[] }) {
-  const current = signal(-1);
-  const source = signal("");
+export function ImageViewer(p: { kind: "cover" | "screenshot"; urls: string[]; initial: number; label: (i: number) => string; close: () => void }) {
+  const current = signal(p.initial);
+  const source = signal(p.urls[p.initial] ?? "");
   const resolution = signal("");
+  const zoom = signal(1);
+  const maxZoom = 4;
+  let scroll: ScrollRef | undefined;
+  const id = (part: string) => p.kind + "-" + part;
+  const label = () => p.label(current());
+  const width = () => p.kind === "cover" ? Math.min(720, availableWidth()) : availableWidth();
+  const height = () => p.kind === "cover" ? availableHeight(112) : viewerHeight(112, width());
+  function zoomTo(scale: number) {
+    const next = Math.min(maxZoom, Math.max(1, scale));
+    zoom.set(next);
+    scroll?.zoomTo({ scale: next, animated: false });
+  }
   function select(index: number) {
+    zoomTo(1);
     resolution.set("");
     source.set(p.urls[index] ?? "");
     current.set(index);
@@ -30,8 +44,48 @@ function Gallery(p: { urls: string[] }) {
   function failed() {
     const fallback = sized(source(), compact() ? 1280 : 1920);
     resolution.set("");
+    if (fallback === source()) zoomTo(1);
     source.set(fallback === source() ? "" : fallback);
   }
+  return <Dialog testID={id("viewer")} animation="fade" accessibilityLabel={label()}
+      onOpenChange={e => { if (!e.open) p.close(); }} backdropClass="bg-scrim/95"
+      class="m-auto bg-background rounded-xl overflow-hidden" style={{ width: width() }}>
+    <View style={{ height: height() }}>
+      <Scroll testID={id("image-scroll")} ref={node => { scroll = node; }} maximumZoomScale={maxZoom} bouncesZoom={false}
+          class="w-full h-full" onScroll={e => zoom.set(e.zoomScale)}>
+        <View style={{ width: width(), height: height() }}>
+          {!resolution() && <Image testID={id("preview")} src={sized(p.urls[current()], 400)}
+            class="absolute inset-0 w-full h-full" style={{ objectFit: "contain" }} />}
+          {!!source() && <Image testID={id("full")} src={source()} accessibilityLabel={label()}
+            class="w-full h-full" style={{ objectFit: "contain" }} onError={failed}
+            onLoad={e => resolution.set(e.size.width + " × " + e.size.height)} />}
+        </View>
+      </Scroll>
+      {!source() && <View class="absolute inset-0 items-center justify-center">
+        <Action id={id("retry")} label={t("details.retry")} tap={() => select(current())} />
+      </View>}
+      {!!source() && !resolution() && <Text role="status" class="absolute bottom-3 self-center text-sm text-foreground bg-scrim/75 rounded-md p-2"
+          style={{ pointerEvents: "none" }}>{t("details.mediaLoading")}</Text>}
+    </View>
+    <View class="flex-row items-center justify-center gap-2 pt-1">
+      <Action id={id("zoom-out")} label="−" hint={t("details.zoomOut")} flat disabled={zoom() <= 1} tap={() => zoomTo(zoom() - 0.5)} />
+      <Text class="w-14 text-sm text-muted-foreground text-center">{fmtPct(Math.round(zoom() * 100))}</Text>
+      <Action id={id("zoom-in")} label="+" hint={t("details.zoomIn")} flat disabled={!source() || zoom() >= maxZoom} tap={() => zoomTo(zoom() + 0.5)} />
+    </View>
+    <View class="flex-row items-center justify-between gap-1 px-2 py-2">
+      <Text class="flex-1 line-clamp-1 text-sm text-muted-foreground">{p.kind === "screenshot" && compact() ? fmtRatio(current() + 1, p.urls.length) :
+        label() + (resolution() && !compact() ? "  ·  " + resolution() : "")}</Text>
+      {p.urls.length > 1 && <View class="flex-row gap-1">
+        <Action id={id("previous")} label={t("details.previous")} tap={() => select((current() + p.urls.length - 1) % p.urls.length)} />
+        <Action id={id("next")} label={t("details.next")} tap={() => select((current() + 1) % p.urls.length)} />
+      </View>}
+      <Action id={id("close")} flat iconOnly icon="close" label={t("common.close")} tap={p.close} />
+    </View>
+  </Dialog>;
+}
+
+function Gallery(p: { urls: string[] }) {
+  const current = signal(-1);
   const label = (i: number) => t("details.screenshot", { current: i + 1, total: p.urls.length });
   // NSH 0.10.1 skips opacity(1). A non-identity filter keeps the strip in one clipped Direct2D layer.
   const stripStyle = platform.os === "windows" ? { filter: "opacity(0.999)" } : undefined;
@@ -40,35 +94,12 @@ function Gallery(p: { urls: string[] }) {
     <Scroll horizontal class="w-full" style={stripStyle} contentClass="flex-row gap-2 pb-2">
       {p.urls.map((url, i) => <Button testID={"screenshot-" + i} accessibilityLabel={label(i)}
           class="rounded-md overflow-hidden bg-muted items-center justify-center hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
-          style={thumbSize()} onPress={() => select(i)}>
+          style={thumbSize()} onPress={() => current.set(i)}>
         <Caption text={label(i)} />
         <Image src={sized(url, 400)} class="absolute inset-0 w-full h-full" style={{ objectFit: "cover" }} />
       </Button>)}
     </Scroll>
-    {current() >= 0 && <Dialog testID="screenshot-viewer" animation="fade" accessibilityLabel={label(current())}
-        onOpenChange={e => { if (!e.open) select(-1); }} backdropClass="bg-scrim/95"
-        class="m-auto bg-background rounded-xl overflow-hidden" style={{ width: availableWidth() }}>
-      <View class="items-center justify-center" style={{ height: viewerHeight(72, availableWidth()) }}>
-        {!resolution() && <Image testID="screenshot-preview" src={sized(p.urls[current()], 400)}
-          class="absolute inset-0 w-full h-full" style={{ objectFit: "contain" }} />}
-        {!source() ? <Action id="screenshot-retry" label={t("details.retry")} tap={() => select(current())} /> :
-          <Image testID="screenshot-full" src={source()} accessibilityLabel={label(current())}
-            class="w-full h-full" style={{ objectFit: "contain" }} onError={failed}
-            onLoad={e => resolution.set(e.size.width + " × " + e.size.height)} />}
-        {!!source() && !resolution() && <Text role="status" class="absolute bottom-3 text-sm text-foreground bg-scrim/75 rounded-md p-2">
-          {t("details.mediaLoading")}
-        </Text>}
-      </View>
-      <View class="flex-row items-center justify-between gap-1 px-2 py-3">
-        <Caption text={compact() ? fmtRatio(current() + 1, p.urls.length) :
-          label(current()) + (resolution() ? "  ·  " + resolution() : "")} />
-        {p.urls.length > 1 && <View class="flex-row gap-1">
-          <Action id="screenshot-previous" label={t("details.previous")} tap={() => select((current() + p.urls.length - 1) % p.urls.length)} />
-          <Action id="screenshot-next" label={t("details.next")} tap={() => select((current() + 1) % p.urls.length)} />
-        </View>}
-        <Action id="screenshot-close" flat iconOnly icon="close" label={t("common.close")} tap={() => select(-1)} />
-      </View>
-    </Dialog>}
+    {current() >= 0 && <ImageViewer kind="screenshot" urls={p.urls} initial={current()} label={label} close={() => current.set(-1)} />}
   </View>;
 }
 
@@ -334,6 +365,7 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
     </View>}
     <View class="bg-scrim items-center justify-center" style={{ height: fullscreen() ? "100%" : viewerHeight(viewerWidth() < 340 ? 164 : 120) }}>
       {mounted() && <Video testID="trailer-video" accessibilityLabel={p.title} class="w-full h-full" ref={node => { player = node; }}
+        style={{ objectFit: platform.os === "android" && fullscreen() ? "cover" : "contain" }}
         src={playbackUrl()} poster={p.item.poster ? sized(p.item.poster, 400) : undefined} controls
         volume={volume() / 100} muted={volume() === 0}
         onLoad={e => {

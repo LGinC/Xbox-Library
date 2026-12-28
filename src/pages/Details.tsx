@@ -1,4 +1,4 @@
-import { computed, List, locale, token, openUrl, signal, Text, View } from "nsh";
+import { computed, List, locale, token, openUrl, platform, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Xbox } from "xbox-native";
 import { byId, games, index, sameData, state, type Game } from "../core/state";
@@ -6,10 +6,10 @@ import { t } from "nsh/i18n";
 import { HU, dateS, fmtMin, genreName, nGames, nf } from "../core/i18n.js";
 import { HLTB_SITE, MC_GAME, XBOX_STORE } from "../core/urls";
 import { gameTags } from "../services/labels";
-import { Action, Caption, Choice, compact, Field, Heading, Meter, Sheet } from "../ui/controls";
+import { Action, Caption, Choice, compact, Field, Heading, Icon, Meter, Sheet } from "../ui/controls";
 import { statusOptions } from "../components/SmartLists";
 import { Achievements } from "../components/Achievements";
-import { StoreMedia } from "../components/StoreMedia";
+import { ImageViewer, StoreMedia } from "../components/StoreMedia";
 import { Purchase } from "../components/Purchase";
 import { Cover, Extras, hours, LanguageBadge, languageName, Score } from "../components/Game";
 import { attempt, busy, close, details, edit, fixing, hide, lengthDraft, selected, show, toggle, updateScores } from "../store";
@@ -178,6 +178,7 @@ export function Details() {
   const productId = computed(() => g().productId);
   const lang = computed(() => state().lang);
   const media = computed(async () => productId() ? Xbox.media(productId()!, lang()) : undefined);
+  const coverOpen = signal(false);
   const refresh = signal<"idle" | "loading" | "done" | "failed">("idle");
   const refreshing = () => refresh() === "loading" || media.loading() || busy() === "xbox";
   async function refreshStore() {
@@ -227,9 +228,15 @@ export function Details() {
       updateScores(true, g());
     });
   }
+  const cover = () => <Cover game={g()} height={compact() ? 150 : 110} width={compact() ? undefined : 146}
+    fit={platform.os === "android" ? "contain" : "cover"} />;
   return <View class="gap-5">
     <View class={compact() ? "gap-3" : "flex-row gap-5 items-center"}>
-      <Cover game={g()} height={compact() ? 150 : 110} width={compact() ? undefined : 146} />
+      {g().image ? <Button testID="details-cover" accessibilityLabel={t("details.viewCover")} onPress={() => coverOpen.set(true)}
+          class="rounded-md hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring">
+        {cover()}
+        <View class="absolute bottom-2 end-2 rounded-md bg-scrim/75 p-2"><Icon name="fullscreen" color={token("foreground")} /></View>
+      </Button> : cover()}
       <View class={compact() ? "gap-2" : "flex-1 gap-2"}>
         <View class="flex-row flex-wrap items-center gap-2">
           <Text class="shrink text-xl font-bold text-foreground">{g().title}</Text>
@@ -254,6 +261,8 @@ export function Details() {
         </View>
       </View>
     </View>
+    {coverOpen() && g().image && <ImageViewer kind="cover" urls={[g().image!]} initial={0}
+      label={() => g().title} close={() => coverOpen.set(false)} />}
     <View class="flex-row gap-2 flex-wrap">
       <Action label={t("overview.later")} icon="heart" active={!!mk().later} tap={() => toggle(g(), "later")} id="mark-later" />
       <Action label={t("app.played")} active={g().played} icon="check" tap={() => toggle(g(), "played")} id="mark-played" />

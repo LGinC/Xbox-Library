@@ -120,7 +120,7 @@ impl Library {
         if current.with(Option::is_none) {
             let (store, mut data, fresh, pending) = Store::init(sys).await?;
             if pending {
-                data = store.replace(data, crate::sync::Xbox::logout()).await?;
+                data = store.replace(data, crate::sync::forget_login()).await?;
             }
             global::<InitialSync>().set(InitialSync(fresh && crate::vault::present()));
             global::<Option<Store>>().set(Some(store));
@@ -300,7 +300,7 @@ async fn replace(raw: Value, sign_out: bool) -> Result<(), String> {
     let next = model::open(raw)?;
     let store = Store::current()?;
     let data = if sign_out {
-        store.replace(next, crate::sync::Xbox::logout()).await?
+        store.replace(next, crate::sync::forget_login()).await?
     } else {
         crate::sync::Xbox::cancel().await;
         store.write(None, next, true).await?

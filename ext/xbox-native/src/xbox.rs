@@ -11,7 +11,9 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     auth::Session,
-    backcompat, http, merge,
+    backcompat,
+    database::SyncResume,
+    http, merge,
     sync::{SyncProgress, report},
     truthy,
     urls::{COLLECTIONS_QUERY, DISPLAY_CATALOG, PLAY, PLAY_REFERER},
@@ -921,29 +923,45 @@ async fn fill_translations(products: &mut [Value], locale: &str) -> Result<(), S
     Ok(())
 }
 
-async fn catalog_page(ids: &[String], locale: &str) -> Result<Map<String, Value>, String> {
+async fn catalog_page(
+    ids: &[String],
+    locale: &str,
+    resume: Option<&SyncResume>,
+) -> Result<Map<String, Value>, String> {
+    let key = format!("catalog/{locale}/{}", ids.join(","));
+    if let Some(resume) = resume
+        && let Some(Value::Object(entries)) = resume.get(&key).await?
+    {
+        return Ok(entries);
+    }
     let request = crate::media::generation();
     let products = catalog_products(ids, locale).await?;
     let catalog = parse_catalog(&products, locale)?;
     crate::media::remember(&products, locale, request).await?;
+    if let Some(resume) = resume
+        && (ids.len() > 1 || !catalog.is_empty())
+    {
+        resume.put(&key, json!(catalog)).await?;
+    }
     Ok(catalog)
 }
 
 pub(crate) async fn catalog(
     ids: &[String],
     locale: &str,
-    progress: Option<(&Callback<SyncProgress>, &str)>,
+    sync: Option<(&Callback<SyncProgress>, &str, &SyncResume)>,
 ) -> Result<Map<String, Value>, String> {
     let mut result = Map::new();
+    let resume = sync.map(|(_, _, resume)| resume);
     for (i, chunk) in ids.chunks(20).enumerate() {
-        if let Some((progress, stage)) = progress {
+        if let Some((progress, stage, _)) = sync {
             report(progress, stage, i * 20, ids.len());
         }
-        result.extend(catalog_page(chunk, locale).await?);
+        result.extend(catalog_page(chunk, locale, resume).await?);
         if chunk.len() > 1 && locale == "en-US" {
             for id in chunk {
                 if !result.contains_key(id) {
-                    result.extend(catalog_page(std::slice::from_ref(id), locale).await?);
+                    result.extend(catalog_page(std::slice::from_ref(id), locale, resume).await?);
                 }
             }
         }
@@ -954,6 +972,7 @@ pub(crate) async fn catalog(
 async fn collections(
     session: &Session,
     progress: &Callback<SyncProgress>,
+    resume: &SyncResume,
 ) -> Result<Map<String, Value>, String> {
     let mut body = json!({
         "maxPageSize": 1000, "excludeDuplicates": true, "market": MARKET, "validityType": "All",
@@ -961,30 +980,99 @@ async fn collections(
     });
     let mut grants = Map::new();
     let mut seen = HashSet::new();
+    let mut resumed_cursor = false;
     loop {
         report(progress, "collections", seen.len() + 1, 0);
-        let request = store_request(
-            HttpRequest::post(COLLECTIONS_QUERY, body.to_string().into_bytes()),
-            session,
-        )?
-        .header("Content-Type", "application/json");
-        let response = xbox_json(request).await?;
-        let Some(token) = collect_page(&mut grants, &response)? else {
-            return Ok(grants);
+        let key = format!(
+            "collections/{}/{}",
+            seen.len(),
+            http::encode(body["continuationToken"].as_str().unwrap_or_default())
+        );
+        let saved = resume.get(&key).await?;
+        let reused = saved.is_some();
+        let response = if let Some(saved) = saved {
+            saved
+        } else {
+            let request = store_request(
+                HttpRequest::post(COLLECTIONS_QUERY, body.to_string().into_bytes()),
+                session,
+            )?
+            .header("Content-Type", "application/json");
+            match xbox_json(request).await {
+                Err(reason)
+                    if resumed_cursor
+                        && matches!(reason.as_str(), "HTTP 400" | "HTTP 404" | "HTTP 410") =>
+                {
+                    resume.forget_from("collections/").await?;
+                    body.as_object_mut().unwrap().remove("continuationToken");
+                    seen.clear();
+                    grants.clear();
+                    resumed_cursor = false;
+                    continue;
+                }
+                result => result?,
+            }
         };
-        if !seen.insert(token.clone()) || seen.len() >= 100 {
+        let token = collect_page(&mut grants, &response)?;
+        if token
+            .as_ref()
+            .is_some_and(|token| !seen.insert(token.clone()) || seen.len() >= 100)
+        {
             return Err("sync.incomplete".into());
         }
+        if !reused {
+            let items: Vec<Value> = response["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| {
+                    let fields = [
+                        "productKind",
+                        "status",
+                        "isTrial",
+                        "isDemo",
+                        "skuType",
+                        "acquisitionType",
+                        "isGamePass",
+                        "productId",
+                        "licensingRequired",
+                        "productTitleId",
+                        "acquiredDate",
+                    ];
+                    Value::Object(
+                        fields
+                            .into_iter()
+                            .filter_map(|field| {
+                                item.get(field)
+                                    .filter(|value| {
+                                        value.is_boolean() || value.is_number() || value.is_string()
+                                    })
+                                    .map(|value| (field.to_owned(), value.clone()))
+                            })
+                            .collect(),
+                    )
+                })
+                .collect();
+            resume
+                .put(&key, json!({"items":items, "continuationToken":token}))
+                .await?;
+        }
+        let Some(token) = token else {
+            return Ok(grants);
+        };
         body["continuationToken"] = Value::String(token);
+        resumed_cursor = reused;
     }
 }
 
 pub(crate) async fn owned(
     session: &Session,
     progress: &Callback<SyncProgress>,
+    resume: &SyncResume,
 ) -> Result<merge::Inventory, String> {
-    let mut grants = collections(session, progress).await?;
-    let (played, mut orders) = backcompat::add_owned(session, &mut grants, progress).await?;
+    let mut grants = collections(session, progress, resume).await?;
+    let (played, mut orders) =
+        backcompat::add_owned(session, &mut grants, progress, resume).await?;
     let mut requested = HashSet::new();
     let mut children = HashSet::new();
     let mut direct = true;
@@ -997,7 +1085,7 @@ pub(crate) async fn owned(
             .cloned()
             .collect();
         let stage = if direct { "catalog" } else { "bundles" };
-        products.extend(catalog(&ids, "en-US", Some((progress, stage))).await?);
+        products.extend(catalog(&ids, "en-US", Some((progress, stage, resume))).await?);
         let mut next = Vec::new();
         for id in pending {
             let Some(product) = products.get(&id) else {
@@ -1013,7 +1101,19 @@ pub(crate) async fn owned(
         pending = next;
         direct = false;
     }
-    let mut inventory = merge::inventory(&grants, &products)?;
+    if products
+        .values()
+        .any(|product| crate::auth::text(&product["name"]).is_none())
+    {
+        merge::retain_catalog_names(&mut products, &crate::library::snapshot());
+    }
+    let mut inventory = match merge::inventory(&grants, &products) {
+        Ok(inventory) => inventory,
+        Err(reason) => {
+            resume.forget_from("catalog/").await?;
+            return Err(reason);
+        }
+    };
     let missing: Vec<_> = inventory
         .extras
         .iter()
@@ -1021,7 +1121,7 @@ pub(crate) async fn owned(
         .filter(|id| requested.insert(id.to_string()))
         .map(str::to_owned)
         .collect();
-    products.extend(catalog(&missing, "en-US", Some((progress, "bundles"))).await?);
+    products.extend(catalog(&missing, "en-US", Some((progress, "bundles", resume))).await?);
     for order in &mut orders {
         for line in order["orderLineItems"].as_array_mut().unwrap() {
             if let Some(product) = line["productId"].as_str().and_then(|id| products.get(id))
@@ -1049,12 +1149,13 @@ pub(crate) async fn owned(
         }
     }
     report(progress, "extras", 0, 0);
-    crate::igdb::classify(&mut inventory.extras).await?;
+    crate::igdb::classify(&mut inventory.extras, resume).await?;
     merge::filter_consumables(&mut inventory);
     crate::history::merge(&mut inventory.games, played, &products, &grants);
-    inventory.time_unavailable = crate::history::playtime(session, &mut inventory.games, progress)
-        .await
-        .is_err();
+    inventory.time_unavailable =
+        crate::history::playtime(session, &mut inventory.games, progress, resume)
+            .await
+            .is_err();
     Ok(inventory)
 }
 

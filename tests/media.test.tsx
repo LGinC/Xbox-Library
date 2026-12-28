@@ -789,6 +789,34 @@ test("media can retry on mobile without blocking the rest of the game details", 
   expect(attempts).toBe(2);
 });
 
+test("Android details can open and zoom the cover and store screenshots", async () => {
+  const library = JSON.parse(storage.testLibrary);
+  library.games[0].img = "https://store-images.s-microsoft.com/cover";
+  const app = await open("../App.tsx", {
+    platform: "android", width: 360, height: 740, safeArea: { top: 35, bottom: 48 },
+    storage: { testLibrary: JSON.stringify(library) }, network: { [catalog]: { body } },
+  });
+  await app.press("id:game-" + id);
+  await app.press("id:details-cover");
+  await app.waitFor("id:cover-full");
+  await app.press("id:cover-zoom-in");
+  await app.waitFor("150%");
+  await app.press("id:cover-zoom-out");
+  await app.waitFor("100%");
+  await app.press("id:cover-close");
+
+  await app.press("id:screenshot-0");
+  await app.waitFor("id:screenshot-full");
+  await app.press("id:screenshot-zoom-in");
+  await app.waitFor("150%");
+  await app.press("id:screenshot-next");
+  await app.waitFor("100%");
+  expect(app.accessibility("id:screenshot-full")?.name).toBe("截图 2 / 2");
+  await app.back();
+  expect(app.shows("id:screenshot-viewer")).toBe(false);
+  expect(app.shows("id:close")).toBe(true);
+});
+
 const description = "探索墨西哥的开放世界。".repeat(28);
 const refreshCatalog = { body: { Products: [{ ProductId: productId, LocalizedProperties: [{
   Language: "zh-Hans", ProductDescription: description,

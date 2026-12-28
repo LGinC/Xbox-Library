@@ -30,7 +30,7 @@ export function LanguageBadge(p: { id: string; tag: string }) {
   </View>;
 }
 
-export function Cover(p: { game: Game; width?: number; height: number }) {
+export function Cover(p: { game: Game; width?: number; height: number; fit?: "cover" | "contain" }) {
   const title = () => p.game.title;
   const image = computed(() => {
     const url = p.game.image;
@@ -42,7 +42,7 @@ export function Cover(p: { game: Game; width?: number; height: number }) {
     <Text class="font-bold text-foreground/80" style={{ fontSize: p.height > 80 ? 30 : 16 }}>
       {title().split(/\s+/).slice(0, 2).map((s: string) => Array.from(s)[0]).join("").toUpperCase()}
     </Text>
-    {image() && <Image class="absolute inset-0 w-full h-full" style={{ objectFit: "cover" }} src={image()!} />}
+    {image() && <Image class="absolute inset-0 w-full h-full" style={{ objectFit: p.fit ?? "cover" }} src={image()!} />}
   </View>;
 }
 

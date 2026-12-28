@@ -2,6 +2,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
+use crate::auth::text;
+
 #[derive(Default, Debug)]
 pub(crate) struct Inventory {
     pub(crate) games: Vec<Value>,
@@ -82,9 +84,32 @@ pub(crate) fn copy_metadata(target: &mut Value, source: &Value) {
     }
 }
 
+pub(crate) fn retain_catalog_names(catalog: &mut Map<String, Value>, snapshot: &Value) {
+    let hidden = snapshot["hidden"]
+        .as_object()
+        .into_iter()
+        .flat_map(|entries| entries.values())
+        .map(|entry| &entry["game"]);
+    for entry in snapshot["games"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(hidden)
+        .chain(snapshot["extras"].as_array().into_iter().flatten())
+    {
+        if let Some(id) = text(&entry["productId"])
+            && let Some(name) = text(&entry["name"]).filter(|name| *name != id)
+            && let Some(product) = catalog.get_mut(id)
+            && text(&product["name"]).is_none()
+        {
+            product["name"] = json!(name);
+        }
+    }
+}
+
 fn store_game(id: &str, product: &Value, grant: &Value, gold: bool) -> Value {
     let mut game = json!({
-        "id": format!("p:{id}"), "productId": id, "name": product["name"],
+        "id": format!("p:{id}"), "productId": id, "name": text(&product["name"]).unwrap_or(id),
         "source":"xbox", "type":"Game", "owned": !gold,
         "img": product["img"], "acquired": grant["acquired"], "devices": product["devices"],
         "supportedLanguages": product["supportedLanguages"],
@@ -201,10 +226,6 @@ pub(crate) fn inventory(
             if entry["demo"] == true || !matches!(kind, "Game" | "Durable" | "Consumable") {
                 continue;
             }
-            let name = entry["name"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or("sync.incomplete")?;
             // A separately owned SKU of a child does not restrict the edition's contents.
             let direct = (key == id).then_some(grant);
             let mut platforms = BTreeSet::new();
@@ -235,7 +256,8 @@ pub(crate) fn inventory(
                     .is_none_or(|existing| existing["owned"] != true)
                 {
                     let mut extra = json!({
-                        "productId": key, "name": name, "parentProductId": parent, "owned": !gold,
+                        "productId": key, "name": text(&entry["name"]).unwrap_or(key),
+                        "parentProductId": parent, "owned": !gold,
                         "consumable": kind == "Consumable", "devices": platforms,
                     });
                     copy_metadata(&mut extra, entry);

@@ -141,7 +141,7 @@ fn edition_uses_base_packages_and_dlc_only_bundles_never_add_games() {
 }
 
 #[test]
-fn unknown_products_are_distinct_from_invalid_catalog_entries() {
+fn unknown_products_are_distinct_from_products_without_names() {
     let grants = json!({"A":{"kind":"Game"},"B":{"kind":"Game"}});
     let mut catalog = json!({"A":{"name":"Game"}});
     let parse =
@@ -154,7 +154,26 @@ fn unknown_products_are_distinct_from_invalid_catalog_entries() {
     assert_eq!(result.games.len(), 1);
     assert!(result.unknown.contains("B") && result.unknown.contains("missing"));
     catalog["B"] = json!({"name":""});
-    assert_eq!(parse(&catalog).unwrap_err(), "sync.incomplete");
+    let result = parse(&catalog).unwrap();
+    assert!(result.unknown.is_empty());
+    assert_eq!(result.games[1]["name"], "B");
+}
+
+#[test]
+fn missing_catalog_names_reuse_names_for_the_same_store_product() {
+    let snapshot = json!({
+        "games":[{"productId":"G", "name":"Game"}, {"productId":"U", "name":"Old title"}],
+        "hidden":{"p:H":{"game":{"productId":"H", "name":"Hidden game"}}},
+        "extras":[{"productId":"E", "name":"Expansion"}, {"productId":"P", "name":"P"}]
+    });
+    let mut catalog =
+        json!({"G":{"name":null}, "H":{"name":""}, "E":{}, "P":{}, "U":{"name":"New title"}});
+    retain_catalog_names(catalog.as_object_mut().unwrap(), &snapshot);
+    assert_eq!(catalog["G"]["name"], "Game");
+    assert_eq!(catalog["H"]["name"], "Hidden game");
+    assert_eq!(catalog["E"]["name"], "Expansion");
+    assert_eq!(catalog["U"]["name"], "New title");
+    assert!(catalog["P"]["name"].is_null());
 }
 
 #[test]

@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     auth::{Session, text},
+    database::SyncResume,
     matching::{clean_title, normalize},
     sync::{SyncProgress, report},
     urls::{PLAY, PLAY_REFERER, USERSTATS_BATCH},
@@ -162,41 +163,70 @@ pub(crate) fn merge(
     }
 }
 
+fn cached_minutes(value: Value, chunk: &[&str]) -> Option<HashMap<String, f64>> {
+    serde_json::from_value::<HashMap<String, f64>>(value)
+        .ok()
+        .filter(|values| {
+            values.iter().all(|(id, value)| {
+                chunk.contains(&id.as_str()) && value.is_finite() && *value > 0.0
+            })
+        })
+}
+
+fn batch_minutes(response: &Value, chunk: &[&str]) -> Result<HashMap<String, f64>, String> {
+    let mut values = HashMap::new();
+    for list in response["statlistscollection"]
+        .as_array()
+        .ok_or("sync.incomplete")?
+    {
+        for stat in list["stats"].as_array().ok_or("sync.incomplete")? {
+            if let Some(id) = title_id(&stat["titleid"])
+                && chunk.contains(&id.as_str())
+                && let Some(value) = number(&stat["value"]).filter(|v| *v > 0.0)
+            {
+                values.insert(id, value);
+            }
+        }
+    }
+    Ok(values)
+}
+
 pub(crate) async fn playtime(
     session: &Session,
     games: &mut [Value],
     progress: &Callback<SyncProgress>,
+    resume: &SyncResume,
 ) -> Result<(), String> {
     let ids: Vec<_> = games.iter().filter_map(|g| text(&g["titleId"])).collect();
     let mut minutes = HashMap::new();
     for (i, chunk) in ids.chunks(100).enumerate() {
         report(progress, "playtime", i * 100, ids.len());
-        let stats: Vec<_> = chunk
-            .iter()
-            .map(|id| json!({"name":"MinutesPlayed","titleid":id}))
-            .collect();
-        let body = json!({"arrangebyfield":"xuid","xuids":[&session.xuid],"stats":stats});
-        let request = HttpRequest::post(USERSTATS_BATCH, body.to_string().into_bytes())
-            .header("Origin", PLAY)
-            .header("Referer", PLAY_REFERER)
-            .header("Authorization", &session.xbl)
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
-            .header("x-xbl-contract-version", "2");
-        let response = xbox_json(request).await?;
-        for list in response["statlistscollection"]
-            .as_array()
-            .ok_or("sync.incomplete")?
-        {
-            for stat in list["stats"].as_array().ok_or("sync.incomplete")? {
-                if let Some(id) = title_id(&stat["titleid"])
-                    && chunk.contains(&id.as_str())
-                    && let Some(value) = number(&stat["value"]).filter(|v| *v > 0.0)
-                {
-                    minutes.insert(id, value);
-                }
-            }
-        }
+        let checkpoint_key = format!("playtime/{}", json!(chunk));
+        let cached = resume
+            .get(&checkpoint_key)
+            .await?
+            .and_then(|value| cached_minutes(value, chunk));
+        let values = if let Some(values) = cached {
+            values
+        } else {
+            let stats: Vec<_> = chunk
+                .iter()
+                .map(|id| json!({"name":"MinutesPlayed","titleid":id}))
+                .collect();
+            let body = json!({"arrangebyfield":"xuid","xuids":[&session.xuid],"stats":stats});
+            let request = HttpRequest::post(USERSTATS_BATCH, body.to_string().into_bytes())
+                .header("Origin", PLAY)
+                .header("Referer", PLAY_REFERER)
+                .header("Authorization", &session.xbl)
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .header("x-xbl-contract-version", "2");
+            let response = xbox_json(request).await?;
+            let values = batch_minutes(&response, chunk)?;
+            resume.put(&checkpoint_key, json!(&values)).await?;
+            values
+        };
+        minutes.extend(values);
         report(
             progress,
             "playtime",
@@ -215,3 +245,26 @@ pub(crate) async fn playtime(
 #[cfg(test)]
 #[path = "../tests/unit/history.rs"]
 mod tests;
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+
+    #[test]
+    fn playtime_checkpoint_contains_only_valid_minutes_from_its_batch() {
+        let chunk = ["1", "2"];
+        let response = json!({"statlistscollection": [{"stats": [
+            {"titleid": 1, "value": "12.5", "private": "ignored"},
+            {"titleid": 2, "value": 0},
+            {"titleid": 3, "value": 99}
+        ]}]});
+        let values = batch_minutes(&response, &chunk).unwrap();
+        assert_eq!(values, HashMap::from([("1".to_owned(), 12.5)]));
+        assert_eq!(cached_minutes(json!(values), &chunk).unwrap()["1"], 12.5);
+        assert!(cached_minutes(json!({"3": 99}), &chunk).is_none());
+        assert!(cached_minutes(json!({"1": -1}), &chunk).is_none());
+        assert!(
+            batch_minutes(&json!({"statlistscollection": [{"stats": []}, {}]}), &chunk).is_err()
+        );
+    }
+}

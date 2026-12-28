@@ -63,6 +63,90 @@ fn failed_write_rolls_back_all_changes() {
 }
 
 #[test]
+fn sync_pages_survive_reopen_and_are_removed_with_a_committed_sync() {
+    use futures_util::FutureExt;
+
+    let dir = std::env::temp_dir().join(format!("xbox-sync-{}", getrandom::u64().unwrap()));
+    let store = || Store {
+        db: Arc::new(open(&dir).unwrap()),
+        fixture: true,
+    };
+    let resume = |store: &Store, lease| SyncResume {
+        store: store.clone(),
+        lease,
+    };
+    let before = crate::model::open(json!({})).unwrap();
+    let page = json!({"continuationToken":"page-two", "items":[{"productId":"GAME"}]});
+    {
+        let store = store();
+        save(&store.db, None, &before, false).unwrap();
+        start_sync(&store.db, "456".into(), 1, 2).unwrap();
+        resume(&store, 2)
+            .put("collections/0", page.clone())
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+    }
+    {
+        let store = store();
+        start_sync(&store.db, "456".into(), 2, 3).unwrap();
+        let previous = resume(&store, 2);
+        let current = resume(&store, 3);
+        previous
+            .put("collections/0", Value::Null)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        let read = || {
+            current
+                .get("collections/0")
+                .now_or_never()
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(read(), Some(page));
+        let mut next = before.clone();
+        next["sync"]["libAt"] = json!(100);
+        let pending = prepare(&store.db, Some(&before), &next, false).unwrap();
+        drop(pending);
+        assert!(read().is_some());
+        save(&store.db, Some(&before), &next, false).unwrap();
+        assert_eq!(read(), None);
+    }
+    std::fs::remove_file(dir.join("library.redb")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn sync_checkpoints_are_scoped_to_one_account_and_expire() {
+    let db = memory();
+    let seed_page = || {
+        let tx = db.begin_write().unwrap();
+        tx.open_table(SYNC_PAGES)
+            .unwrap()
+            .insert("catalog/A", b"{}".as_slice())
+            .unwrap();
+        tx.commit().unwrap();
+    };
+    let has_page = || {
+        db.begin_read()
+            .unwrap()
+            .open_table(SYNC_PAGES)
+            .unwrap()
+            .get("catalog/A")
+            .unwrap()
+            .is_some()
+    };
+    start_sync(&db, "456".into(), 1, 2).unwrap();
+    seed_page();
+    start_sync(&db, "789".into(), 2, 3).unwrap();
+    assert!(!has_page());
+    seed_page();
+    start_sync(&db, "789".into(), 2 + SYNC_MAX_AGE, 4).unwrap();
+    assert!(!has_page());
+}
+
+#[test]
 fn library_survives_reopen_and_can_exceed_old_storage_quota() {
     let dir = std::env::temp_dir().join(format!("xbox-library-{}", getrandom::u64().unwrap()));
     let mut data = crate::model::open(json!({})).unwrap();

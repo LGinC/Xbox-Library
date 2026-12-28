@@ -4,6 +4,7 @@ use std::{
 };
 
 use nsh_core::prelude::{Callback, HttpRequest, timer};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -16,10 +17,45 @@ use crate::{
 
 const PAGE_SIZE: usize = 5000;
 
-#[derive(Default)]
+#[derive(Default, Deserialize, Serialize)]
 struct Candidate {
     xbox360: bool,
     skus: BTreeSet<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct HistoryPage {
+    count: usize,
+    next: Option<String>,
+    expected: Option<u64>,
+    candidates: BTreeMap<String, Candidate>,
+    played: Vec<Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct OrderPage {
+    next: Option<String>,
+    candidates: BTreeMap<String, Candidate>,
+    orders: Vec<Value>,
+}
+
+fn merge_candidates(
+    target: &mut BTreeMap<String, Candidate>,
+    source: BTreeMap<String, Candidate>,
+) -> Result<(), String> {
+    for (id, candidate) in source {
+        let id = candidate_id(&id)?;
+        let skus = candidate
+            .skus
+            .into_iter()
+            .map(|sku| crate::xbox::product_id(&json!(sku)));
+        let existing = target.entry(id).or_default();
+        existing.xbox360 |= candidate.xbox360;
+        for sku in skus {
+            existing.skus.insert(sku?);
+        }
+    }
+    Ok(())
 }
 
 fn candidate_id(id: &str) -> Result<String, String> {
@@ -209,7 +245,11 @@ fn order_candidates(
             }
         }
     }
-    let next = match &response["@nextLink"] {
+    order_next(&response["@nextLink"])
+}
+
+fn order_next(value: &Value) -> Result<Option<String>, String> {
+    let next = match value {
         Value::Null => return Ok(None),
         Value::String(link) if link.is_empty() => return Ok(None),
         Value::String(link) => link,
@@ -369,13 +409,17 @@ pub(crate) async fn titles(
     locale: &str,
     page: impl FnMut(&Value, usize) -> Result<(), String>,
 ) -> Result<(), String> {
+    let url = titles_url(xuid)?;
+    live_pages(&url, "titles", xbl, locale, page).await
+}
+
+fn titles_url(xuid: &str) -> Result<String, String> {
     if xuid.is_empty() || !xuid.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err("sync.incomplete".into());
     }
-    let url = format!(
+    Ok(format!(
         "{TITLEHUB}/users/xuid({xuid})/titles/titlehistory/decoration/detail,achievement,image,gamepass?maxItems={PAGE_SIZE}"
-    );
-    live_pages(&url, "titles", xbl, locale, page).await
+    ))
 }
 
 pub(crate) fn live_request(url: String, xbl: &str, locale: &str) -> HttpRequest {
@@ -414,49 +458,188 @@ pub(crate) async fn live_pages(
     }
 }
 
+async fn sync_history(
+    session: &Session,
+    progress: &Callback<SyncProgress>,
+    resume: &crate::database::SyncResume,
+) -> Result<(BTreeMap<String, Candidate>, Vec<Value>), String> {
+    let base = titles_url(&session.xuid)?;
+    let mut restarted = false;
+    'retry: loop {
+        let mut candidates = BTreeMap::new();
+        let mut played = Vec::new();
+        let mut total = 0;
+        let mut tokens = HashSet::new();
+        let mut token: Option<String> = None;
+        let mut replayed = false;
+        report(progress, "history", 1, 0);
+        loop {
+            let key = format!(
+                "history/{}/{}",
+                tokens.len(),
+                http::encode(token.as_deref().unwrap_or(""))
+            );
+            let cached = resume
+                .get(&key)
+                .await?
+                .and_then(|page| serde_json::from_value::<HistoryPage>(page).ok());
+            let page = if let Some(page) = cached {
+                replayed = true;
+                total += page.count;
+                let paging = json!({"continuationToken": page.next, "pagingInfo": {"totalItems": page.expected}});
+                next_page(&paging, &mut tokens, page.count, total)?;
+                page
+            } else {
+                let mut url = base.clone();
+                if let Some(token) = &token {
+                    url.push_str(&format!("&continuationToken={}", http::encode(token)));
+                }
+                let response = match xbox_json(live_request(url, &session.xbl, "en-US")).await {
+                    Err(reason)
+                        if replayed
+                            && token.is_some()
+                            && !restarted
+                            && matches!(reason.as_str(), "HTTP 400" | "HTTP 404" | "HTTP 410") =>
+                    {
+                        resume.forget_from("history/").await?;
+                        restarted = true;
+                        continue 'retry;
+                    }
+                    result => result?,
+                };
+                let count = response["titles"]
+                    .as_array()
+                    .ok_or("sync.incomplete")?
+                    .len();
+                total += count;
+                let next = next_page(&response, &mut tokens, count, total)?;
+                let expected = response["pagingInfo"]["totalItems"]
+                    .as_u64()
+                    .or_else(|| response["pagingInfo"]["totalRecords"].as_u64());
+                let mut candidates = BTreeMap::new();
+                history_candidates(&response, &mut candidates)?;
+                let played = response["titles"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(history::game)
+                    .map(|mut game| {
+                        if !game["type"].is_string() {
+                            game["type"] = Value::Null;
+                        }
+                        game
+                    })
+                    .collect();
+                let page = HistoryPage {
+                    count,
+                    next,
+                    expected,
+                    candidates,
+                    played,
+                };
+                resume
+                    .put(
+                        &key,
+                        serde_json::to_value(&page).map_err(|_| "storage.failed")?,
+                    )
+                    .await?;
+                page
+            };
+            merge_candidates(&mut candidates, page.candidates)?;
+            played.extend(page.played);
+            token = page.next;
+            report(progress, "history", tokens.len() + 1, 0);
+            if token.is_none() {
+                return Ok((candidates, played));
+            }
+        }
+    }
+}
+
+async fn sync_orders(
+    session: &Session,
+    progress: &Callback<SyncProgress>,
+    resume: &crate::database::SyncResume,
+) -> Result<(BTreeMap<String, Candidate>, Vec<Value>), String> {
+    let mut restarted = false;
+    'retry: loop {
+        let mut candidates = BTreeMap::new();
+        let mut orders = Vec::new();
+        let mut pages = HashSet::new();
+        let mut url = ORDERS.to_owned();
+        let mut replayed = false;
+        loop {
+            if !pages.insert(url.clone()) || pages.len() > 100 {
+                return Err("sync.incomplete".into());
+            }
+            report(progress, "orders", pages.len(), 0);
+            let key = format!("orders/{}/{}", pages.len(), http::encode(&url));
+            let cached = resume
+                .get(&key)
+                .await?
+                .and_then(|page| serde_json::from_value::<OrderPage>(page).ok());
+            let page = if let Some(mut page) = cached {
+                replayed = true;
+                page.next = order_next(&json!(page.next))?;
+                page
+            } else {
+                let response =
+                    match xbox_json(store_request(HttpRequest::get(url.clone()), session)?).await {
+                        Err(reason)
+                            if replayed
+                                && url != ORDERS
+                                && !restarted
+                                && matches!(
+                                    reason.as_str(),
+                                    "HTTP 400" | "HTTP 404" | "HTTP 410"
+                                ) =>
+                        {
+                            resume.forget_from("orders/").await?;
+                            restarted = true;
+                            continue 'retry;
+                        }
+                        result => result?,
+                    };
+                let mut candidates = BTreeMap::new();
+                let next = order_candidates(&response, &mut candidates)?;
+                let orders = response["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(order_summary)
+                    .collect();
+                let page = OrderPage {
+                    next,
+                    candidates,
+                    orders,
+                };
+                resume
+                    .put(
+                        &key,
+                        serde_json::to_value(&page).map_err(|_| "storage.failed")?,
+                    )
+                    .await?;
+                page
+            };
+            merge_candidates(&mut candidates, page.candidates)?;
+            orders.extend(page.orders);
+            let Some(next) = page.next else {
+                return Ok((candidates, orders));
+            };
+            url = next;
+        }
+    }
+}
+
 pub(crate) async fn add_owned(
     session: &Session,
     grants: &mut Map<String, Value>,
     progress: &Callback<SyncProgress>,
+    resume: &crate::database::SyncResume,
 ) -> Result<(Vec<Value>, Vec<Value>), String> {
-    let mut candidates = BTreeMap::new();
-    let mut played = Vec::new();
-    report(progress, "history", 1, 0);
-    titles(&session.xuid, &session.xbl, "en-US", |response, next| {
-        history_candidates(response, &mut candidates)?;
-        played.extend(
-            response["titles"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(history::game),
-        );
-        report(progress, "history", next, 0);
-        Ok(())
-    })
-    .await?;
-    let mut orders = Vec::new();
-    let mut pages = HashSet::new();
-    let mut url = ORDERS.to_owned();
-    loop {
-        if !pages.insert(url.clone()) || pages.len() > 100 {
-            return Err("sync.incomplete".into());
-        }
-        report(progress, "orders", pages.len(), 0);
-        let response = xbox_json(store_request(HttpRequest::get(url), session)?).await?;
-        let next = order_candidates(&response, &mut candidates)?;
-        orders.extend(
-            response["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(order_summary),
-        );
-        let Some(next) = next else {
-            break;
-        };
-        url = next;
-    }
+    let (mut candidates, played) = sync_history(session, progress, resume).await?;
+    let (purchased, mut orders) = sync_orders(session, progress, resume).await?;
+    merge_candidates(&mut candidates, purchased)?;
 
     candidates.retain(|id, candidate| {
         if let Some(grant) = grants.get_mut(id) {
@@ -470,31 +653,56 @@ pub(crate) async fn add_owned(
     let count = candidates.len();
     for (index, (id, candidate)) in candidates.into_iter().enumerate() {
         report(progress, "verify", index, count);
-        if index > 0 {
-            timer(Duration::from_millis(250)).await;
-        }
-        let request = HttpRequest::get(format!("{PRODUCT_ACTIONS}{id}?locale=en-US"))
-            .header("x-ms-api-version", "1.0");
-        let response = xbox_json(store_request(request, session)?).await?;
-        let mut verified = Vec::new();
-        if candidate.skus.is_empty() {
-            if !product_owned(&response, None)? {
-                continue;
-            }
-        } else {
-            for sku in candidate.skus {
-                if product_owned(&response, Some(&sku))? {
-                    verified.push(sku);
-                }
-            }
-            if verified.is_empty() {
-                continue;
-            }
-        }
-        grants.insert(
-            id,
-            json!({"kind":"Game", "xbox360":candidate.xbox360, "skuIds":verified}),
+        let key = format!(
+            "verify/{id}/{}/{}",
+            candidate.xbox360,
+            candidate.skus.iter().cloned().collect::<Vec<_>>().join(",")
         );
+        let cached = resume
+            .get(&key)
+            .await?
+            .and_then(|value| {
+                value
+                    .get("verified")
+                    .cloned()
+                    .and_then(|value| serde_json::from_value::<Option<Vec<String>>>(value).ok())
+            })
+            .filter(|verified| match verified {
+                None => true,
+                Some(skus) if candidate.skus.is_empty() => skus.is_empty(),
+                Some(skus) => {
+                    !skus.is_empty() && skus.iter().all(|sku| candidate.skus.contains(sku))
+                }
+            });
+        let verified = if let Some(verified) = cached {
+            verified
+        } else {
+            if index > 0 {
+                timer(Duration::from_millis(250)).await;
+            }
+            let request = HttpRequest::get(format!("{PRODUCT_ACTIONS}{id}?locale=en-US"))
+                .header("x-ms-api-version", "1.0");
+            let response = xbox_json(store_request(request, session)?).await?;
+            let verified = if candidate.skus.is_empty() {
+                product_owned(&response, None)?.then(Vec::new)
+            } else {
+                let mut verified = Vec::new();
+                for sku in &candidate.skus {
+                    if product_owned(&response, Some(sku))? {
+                        verified.push(sku.clone());
+                    }
+                }
+                (!verified.is_empty()).then_some(verified)
+            };
+            resume.put(&key, json!({"verified": verified})).await?;
+            verified
+        };
+        if let Some(verified) = verified {
+            grants.insert(
+                id,
+                json!({"kind":"Game", "xbox360":candidate.xbox360, "skuIds":verified}),
+            );
+        }
     }
     orders.sort_by_key(|order| std::cmp::Reverse(order["orderDate"].as_i64()));
     Ok((played, orders))
@@ -503,3 +711,46 @@ pub(crate) async fn add_owned(
 #[cfg(test)]
 #[path = "../tests/unit/backcompat.rs"]
 mod tests;
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    #[test]
+    fn resumed_pages_keep_paging_checks_and_merge_candidates() {
+        let page = HistoryPage {
+            count: 2,
+            next: None,
+            expected: Some(3),
+            candidates: BTreeMap::new(),
+            played: Vec::new(),
+        };
+        let restored: HistoryPage =
+            serde_json::from_value(serde_json::to_value(page).unwrap()).unwrap();
+        let paging = json!({"continuationToken": restored.next, "pagingInfo": {"totalItems": restored.expected}});
+        assert!(next_page(&paging, &mut HashSet::new(), restored.count, 2).is_err());
+        assert!(order_next(&json!("https://example.com/?cursor=1")).is_err());
+
+        let mut candidates = BTreeMap::new();
+        let mut page = BTreeMap::new();
+        page.insert(
+            "BAAAAAAAAAA1".to_owned(),
+            Candidate {
+                xbox360: true,
+                skus: BTreeSet::new(),
+            },
+        );
+        merge_candidates(&mut candidates, page).unwrap();
+        let mut page = BTreeMap::new();
+        page.insert(
+            "BAAAAAAAAAA1".to_owned(),
+            Candidate {
+                xbox360: false,
+                skus: BTreeSet::from(["0001".to_owned()]),
+            },
+        );
+        merge_candidates(&mut candidates, page).unwrap();
+        assert!(candidates["BAAAAAAAAAA1"].xbox360);
+        assert!(candidates["BAAAAAAAAAA1"].skus.contains("0001"));
+    }
+}

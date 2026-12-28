@@ -86,3 +86,36 @@ test("a purchased deluxe SKU replaces its base game and keeps its play history",
   expect(data.games[0].minutes).toBe(123);
   expect(data.games[0].ach.cur).toBe(3);
 });
+
+test("unnamed owned games and add-ons use Store IDs as names", async () => {
+  const unnamed = [
+    { ...product(standard, ""), LocalizedProperties: [] },
+    { ...product(extra, "   "), ProductKind: "Durable", MarketProperties: [{
+      RelatedProducts: [{ RelationshipType: "addOnParent", RelatedProductId: standard }],
+    }] },
+  ];
+  const app = await open("./fixtures/AuthRace.tsx", {
+    network: {
+      ...auth, ...owned,
+      [collections]: { body: { items: [
+        { productKind: "Game", productId: standard, status: "Active" },
+        { productKind: "Durable", productId: extra, status: "Active" },
+      ] } },
+      [catalog]: request => ({ body: { Products: unnamed.filter(item => request.url.includes(item.ProductId)) } }),
+      [productActions]: { body: { productActions: [{ skuActionsBySkuId: { "0001": [{ actionType: "Install" }] } }] } },
+    },
+  });
+  await app.waitFor("ready");
+  await app.press("id:connect");
+  await app.waitFor("connected");
+  const data = JSON.parse(app.storage().testLibrary);
+  expect(data.games.length).toBe(1);
+  expect(data.games[0].productId).toBe(standard);
+  expect(data.games[0].name).toBe(standard);
+  expect(data.games[0].owned).toBe(true);
+  expect(data.extras.length).toBe(1);
+  expect(data.extras[0].productId).toBe(extra);
+  expect(data.extras[0].name).toBe(extra);
+  expect(data.extras[0].parentProductId).toBe(standard);
+  expect(data.extras[0].owned).toBe(true);
+});

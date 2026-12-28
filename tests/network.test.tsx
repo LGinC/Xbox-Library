@@ -59,8 +59,9 @@ test("device sign-in shows the code and can be canceled", async () => {
   expect(app.storage()["xbox.xbl"]).toBe(undefined);
 });
 
-test("collection paging includes history-only games and an incomplete refresh keeps the old library", async () => {
+test("collection paging preserves the library and resumes or restarts an expired cursor", async () => {
   let failSecondPage = false;
+  let expireCursor = false;
   const continuationToken = "fixture-next-page";
   const app = await open("../App.tsx", {
     width: 1000, height: 740, storage: { testLibrary: '{"settings":{"online":false}}' },
@@ -69,6 +70,10 @@ test("collection paging includes history-only games and an incomplete refresh ke
       [collections]: (request: StubRequest) => {
         if (!JSON.parse(request.body!).continuationToken) return { body: { items: [], continuationToken } };
         if (failSecondPage) return { status: 400 };
+        if (expireCursor) {
+          expireCursor = false;
+          return { status: 410 };
+        }
         return { body: { items: [{ productId, productKind: "Game", status: "Active" }] } };
       },
       [titleHistory]: { body: { titles: [{ titleId: "1", name: "Only played", devices: ["XboxOne"] }] } },
@@ -101,10 +106,92 @@ test("collection paging includes history-only games and an incomplete refresh ke
   expect(JSON.parse(app.storage().testLibrary).games).toEqual(games);
   await app.waitFor("id:retry-sync");
   expect(app.texts().some(text => text.includes("上次成功同步"))).toBe(true);
+  const beforeRetry = requests("collections.mp.microsoft.com").length;
   failSecondPage = false;
   await app.press("id:retry-sync");
   await app.waitUntil(() => !app.shows("id:retry-sync"));
   await app.waitUntil(() => JSON.parse(app.storage().testLibrary).activity.log.length === 2);
+  const resumed = requests("collections.mp.microsoft.com").slice(beforeRetry);
+  expect(resumed.map(request => JSON.parse(request.body!))).toEqual([{ ...body, continuationToken }]);
+
+  failSecondPage = true;
+  await app.press("id:settings");
+  await app.press("从 Xbox 刷新");
+  await app.waitUntil(() => app.texts().some(text => text.includes("HTTP 400")));
+  expect(JSON.parse(app.storage().testLibrary).games).toEqual(games);
+  const beforeExpiredRetry = requests("collections.mp.microsoft.com").length;
+  const historyRequests = () => requests("titlehub.xboxlive.com").filter(request =>
+    Object.entries(request.headers).some(([key, value]) => key.toLowerCase() === "accept-language" && value === "en-US"));
+  const historyBeforeRetry = historyRequests().length;
+  const ordersBeforeRetry = requests("purchase.mp.microsoft.com").length;
+  failSecondPage = false;
+  expireCursor = true;
+  await app.press("id:retry-sync");
+  await app.waitUntil(() => JSON.parse(app.storage().testLibrary).activity.log.length === 3);
+  const restarted = requests("collections.mp.microsoft.com").slice(beforeExpiredRetry);
+  expect(restarted.map(request => JSON.parse(request.body!))).toEqual([
+    { ...body, continuationToken }, body, { ...body, continuationToken },
+  ]);
+  expect(historyRequests().length).toBe(historyBeforeRetry + 1);
+  expect(requests("purchase.mp.microsoft.com").length).toBe(ordersBeforeRetry + 1);
+});
+
+test("a failed bundle batch resumes without reloading successful products", async () => {
+  const bundle = "9NBLGGH4BUND";
+  const children = Array.from({ length: 21 }, (_, index) => `9NBLGGH4C${String(index).padStart(3, "0")}`);
+  const products = [game, {
+    ProductId: bundle, ProductKind: "Game", LocalizedProperties: [{ ProductTitle: "Bundle" }],
+    DisplaySkuAvailabilities: [{ Sku: { SkuId: "0001", Properties: {
+      BundledSkus: children.map(BigId => ({ BigId })),
+    } } }],
+  }, ...children.map((id, index) => ({
+    ProductId: id, ProductKind: "Game", LocalizedProperties: [{ ProductTitle: `Child ${index}` }],
+    DisplaySkuAvailabilities: [{ Sku: { Properties: { Packages: [
+      { PlatformDependencies: [{ PlatformName: "Windows.Xbox" }] },
+    ] } } }],
+  }))];
+  let includeBundle = false;
+  let failLastBatch = false;
+  const app = await open("../App.tsx", {
+    width: 1000, height: 740, storage: { testLibrary: '{"settings":{"online":false}}' },
+    network: {
+      ...auth, ...owned,
+      [collections]: () => ({ body: { items: [
+        { productId, productKind: "Game", status: "Active" },
+        ...(includeBundle ? [{ productId: bundle, productKind: "Game", status: "Active" }] : []),
+      ] } }),
+      [catalog]: (request: StubRequest) => {
+        if (failLastBatch && request.url.includes(children[20])) return { status: 400 };
+        return { body: { Products: products.filter(item => request.url.includes(item.ProductId)) } };
+      },
+    },
+  });
+  await app.press("连接 Xbox");
+  await app.waitFor("极限竞速");
+  await app.waitUntil(() => !app.shows("id:sync-progress"));
+  const games = JSON.parse(app.storage().testLibrary).games;
+  includeBundle = true;
+  failLastBatch = true;
+  await app.press("id:settings");
+  await app.press("从 Xbox 刷新");
+  await app.waitUntil(() => app.texts().some(text => text.includes("HTTP 400")));
+  expect(JSON.parse(app.storage().testLibrary).games).toEqual(games);
+  const catalogRequests = () => app.requests().filter(request =>
+    request.url.includes("displaycatalog.mp.microsoft.com") && request.url.includes("languages=en-us"));
+  const firstBatch = catalogRequests().find(request => request.url.includes(children[0]));
+  expect(!!firstBatch).toBe(true);
+  expect(children.slice(0, 20).every(id => firstBatch!.url.includes(id))).toBe(true);
+  expect(catalogRequests().some(request => request.url.includes(children[20]))).toBe(true);
+  const beforeRetry = catalogRequests().length;
+  await app.waitFor("id:retry-sync");
+  failLastBatch = false;
+  await app.press("id:retry-sync");
+  await app.waitUntil(() => !app.shows("id:retry-sync"));
+  await app.waitUntil(() => JSON.parse(app.storage().testLibrary).activity.log.length === 2);
+  const resumed = catalogRequests().slice(beforeRetry);
+  expect(resumed.some(request => request.url.includes(children[20]))).toBe(true);
+  expect(resumed.some(request => request.url.includes(bundle))).toBe(false);
+  expect(resumed.some(request => children.slice(0, 20).some(id => request.url.includes(id)))).toBe(false);
 });
 
 test("an unknown Store ID is retried alone and never removes a previously imported game", async () => {
