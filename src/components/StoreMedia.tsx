@@ -8,7 +8,7 @@ import { fmtPct, fmtRatio } from "../core/i18n.js";
 import { firstAvailableUrl, storeImage as sized } from "../core/urls";
 import { loadTrailerCaptions, trailerCaptionText, type TrailerCue } from "../services/trailer-captions";
 import { attempt } from "../store";
-import { Action, Caption, Choice, compact, Heading, Icon, ink } from "../ui/controls";
+import { Action, Caption, Choice, compact, Heading, Icon, ink, StoreImage } from "../ui/controls";
 
 const availableWidth = () => windowSize().width - 2 * Math.max(8, safeArea().left, safeArea().right);
 const viewerWidth = () => Math.min(1600, availableWidth());
@@ -25,7 +25,7 @@ const viewerHeight = (bars: number, width = viewerWidth()) => Math.max(0, Math.m
 
 export function ImageViewer(p: { kind: "cover" | "screenshot"; urls: string[]; initial: number; label: (i: number) => string; close: () => void }) {
   const current = signal(p.initial);
-  const source = signal(p.urls[p.initial] ?? "");
+  const source = signal(sized(p.urls[p.initial] ?? ""));
   const resolution = signal("");
   const zoom = signal(1);
   const maxZoom = 4;
@@ -42,7 +42,7 @@ export function ImageViewer(p: { kind: "cover" | "screenshot"; urls: string[]; i
   function select(index: number) {
     zoomTo(1);
     resolution.set("");
-    source.set(p.urls[index] ?? "");
+    source.set(sized(p.urls[index] ?? ""));
     current.set(index);
   }
   function failed() {
@@ -84,9 +84,9 @@ export function ImageViewer(p: { kind: "cover" | "screenshot"; urls: string[]; i
                 if (e.cancelled || !canSwipe() || Math.abs(x) < 50 || Math.abs(x) <= Math.abs(y)) return;
                 if ((x < 0) !== (locale() === "ar")) next(); else previous();
               } : undefined}>
-            {!resolution() && <Image testID={id("preview")} src={sized(p.urls[current()], 400)}
+            {!resolution() && <StoreImage testID={id("preview")} src={sized(p.urls[current()], 400)}
               class="absolute inset-0 w-full h-full" style={{ objectFit: "contain" }} />}
-            {!!source() && <Image testID={id("full")} src={source()} accessibilityLabel={label()}
+            {!!source() && <StoreImage testID={id("full")} src={source()} accessibilityLabel={label()}
               class="w-full h-full" style={{ objectFit: "contain" }} onError={failed}
               onLoad={e => resolution.set(e.size.width + " × " + e.size.height)} />}
           </View>
@@ -163,7 +163,7 @@ function Gallery(p: { urls: string[] }) {
           class="rounded-md overflow-hidden bg-muted items-center justify-center hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
           style={thumbSize()} onPress={() => current.set(i)}>
         <Caption text={label(i)} />
-        <Image src={sized(url, 400)} class="absolute inset-0 w-full h-full" style={{ objectFit: "cover" }} />
+        <StoreImage src={sized(url, 400)} class="absolute inset-0 w-full h-full" style={{ objectFit: "cover" }} />
       </Button>)}
     </Scroll>
     {current() >= 0 && <ImageViewer kind="screenshot" urls={p.urls} initial={current()} label={label} close={() => current.set(-1)} />}
@@ -242,10 +242,10 @@ function TrailerPreview(p: { item: Trailer; index: number; fallback?: string; vi
   const failed = signal(false);
   const poster = () => failed() ? undefined : p.item.poster;
   return <View class="absolute inset-0" style={{ pointerEvents: "none" }}>
-    {poster() ? <Image testID={"trailer-poster-" + p.index} class="w-full h-full" src={sized(poster()!, 400)}
+    {poster() ? <StoreImage testID={"trailer-poster-" + p.index} class="w-full h-full" src={sized(poster()!, 400)}
       style={{ objectFit: "cover" }} onError={() => failed.set(true)} /> :
       <View class="w-full h-full">
-        {!!p.fallback && <Image testID={"trailer-fallback-" + p.index} class="w-full h-full"
+        {!!p.fallback && <StoreImage testID={"trailer-fallback-" + p.index} class="w-full h-full"
           src={sized(p.fallback, 400)} style={{ objectFit: "cover" }} />}
         {p.visible && isPlayable(p.item.url) && /\.m3u8$/i.test(p.item.url.split("?")[0]) &&
           <FirstFrame url={p.item.url} index={p.index} cache={p.cache} />}

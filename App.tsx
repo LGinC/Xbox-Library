@@ -5,11 +5,11 @@ import { hasGames, ready, page, state } from "./src/core/state";
 import { animateAccent, edge } from "./src/ui/accent";
 import { Action, Caption, primary, Icon, ink, muted, pad, Sheet, wide } from "./src/ui/controls";
 import { Connect, Manual, Welcome } from "./src/pages/Import";
-import { busy, close, connect, dialog, error, progress, selected, show, start, status, stopScores, switchPage, syncFailure, undo, unhide, upcoming } from "./src/store";
+import { busy, close, connect, dialog, error, preview, progress, selected, show, start, status, stopScores, switchPage, syncFailure, undo, unhide } from "./src/store";
 import icon from "./assets/icon.webp";
 import { Library } from "./src/pages/Library";
 import { Orders } from "./src/pages/Orders";
-import { Details, GameMenu, UpcomingDetails } from "./src/pages/Details";
+import { CatalogDetails, Details, GameMenu } from "./src/pages/Details";
 import { Filters, Pick, Settings } from "./src/pages/Panels";
 import { Stats } from "./src/pages/Stats";
 import { UpdateNotice, Updates } from "./src/components/Updates";
@@ -47,7 +47,7 @@ function Header() {
 
 function Content() {
   const empty = () => !hasGames();
-  const isDetails = () => dialog() === "details" || dialog() === "upcoming";
+  const isDetails = () => dialog() === "details" || dialog() === "preview";
   const statistics = computed(() => page() === "stats");
   const showStatus = computed(() => !!(status() || error() || undo()));
   const showProgress = computed(() => progress() != null);
@@ -56,15 +56,12 @@ function Content() {
     r: () => { if (!dialog() && hasGames()) show("pick"); },
     s: () => { if (!dialog()) switchPage(page() === "stats" ? state().libraryView : "stats"); },
   }, { when: "notEditing" });
-  const titles: Record<string, TranslationKey> = { xbox: "setup.connect", add: "importTitle", settings: "menu.settings", updates: "update.title", filters: "chooseFilter", details: "app.details", upcoming: "app.details", gameMenu: "library.more", pick: "pick.title" };
+  const titles: Record<string, TranslationKey> = { xbox: "setup.connect", add: "importTitle", settings: "menu.settings", updates: "update.title", filters: "chooseFilter", details: "app.details", preview: "app.details", gameMenu: "library.more", pick: "pick.title" };
   return <View class="flex-1">
     <Header />
     {libraryPage() && empty() && <Welcome />}
     <View class={libraryPage() && !empty() ? "flex-1" : "hidden"}><Library input={el => search = el} /></View>
-    <View class={statistics() && empty() ? "flex-1 justify-center items-center gap-4" : "hidden"}>
-      <Caption text={t("noGames")} /><Action label={t("importTitle")} tap={() => switchPage("all")} primary />
-    </View>
-    {statistics() && !empty() && <Stats />}
+    {statistics() && <Stats />}
     {page() === "orders" && <Orders input={el => orderSearch = el} />}
     <UpdateNotice />
     {showStatus() && <View class="flex-row gap-3 items-center px-6 min-h-12 bg-muted">
@@ -86,7 +83,7 @@ function Content() {
       {dialog() === "add" && <Manual />}
       {dialog() === "xbox" && <Connect />}
       {dialog() === "details" && !!selected() && <Details />}
-      {dialog() === "upcoming" && upcoming() && <UpcomingDetails game={upcoming()!} />}
+      {dialog() === "preview" && preview() && <CatalogDetails game={preview()!} />}
       {dialog() === "gameMenu" && !!selected() && <GameMenu />}
       {dialog() === "pick" && <Pick />}
       {dialog() === "filters" && <Filters />}

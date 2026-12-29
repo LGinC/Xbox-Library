@@ -1,11 +1,11 @@
-import { computed, Image, openUrl, signal, Text, token, View } from "nsh";
+import { computed, openUrl, signal, Text, token, View } from "nsh";
 import { fmtH, HU, nf } from "../core/i18n.js";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { sameData, state, type Game } from "../core/state";
 import { storeImage, XBOX_STORE } from "../core/urls";
 import { attempt, languages } from "../store";
-import { Action, muted, primary } from "../ui/controls";
+import { Action, muted, primary, StoreImage } from "../ui/controls";
 
 export const hours = (v?: number | null) => v == null ? "—" : fmtH(v) + " " + HU();
 
@@ -34,7 +34,7 @@ export function Cover(p: { game: Game; width?: number; height: number; fit?: "co
   const title = () => p.game.title;
   const image = computed(() => {
     const url = p.game.image;
-    return url && p.width && p.width <= 64 ? storeImage(url, 160) : url;
+    return url ? storeImage(url, p.width && p.width <= 64 ? 160 : undefined) : url;
   });
   const palette = [token("cover-1"), token("cover-2"), token("cover-3"), token("cover-4"), token("cover-5")];
   return <View class="items-center justify-center overflow-hidden rounded-md"
@@ -42,7 +42,7 @@ export function Cover(p: { game: Game; width?: number; height: number; fit?: "co
     <Text class="font-bold text-foreground/80" style={{ fontSize: p.height > 80 ? 30 : 16 }}>
       {title().split(/\s+/).slice(0, 2).map((s: string) => Array.from(s)[0]).join("").toUpperCase()}
     </Text>
-    {image() && <Image class="absolute inset-0 w-full h-full" style={{ objectFit: p.fit ?? "cover" }} src={image()!} />}
+    {image() && <StoreImage class="absolute inset-0 w-full h-full" style={{ objectFit: p.fit ?? "cover" }} src={image()!} />}
   </View>;
 }
 

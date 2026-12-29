@@ -325,7 +325,7 @@ test("large screens open the original screenshot and retry it after both sizes f
   });
   await app.press("id:game-" + id);
   await app.waitFor("id:screenshot-0");
-  const original = "https://store-images.s-microsoft.com/first";
+  const original = "https://store-images.*/first";
   await app.failImages(original + "?w=1920");
   await app.press("id:screenshot-0");
   await app.waitFor("id:screenshot-full");
@@ -456,7 +456,7 @@ test("trailer quality defaults to the best bitrate, copies only the selected CDN
   expect(app.requests().filter(r => r.url === stream).length).toBe(1);
 });
 
-test("trailers load local captions by default and let viewers turn them off or restore the original audio", async () => {
+test("trailers default to original audio and let viewers select audio descriptions without changing captions", async () => {
   const chinese = new URL("cn.vtt", trailer).href;
   const english = new URL("en.vtt", trailer).href;
   const vtt = (line: string) => "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n" + line;
@@ -479,7 +479,7 @@ test("trailers load local captions by default and let viewers turn them off or r
   await app.waitFor("id:trailer-cc");
   await app.waitUntil(() => app.accessibility("id:trailer-cc-toggle")?.selected === true);
   expect(app.enabled("id:trailer-cc-toggle")).toBe(true);
-  expect(app.texts().some(text => text.startsWith("画面描述音轨"))).toBe(true);
+  expect(app.texts()).toContain("原声音轨");
   expect(app.requests().filter(request => request.url === chinese).length).toBe(1);
   expect(app.requests().some(request => request.url === english)).toBe(false);
   await app.press("id:trailer-cc");
@@ -488,9 +488,16 @@ test("trailers load local captions by default and let viewers turn them off or r
   await app.press("id:trailer-cc-toggle");
   expect(app.accessibility("id:trailer-cc-toggle")?.selected).toBe(false);
   await app.press("id:trailer-audio");
-  await app.press("原声音轨");
+  const description = app.texts().find(text => text.startsWith("画面描述音轨"));
+  expect(description).toBeDefined();
+  await app.press(description!);
+  await app.waitUntil(() => app.texts().includes(description!));
   await app.waitFor("id:trailer-video");
-  expect(app.texts()).toContain("原声音轨");
+  expect(app.accessibility("id:trailer-cc-toggle")?.selected).toBe(false);
+  await app.press("id:trailer-audio");
+  await app.press("原声音轨");
+  await app.waitUntil(() => app.texts().includes("原声音轨"));
+  await app.waitFor("id:trailer-video");
   expect(app.accessibility("id:trailer-cc-toggle")?.selected).toBe(false);
   expect(app.requests().filter(request => request.url === chinese).length).toBe(1);
   await app.press("id:trailer-fullscreen");
@@ -809,7 +816,7 @@ test("a failed poster falls back to a screenshot while a separate video track lo
   });
   await app.press("id:game-" + id);
   await app.waitFor("id:trailer-poster-0");
-  await app.failImages(poster + "?w=400");
+  await app.failImages("https://store-images.*/preview.jpg?w=400");
   await app.waitFor("id:trailer-fallback-0");
   expect(app.requests().some(r => r.url === stream)).toBe(false);
   await app.waitFor("id:trailer-frame-0");
@@ -911,10 +918,10 @@ test("media can retry on mobile without blocking the rest of the game details", 
     expect(box.width > 0 && box.x >= 0 && box.x + box.width <= 361).toBe(true);
     expect(box.y >= 34 && box.y + box.height <= 693).toBe(true);
   }
-  await app.failImages("https://store-images.s-microsoft.com/first");
+  await app.failImages("https://store-images.*/first");
   await app.press("id:screenshot-previous");
   await app.waitFor("id:screenshot-full");
-  await app.failImages("https://store-images.s-microsoft.com/first?w=1280");
+  await app.failImages("https://store-images.*/first?w=1280");
   await app.waitFor("id:screenshot-retry");
   expect(app.shows("id:screenshot-preview")).toBe(true);
   await app.press("id:screenshot-next");

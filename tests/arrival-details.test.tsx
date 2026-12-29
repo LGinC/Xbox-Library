@@ -11,7 +11,8 @@ const productUrl = "POST https://emerald.xboxservices.com/xboxcomfd/products*";
 const storage = { testLibrary: JSON.stringify({
   lang: "en", settings: { online: true }, games: [{ id: "owned", name: "Owned Game", source: "manual", owned: true }],
   mc: { owned: { status: "ok", genres: [], ts: start } }, hltb: { owned: { status: "ok", ts: start } },
-}) };
+}), "gamepass.leaving.US.en-US.v1": JSON.stringify({ console: [], pc: [], exitDates: {}, plans: {}, titles: {},
+  detailsFailed: false, checkedAt: start }) };
 const products = { productSummaries: [
   { productId: firstId, title: "Upcoming Port", releaseDate: "2023-01-01T00:00:00Z", availableOn: ["XboxSeriesX", "PC"],
     passMetadataByPassProductId: { CFQ7TTC0KHS0: { entryDateUTC: "2027-01-03T12:00:00Z" },
@@ -47,7 +48,7 @@ test("public upcoming details show store media without adding the game to the li
   await app.waitFor("id:arrival-open-" + firstId);
   await app.press("id:arrival-open-" + firstId);
   await app.waitFor("id:game-description");
-  expect(app.shows("id:upcoming-details")).toBe(true);
+  expect(app.shows("id:catalog-details")).toBe(true);
   expect(app.shows("The first upcoming game description.")).toBe(true);
   expect(app.shows("id:screenshot-0")).toBe(true);
   expect(app.shows("id:play-trailer-0")).toBe(true);
@@ -63,12 +64,12 @@ test("public upcoming details show store media without adding the game to the li
   }
   expect(app.shows("Metacritic")).toBe(false);
   expect(app.shows("HowLongToBeat")).toBe(false);
-  const panel = app.layout("id:upcoming-details")!;
+  const panel = app.layout("id:catalog-details")!;
   expect(panel.width > 0 && panel.x >= 0 && panel.x + panel.width <= 360).toBe(true);
   await app.press("label:" + english["app.xboxStore"]);
   expect(app.openedUrls()).toContain("https://www.microsoft.com/store/productId/" + firstId);
   await app.press("id:close");
-  expect(app.shows("id:upcoming-details")).toBe(false);
+  expect(app.shows("id:catalog-details")).toBe(false);
   expect(app.shows("id:arrival-open-" + firstId)).toBe(true);
   expect(app.requests().some(request => /metacritic\.com|howlongtobeat\.com|purchase\.mp\.microsoft\.com/.test(request.url))).toBe(false);
   expect(JSON.parse(app.storage().testLibrary).games.map((game: { id: string }) => game.id)).toEqual(["owned"]);

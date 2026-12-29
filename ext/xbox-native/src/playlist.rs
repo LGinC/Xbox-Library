@@ -114,17 +114,18 @@ fn audio<'a>(
     tracks: &'a [TrailerRendition],
     selection: Selection<'_>,
 ) -> Option<&'a TrailerRendition> {
+    let regular = || tracks.iter().filter(|track| !track.description);
     tracks
         .iter()
         .find(|track| track.id == selection.audio)
         .or_else(|| {
-            tracks
-                .iter()
+            regular()
                 .filter_map(|track| Some((priority(track, selection.locale)?, track)))
                 .min_by_key(|(rank, _)| *rank)
                 .map(|(_, track)| track)
         })
-        .or_else(|| tracks.iter().find(|track| track.original))
+        .or_else(|| regular().find(|track| track.original))
+        .or_else(|| regular().next())
         .or_else(|| tracks.first())
 }
 

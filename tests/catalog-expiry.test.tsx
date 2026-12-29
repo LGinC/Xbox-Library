@@ -23,7 +23,7 @@ function leaving(exitAt?: number) {
   return JSON.stringify({ console: [productId], pc: [productId],
     exitDates: exitAt == null ? {} : { [productId]: exitAt },
     plans: { [productId]: { console: ["Game Pass Ultimate"], pc: ["PC Game Pass"] } },
-    detailsFailed: false, checkedAt: start });
+    titles: { [productId]: "Pass Game" }, detailsFailed: false, checkedAt: start });
 }
 
 test("leaving cache is reused, manual refresh bypasses it, and a past departure does not loop", async () => {
@@ -44,7 +44,7 @@ test("leaving cache is reused, manual refresh bypasses it, and a past departure 
     } });
   app.clock!.pause();
   await app.press("id:stats");
-  await app.waitFor("id:leaving-subscribed");
+  await app.waitFor("id:leaving-" + productId);
   expect(requests).toBe(0);
 
   app.clock!.setSystemTime(start + 1);
@@ -56,10 +56,10 @@ test("leaving cache is reused, manual refresh bypasses it, and a past departure 
   const lastDeadline = Math.max(exitAt, displayedDeadline);
   await app.clock!.fastForward(firstDeadline - start - 1);
   await app.waitUntil(() => requests === 4);
-  await app.waitFor("id:leaving-subscribed");
+  await app.waitFor("id:leaving-" + productId);
   await app.clock!.fastForward(lastDeadline - firstDeadline);
   await app.waitUntil(() => requests === 6);
-  await app.waitFor("id:leaving-subscribed");
+  await app.waitFor("id:leaving-" + productId);
   await app.clock!.runFor(3 * 60_000);
   expect(requests).toBe(6);
 });
@@ -80,7 +80,7 @@ test("a five-day expiry refreshes an open page once and resumes after a failed r
     } });
   app.clock!.pause();
   await app.press("id:stats");
-  await app.waitFor("id:leaving-subscribed");
+  await app.waitFor("id:leaving-" + productId);
   expect(requests).toBe(0);
 
   await app.clock!.fastForward(5 * day);
@@ -92,7 +92,26 @@ test("a five-day expiry refreshes an open page once and resumes after a failed r
   await app.setLifecycle("background");
   fail = false;
   await app.setLifecycle("active");
-  await app.waitFor("id:leaving-subscribed");
+  await app.waitFor("id:leaving-" + productId);
   await app.waitUntil(() => JSON.parse(app.storage()[leavingKey]).checkedAt > start);
   expect(requests).toBe(4);
+});
+
+test("legacy leaving caches without titles are refreshed even before five days", async () => {
+  let requests = 0;
+  const legacy = JSON.stringify({ console: [productId], pc: [], exitDates: {}, plans: {}, detailsFailed: false, checkedAt: start });
+  const app = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start },
+    storage: { testLibrary: library, [arrivalsKey]: arrivals, [leavingKey]: legacy }, network: {
+      [catalogUrl]: (request: { url: string }) => {
+        const feed = request.url.includes(consoleFeed) ? consoleFeed : pcFeed;
+        requests++;
+        return { body: [{ siglId: feed }, { id: productId }] };
+      },
+      [productUrl]: { body: { productSummaries: [{ productId, title: "Refreshed Title", availableOn: ["PC"],
+        passMetadataByPassProductId: {} }] } },
+    } });
+  await app.press("id:stats");
+  await app.waitFor("id:leaving-" + productId);
+  await app.waitUntil(() => JSON.parse(app.storage()[leavingKey]).titles?.[productId] === "Refreshed Title");
+  expect(requests).toBe(2);
 });

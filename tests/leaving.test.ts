@@ -1,6 +1,7 @@
 import { afterEach, expect, open, test } from "nsh/test";
+import english from "../locales/en.json";
 import {
-  catalogIds, departureDay, exitDatesFromProducts, leavingCatalog, leavingMatches, leavingRemaining,
+  catalogIds, completionRemaining, departureDay, exitDatesFromProducts, leavingCatalog, leavingMatches, leavingRemaining,
 } from "../src/services/leaving";
 import type { Game } from "../src/core/state";
 
@@ -50,23 +51,47 @@ test("departure day and remaining time switch from days to hours", () => {
   expect(leavingRemaining(exitAt, new Date(2027, 0, 1, 0, 0).getTime())).toEqual({ kind: "expired", value: 0 });
 });
 
-test("matches only unfinished Game Pass games without a permanent license", () => {
-  const finished: Game["mark"] = JSON.parse('{"status":"finished"}');
+test("matches every catalog product once and prefers exact library IDs over a single base ID", () => {
+  const first = "9NBFGKQLMV33", second = "9NFZHXPSB473", third = "9NQPJ4M6SMDF";
+  const fourth = "9P54Q8W3TF4W", unknown = "9N5NPMGBPCCR";
   const library = [
-    game("both", { productId: "9nbfgkqlmv33" }),
-    game("base", { productId: "9OTHEREDITION", baseProductIds: ["9NFZHXPSB473"] }),
-    game("ambiguous", { baseProductIds: ["9NFZHXPSB473", "9NBFGKQLMV33"] }),
-    game("owned", { productId: "9NBFGKQLMV33", owned: true }),
-    game("finished", { productId: "9NBFGKQLMV33", mark: finished }),
-    game("notpass", { productId: "9NBFGKQLMV33", gamePass: false }),
+    game("fallback", { baseProductIds: [first] }),
+    game("owned", { productId: first.toLowerCase(), owned: true }),
+    game("finished", { baseProductIds: [second], mark: { status: "finished" } }),
+    game("unplayed", { productId: third, played: false }),
+    game("notpass", { productId: fourth, gamePass: false }),
+    game("ambiguous", { baseProductIds: [unknown, second] }),
   ];
   const results = leavingMatches(library, {
-    console: ["9NBFGKQLMV33"], pc: ["9NBFGKQLMV33", "9NFZHXPSB473"],
-    exitDates: { "9NBFGKQLMV33": exitAt }, checkedAt: 1,
+    console: [first, third, fourth, unknown], pc: [first, second, first],
+    titles: { [first]: "Catalog Title", [second]: "Base Title", [third]: "Third", [fourth]: "Fourth", [unknown]: "Public Game" },
+    exitDates: { [first]: exitAt }, checkedAt: 1,
   });
-  expect(results.map(item => [item.game.id, item.console, item.pc, item.base, item.exitAt])).toEqual([
-    ["both", true, true, false, exitAt], ["base", false, true, true, undefined],
-  ]);
+  expect(results.length).toBe(5);
+  const item = (id: string) => results.find(result => result.id === id)!;
+  expect([item(first).game?.id, item(first).title, item(first).console, item(first).pc, item(first).base, item(first).exitAt])
+    .toEqual(["owned", "owned", true, true, false, exitAt]);
+  expect([item(second).game?.id, item(second).base, item(second).console, item(second).pc]).toEqual(["finished", true, false, true]);
+  expect(item(third).game?.id).toBe("unplayed");
+  expect(item(fourth).game?.id).toBe("notpass");
+  expect([item(unknown).game, item(unknown).title]).toEqual([undefined, "Public Game"]);
+});
+
+test("completion estimate requires valid playtime and main-story hours unless explicitly finished", () => {
+  expect(completionRemaining(game("g", { minutes: 150, length: { status: "ok", main: 10 } }))).toBe(7.5);
+  expect(completionRemaining(game("g", { minutes: 0, length: { status: "ok", main: 10 } }))).toBe(10);
+  expect(completionRemaining(game("g", { minutes: 900, length: { status: "ok", main: 10 } }))).toBe(0);
+  expect(completionRemaining(game("g", { mark: { status: "finished" } }))).toBe(0);
+  expect(completionRemaining(undefined)).toBe(undefined);
+  for (const values of [
+    { length: { status: "ok", main: 10 } },
+    { minutes: -1, length: { status: "ok", main: 10 } },
+    { minutes: NaN, length: { status: "ok", main: 10 } },
+    { minutes: Infinity, length: { status: "ok", main: 10 } },
+    { minutes: 0, length: { status: "ok", main: 0 } },
+    { minutes: 0, length: { status: "ok", main: Infinity } },
+    { minutes: 0, length: { status: "error", main: 10 } },
+  ]) expect(completionRemaining(game("g", values))).toBe(undefined);
 });
 
 test("catalog requests are anonymous and partial outages stay visible", async () => {
@@ -129,9 +154,8 @@ test("statistics show departure date, days and hours before departure", async ()
     },
   });
   await app.press("id:stats");
-  await app.waitFor("id:leaving-subscribed");
-  expect(app.shows("id:leaving-owned")).toBe(false);
-  expect(app.shows("A platform catalog could not be loaded; results are incomplete.")).toBe(true);
+  await app.waitFor("id:leaving-9NBFGKQLMV33");
+  expect(app.shows(english["leaving.partial"])).toBe(true);
   expect(app.shows("Estimated departure: Dec 31, 2026")).toBe(true);
   expect(app.shows("2 days left")).toBe(true);
   app.clock!.setSystemTime(new Date(2026, 11, 31, 12, 0).getTime());
@@ -178,7 +202,7 @@ test("failed catalog lookups can be retried", async () => {
   await app.press("id:stats");
   await app.waitFor("Could not load the catalogs. Check your connection and retry.");
   await app.press("id:leaving-refresh");
-  await app.waitFor("id:leaving-subscribed");
+  await app.waitFor("id:leaving-9NBFGKQLMV33");
   expect(requests).toBe(4);
 });
 
@@ -190,10 +214,10 @@ test("leaving cards show platform minimum plans and cached MC scores on narrow s
     gamePass: true, owned: false, productId: "9NFZHXPSB473" };
   const active = { entryDateUTC: "2026-01-01T00:00:00Z", exitDateUTC: "2027-01-01T10:00:00Z" };
   const products = { productSummaries: [
-    { productId: subscribed.productId, availableOn: ["XboxOne", "PC"], passMetadataByPassProductId: {
+    { productId: subscribed.productId, title: "Catalog Game", availableOn: ["XboxOne", "PC"], passMetadataByPassProductId: {
       CFQ7TTC0P85B: active, CFQ7TTC0KHS0: active, CFQ7TTC0KGQ8: active,
     } },
-    { productId: unscored.productId, availableOn: ["PC"], passMetadataByPassProductId: {} },
+    { productId: unscored.productId, title: "Unknown Plan Game", availableOn: ["PC"], passMetadataByPassProductId: {} },
   ] };
   let failDetails = false;
   const app = await open("../App.tsx", { platform: "android", width: 360, height: 800, reducedMotion: true,
@@ -210,23 +234,23 @@ test("leaving cards show platform minimum plans and cached MC scores on narrow s
       [productUrl]: () => failDetails ? { status: 503 } : { body: products },
     } });
   await app.press("id:stats");
-  await app.waitFor("id:leaving-subscribed");
-  await app.waitFor("id:leaving-unscored");
+  await app.waitFor("id:leaving-9NBFGKQLMV33");
+  await app.waitFor("id:leaving-9NFZHXPSB473");
   expect(app.shows("Xbox · Minimum plan: Game Pass Premium")).toBe(true);
   expect(app.shows("PC · Minimum plan: Game Pass Premium / PC Game Pass")).toBe(true);
-  expect(app.shows("PC · Minimum plan: Not confirmed")).toBe(true);
+  expect(app.shows("PC · Minimum plan: -")).toBe(true);
   const text = app.texts().join(" ");
   expect(text).toContain("MC 88");
-  expect(text).toContain("MC —");
-  for (const id of ["leaving-subscribed", "leaving-mc-subscribed", "leaving-plan-xbox-subscribed",
-    "leaving-plan-pc-subscribed", "leaving-unscored"]) {
+  expect(text).toContain("MC -");
+  for (const id of ["leaving-9NBFGKQLMV33", "leaving-mc-9NBFGKQLMV33", "leaving-plan-xbox-9NBFGKQLMV33",
+    "leaving-plan-pc-9NBFGKQLMV33", "leaving-9NFZHXPSB473"]) {
     const row = app.layout("id:" + id)!;
     expect(row.x >= 0 && row.x + row.width <= 360).toBe(true);
   }
   expect(app.requests().some(request => request.url.includes("backend.metacritic.com"))).toBe(false);
   failDetails = true;
   await app.press("id:leaving-refresh");
-  await app.waitFor("A platform catalog could not be loaded; results are incomplete.");
-  expect(app.shows("Xbox · Minimum plan: Not confirmed")).toBe(true);
+  await app.waitFor(english["leaving.partial"]);
+  expect(app.shows("Xbox · Minimum plan: -")).toBe(true);
   expect(app.texts().join(" ")).toContain("MC 88");
 });

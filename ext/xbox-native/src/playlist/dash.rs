@@ -402,12 +402,23 @@ mod tests {
       <Representation bandwidth="256" id="CC zh-hans"><BaseURL>captions.vtt?x=1</BaseURL></Representation>
       <Label>CC zh-hans</Label><Accessibility value="caption"/>
     </AdaptationSet></Period>"#);
-        let manifest = super::parse(
+        let default = super::parse(
             &base,
             &text,
             Selection {
                 locale: "zh-CN",
                 audio: "",
+            },
+        );
+        assert_eq!(default.selected_audio.as_deref(), Some("original"));
+        let default_source = default.variants[0].manifest.as_deref().unwrap();
+        assert!(default_source.contains("[Original]") && !default_source.contains("zh-audio.mp4"));
+        let manifest = super::parse(
+            &base,
+            &text,
+            Selection {
+                locale: "zh-CN",
+                audio: "ad:zh-hans",
             },
         );
         assert_eq!(manifest.selected_audio.as_deref(), Some("ad:zh-hans"));

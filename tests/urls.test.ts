@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "nsh/test";
-import { firstAvailableUrl } from "../src/core/urls";
+import { alternateStoreImage, firstAvailableUrl, storeImage } from "../src/core/urls";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -37,4 +37,23 @@ test("URL probing stops when the caller cancels", async () => {
   expect(requests).toBe(1);
   expect(await firstAvailableUrl(["https://first.example/"], controller.signal)).toBe(undefined);
   expect(requests).toBe(1);
+});
+
+test("store images use the alternate Microsoft host and keep an explicit size query", () => {
+  expect(storeImage("https://store-images.s-microsoft.com/image/a.png", 400))
+    .toBe("https://store-images.microsoft.com/image/a.png?w=400");
+  expect(storeImage("https://store-images.microsoft.com/image/a.png"))
+    .toBe("https://store-images.microsoft.com/image/a.png");
+  expect(storeImage("https://store-images.s-microsoft.com/image/a.png?q=90&w=480", 400))
+    .toBe("https://store-images.microsoft.com/image/a.png?q=90&w=480");
+  expect(storeImage("https://images-eds-ssl.xboxlive.com/image?url=abc", 160))
+    .toBe("https://images-eds-ssl.xboxlive.com/image?url=abc");
+});
+
+test("store image alternates swap only the Microsoft image host", () => {
+  expect(alternateStoreImage("https://store-images.microsoft.com/image/a.png?w=400"))
+    .toBe("https://store-images.s-microsoft.com/image/a.png?w=400");
+  expect(alternateStoreImage("https://store-images.s-microsoft.com/image/a.png?w=400"))
+    .toBe("https://store-images.microsoft.com/image/a.png?w=400");
+  expect(alternateStoreImage("https://images-eds-ssl.xboxlive.com/image?url=abc")).toBe("");
 });

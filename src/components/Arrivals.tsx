@@ -5,7 +5,7 @@ import { dateS } from "../core/i18n.js";
 import { state } from "../core/state";
 import { arrivalDays, arrivalsCatalog, arrivalsExpiry } from "../services/arrivals";
 import { catalogResource } from "../services/catalog-cache";
-import { previewArrival } from "../store";
+import { previewProduct } from "../store";
 import { Action, Caption, Heading } from "../ui/controls";
 
 export function Arrivals() {
@@ -25,7 +25,9 @@ export function Arrivals() {
         {catalog()!.partial && <Caption text={t("arrivals.partial")} />}
         {catalog()!.games.map(game => <View testID={"arrival-" + game.id} class="border-t border-border py-2 gap-2">
           <Button class="w-full py-1 focus-visible:ring-2 focus-visible:ring-ring" accessibilityLabel={game.title}
-              testID={"arrival-open-" + game.id} onPress={() => previewArrival(game)}>
+              testID={"arrival-open-" + game.id} onPress={() => previewProduct({
+                id: game.id, title: game.title, platforms: game.entries.flatMap(entry => entry.platforms),
+              })}>
             <Text class="text-sm font-semibold text-foreground">{game.title}</Text>
           </Button>
           {game.entries.map(entry => <View class="gap-1">

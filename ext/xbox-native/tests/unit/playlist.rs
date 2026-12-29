@@ -100,7 +100,7 @@ fn dynamic_media_playlists_reject_untrusted_hosts_and_paths() {
 }
 
 #[test]
-fn hls_selects_localized_audio_and_ranks_captions_by_locale() {
+fn hls_defaults_to_regular_audio_and_ranks_localized_captions() {
     let hls = r#"#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="[Original]",LANGUAGE="eng",DEFAULT=YES,URI="main.m3u8"
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="AD zh-hant",LANGUAGE="zho",DEFAULT=NO,CHARACTERISTICS="public.accessibility.describes-video",URI="ad-tw.m3u8"
@@ -114,11 +114,12 @@ low.mp4.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=1920x1080,SUBTITLES="subs",AUDIO="audio"
 high.mp4.m3u8
 "#;
-    for (locale, requested, want_audio, want_caption) in [
-        ("zh-CN", "", "ad:zh-hans", "zh-hans"),
-        ("zh-TW", "", "ad:zh-hant", "zh-hant"),
-        ("ja", "", "original", "en-us"),
-        ("zh-CN", "original", "original", "zh-hans"),
+    for (locale, requested, want_audio, want_uri, want_caption) in [
+        ("zh-CN", "", "original", "main.m3u8", "zh-hans"),
+        ("zh-TW", "", "original", "main.m3u8", "zh-hant"),
+        ("ja", "", "original", "main.m3u8", "en-us"),
+        ("zh-CN", "ad:zh-hans", "ad:zh-hans", "ad-cn.m3u8", "zh-hans"),
+        ("zh-TW", "ad:zh-hant", "ad:zh-hant", "ad-tw.m3u8", "zh-hant"),
     ] {
         let manifest = parse(
             MASTER,
@@ -145,6 +146,14 @@ high.mp4.m3u8
         assert_eq!(auto.matches("#EXT-X-STREAM-INF:").count(), 2);
         assert!(!auto.contains("SUBTITLES"));
         assert!(auto.contains("DEFAULT=YES"));
+        assert!(auto.contains(want_uri));
+        assert!(
+            manifest.variants.iter().all(|variant| variant
+                .manifest
+                .as_ref()
+                .unwrap()
+                .contains(want_uri))
+        );
     }
     let nearby = hls
         .lines()
@@ -159,8 +168,23 @@ high.mp4.m3u8
             audio: "",
         },
     );
-    assert_eq!(manifest.selected_audio.as_deref(), Some("ad:zh-hant"));
+    assert_eq!(manifest.selected_audio.as_deref(), Some("original"));
     assert!(manifest.captions[1].priority < manifest.captions[0].priority);
+
+    let dubbed = hls.replace(
+        "#EXT-X-STREAM-INF:BANDWIDTH=400",
+        "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Mandarin\",LANGUAGE=\"zh-CN\",URI=\"dub-cn.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=400",
+    );
+    let manifest = parse(
+        MASTER,
+        &dubbed,
+        Selection {
+            locale: "zh-CN",
+            audio: "",
+        },
+    );
+    assert_eq!(manifest.selected_audio.as_deref(), Some("zh-cn"));
+    assert!(manifest.auto.unwrap().contains("dub-cn.m3u8"));
 }
 
 #[tokio::test]

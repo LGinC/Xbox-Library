@@ -49,6 +49,73 @@ fn languages_status_tags_issues_and_named_filters_follow_edits() {
 }
 
 #[test]
+fn old_ports_with_matching_titles_keep_their_scores() {
+    let score = json!({"status":"ok","slug":"goldeneye-007","title":"GoldenEye 007","year":1997,"meta":96,"user":8.5});
+    let marks = json!({"later":1,"rating":8});
+    let data = crate::model::open(json!({
+        "games":[{"id":"golden","name":"GoldenEye 007","owned":true,"devices":["XboxOne","XboxSeries"],"releaseDate":"2023-01-27T00:00:00Z"}],
+        "mc":{"golden":score},"marks":{"golden":marks}
+    }))
+    .unwrap();
+    let score = data["mc"]["golden"].clone();
+    let marks = data["marks"]["golden"].clone();
+    let index = GameIndex::build(data);
+    let view = index.view();
+    assert_eq!(view["games"][0]["sus"], false);
+    assert_eq!(view["games"][0]["year"], 1997);
+    assert_eq!(view["games"][0]["score"], score);
+    assert_eq!(index.count(json!({"issues":"suspect"}), String::new()), 0);
+    assert_eq!(index.snapshot()["marks"]["golden"], marks);
+
+    for (name, title, year, suspect) in [
+        (
+            "GOLDENEYE 007\u{2122} (Xbox One)",
+            "GoldenEye 007",
+            1997,
+            false,
+        ),
+        ("Quake", "Quake", 1996, false),
+        ("GoldenEye 007 Reloaded", "GoldenEye 007", 1997, true),
+        ("GoldenEye 007", "GoldenEye 007 Remastered", 1997, true),
+        ("DOOM", "DOOM II", 1993, true),
+        ("GoldenEye 007", "", 1997, true),
+        ("", "", 1997, true),
+    ] {
+        let game = json!({"name":name,"owned":true,"devices":["XboxOne"]});
+        let fields = json!({"mc":{"status":"ok","title":title,"year":year}});
+        assert_eq!(row(&game, &json!({}), &fields)["sus"], suspect, "{name}");
+    }
+    assert_eq!(
+        row(
+            &json!({"name":"Quake","owned":true}),
+            &json!({}),
+            &json!({"mc":{"status":"ok","year":1996}})
+        )["sus"],
+        true
+    );
+
+    let mut wrong_score = score.clone();
+    wrong_score["title"] = json!("GoldenEye 007 Reloaded");
+    let mut patch = Patch::default();
+    patch
+        .fields
+        .insert(("mc", "golden".into()), Some(wrong_score));
+    let changed = index.updated(patch);
+    assert_eq!(changed.view()["games"][0]["sus"], true);
+    assert_eq!(changed.count(json!({"issues":"suspect"}), String::new()), 1);
+    assert_eq!(changed.snapshot()["marks"]["golden"], marks);
+
+    let mut patch = Patch::default();
+    patch.fields.insert(("mc", "golden".into()), Some(score));
+    let restored = changed.updated(patch);
+    assert_eq!(restored.view()["games"][0]["sus"], false);
+    assert_eq!(
+        restored.count(json!({"issues":"suspect"}), String::new()),
+        0
+    );
+}
+
+#[test]
 fn manual_play_state_precedes_thresholds_and_history() {
     let game = json!({"id":"1","name":"Halo","played":true,"minutes":119});
     let mut settings = json!({"rule":true,"minHours":2,"minPct":1});

@@ -13,9 +13,8 @@ import { ImageViewer, StoreMedia } from "../components/StoreMedia";
 import { Purchase } from "../components/Purchase";
 import { CurrentStore } from "../components/CurrentStore";
 import { loadProducts, productDetails } from "../services/products";
-import type { Arrival } from "../services/arrivals";
 import { Cover, Extras, hours, LanguageBadge, languageName, Score } from "../components/Game";
-import { attempt, busy, close, details, edit, fixing, hide, lengthDraft, selected, show, toggle, updateScores } from "../store";
+import { attempt, busy, close, details, edit, fixing, hide, lengthDraft, selected, show, toggle, updateScores, type PreviewGame } from "../store";
 
 function RelatedGame(p: { game: Game; closeCompany?: () => void }) {
   function visit() {
@@ -153,15 +152,15 @@ function releaseDate(raw?: string | null) {
   return dateS(date, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
 }
 
-export function UpcomingDetails(p: { game: Arrival }) {
+export function CatalogDetails(p: { game: PreviewGame }) {
   const lang = computed(() => state().lang);
   const media = computed(async () => p.game.id ? Xbox.media(p.game.id, lang()) : undefined);
-  const platforms = computed(() => [...new Set(p.game.entries.flatMap(entry => entry.platforms))].join(" · "));
+  const platforms = computed(() => [...new Set(p.game.platforms)].join(" · "));
   const released = computed(() => {
     const raw = media()?.releaseDate;
     return raw && Number(raw.slice(0, 4)) < 2100 ? releaseDate(raw) : "";
   });
-  return <View testID="upcoming-details" class="gap-5">
+  return <View testID="catalog-details" class="gap-5">
     <View class="gap-2">
       <Text role="header" class="text-xl font-bold text-foreground">{p.game.title}</Text>
       {!!platforms() && <Caption text={t("arrivals.platforms", { platforms: platforms() })} />}

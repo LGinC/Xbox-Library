@@ -1,6 +1,7 @@
-import { token, Image, safeArea, Scroll, Text, View, windowSize, type JSX, type InputRef } from "nsh";
+import { token, Image, linkedSignal, safeArea, Scroll, Text, View, windowSize, type JSX, type InputRef } from "nsh";
 import { Button, Dialog, Input, Select, Tooltip } from "nsh/base";
 import { t } from "nsh/i18n";
+import { alternateStoreImage } from "../core/urls";
 import { button, edge, selection } from "./accent";
 import { icons } from "./icons";
 
@@ -14,6 +15,30 @@ type IconName = keyof typeof icons;
 
 export function Icon(p: { name: IconName; color?: string; size?: number }) {
   return <Image src={icons[p.name]} style={{ width: p.size ?? 18, height: p.size ?? 18, tintColor: p.color ?? muted }} />;
+}
+
+type ImageSourceProps = Parameters<typeof Image>[0];
+// Store images retry once on the alternate Microsoft hostname before reporting a failure.
+export function StoreImage(p: Pick<ImageSourceProps, "testID" | "class" | "style" | "accessibilityLabel" | "onLoad" | "onError"> & { src: string }) {
+  const failed = linkedSignal<string[]>(() => { p.src; return []; });
+  const current = () => {
+    if (!failed().includes(p.src)) return p.src;
+    const alternate = alternateStoreImage(p.src);
+    return alternate && !failed().includes(alternate) ? alternate : p.src;
+  };
+  const error = (e: { message: string; code?: string }) => {
+    const src = current();
+    if (src === p.src) {
+      const alternate = alternateStoreImage(src);
+      if (alternate) {
+        failed.set([src]);
+        return;
+      }
+    }
+    p.onError?.(e);
+  };
+  return <Image testID={p.testID} class={p.class} style={p.style} accessibilityLabel={p.accessibilityLabel}
+    src={current()} onLoad={p.onLoad} onError={error} />;
 }
 
 export function Action(p: { label: string; hint?: string; tap: () => void; icon?: IconName; iconOnly?: boolean; primary?: boolean; active?: boolean; danger?: boolean; flat?: boolean; disabled?: boolean; id?: string }) {

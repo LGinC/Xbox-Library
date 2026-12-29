@@ -9,8 +9,26 @@ export const TRUE_ACHIEVEMENTS = "https://www.trueachievements.com";
 export const MC_GAME = `${MC}/game/`;
 export const HLTB_SITE = `${HLTB}/`;
 
-export function storeImage(url: string, width: number) {
-  return url.startsWith("https://store-images.s-microsoft.com/") && !url.includes("?") ? url + "?w=" + width : url;
+// Both hostnames are served by the same Microsoft image service (same certificate
+// and content); store-images.microsoft.com is reachable where the s-microsoft host is not.
+const STORE_IMAGE_HOSTS = ["store-images.microsoft.com", "store-images.s-microsoft.com"];
+const storeImageHost = (url: string) => {
+  const host = /^https:\/\/([^/]+)\//.exec(url)?.[1];
+  return host && STORE_IMAGE_HOSTS.includes(host) ? host : "";
+};
+const withStoreHost = (url: string, host: string) => url.replace(/^https:\/\/[^/]+\//, `https://${host}/`);
+
+export function storeImage(url: string, width?: number) {
+  const host = storeImageHost(url);
+  if (!host) return url;
+  const sized = width != null && !url.includes("?") ? url + "?w=" + width : url;
+  return withStoreHost(sized, STORE_IMAGE_HOSTS[0]);
+}
+
+export function alternateStoreImage(url: string) {
+  const host = storeImageHost(url);
+  if (!host) return "";
+  return withStoreHost(url, STORE_IMAGE_HOSTS.find(other => other !== host)!);
 }
 
 // Probe in priority order. A content check uses GET so the caller can reuse the response.

@@ -15,6 +15,8 @@ const library = (online = true) => JSON.stringify({
 });
 const cached = JSON.stringify({ games: [{ id, title: "Upcoming Game", entries: [{ platforms: ["PC"], plans: ["PC Game Pass"] }] }],
   partial: false, checkedAt: start });
+const emptyLeaving = (checkedAt: number) => JSON.stringify({ console: [], pc: [], exitDates: {}, plans: {}, titles: {},
+  detailsFailed: false, checkedAt });
 const products = { productSummaries: [{ productId: id, title: "Upcoming Game", availableOn: ["PC"],
   passMetadataByPassProductId: { CFQ7TTC0KGQ8: { entryDateUTC: "9998-12-30T00:00:00Z" } } }] };
 
@@ -30,7 +32,7 @@ test("complete upcoming data survives reopening and manual failures do not repla
     [productUrl]: { body: products },
   };
   const first = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start },
-    storage: { testLibrary: library() }, network });
+    storage: { testLibrary: library(), [leavingKey]: emptyLeaving(start) }, network });
   await first.press("id:stats");
   await first.waitFor("id:arrival-" + id);
   await first.waitUntil(() => !!first.storage()[arrivalsKey]);
@@ -62,7 +64,7 @@ test("expired or invalid upcoming caches are fetched again", async () => {
   for (const raw of ["{", JSON.stringify({ games: [], partial: false, checkedAt: "invalid" }), cached]) {
     let requests = 0;
     const app = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start + 5 * day },
-      storage: { testLibrary: library(), [arrivalsKey]: raw }, network: {
+      storage: { testLibrary: library(), [arrivalsKey]: raw, [leavingKey]: emptyLeaving(start + 5 * day) }, network: {
         [catalogUrl]: () => { requests++; return { body: [{ siglId: feed }, { id }] }; },
         [productUrl]: { body: products },
       } });
@@ -75,7 +77,8 @@ test("expired or invalid upcoming caches are fetched again", async () => {
 });
 
 test("settings counts and clears Game Pass list caches without clearing the library", async () => {
-  const leaving = JSON.stringify({ console: [id], pc: [], exitDates: {}, plans: {}, detailsFailed: false, checkedAt: start });
+  const leaving = JSON.stringify({ console: [id], pc: [], exitDates: {}, plans: {}, titles: { [id]: "Game" },
+    detailsFailed: false, checkedAt: start });
   const app = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start },
     storage: { testLibrary: library(false), [arrivalsKey]: cached, [leavingKey]: leaving } });
   await app.press("id:settings");

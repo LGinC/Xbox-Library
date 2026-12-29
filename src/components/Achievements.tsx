@@ -7,7 +7,7 @@ import { allAchievements, type Game } from "../core/state";
 import { storeImage } from "../core/urls";
 import { achievementGuide } from "../services/achievementGuide";
 import { attempt, busy, connect } from "../store";
-import { Action, Caption, compact, Icon, primary, Sheet } from "../ui/controls";
+import { Action, Caption, compact, Icon, primary, Sheet, StoreImage } from "../ui/controls";
 import mythic from "../../assets/icons/mythic.svg";
 
 const mythicFrame = {
@@ -24,7 +24,7 @@ function AchievementIcon(p: { item: Achievement; index: number }) {
       style={{ width: compact() ? 48 : 56, height: compact() ? 48 : 56 }}>
     {(!p.item.icon || pending()) &&
       <Icon name={p.item.name ? "medal" : "lock"} size={24} color={p.item.unlocked ? primary : undefined} />}
-    {p.item.icon && <Image testID={"achievement-icon-" + p.index} src={storeImage(p.item.icon, 160)}
+    {p.item.icon && <StoreImage testID={"achievement-icon-" + p.index} src={storeImage(p.item.icon, 160)}
       class="absolute inset-0 w-full h-full" onLoad={() => pending.set(null)}
       style={{ objectFit: "cover", filter: p.item.unlocked ? undefined : "grayscale(1)" }} />}
   </View>;

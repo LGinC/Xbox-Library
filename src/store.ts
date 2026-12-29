@@ -11,13 +11,13 @@ import { index, positions, query, state, subscribe, type Game } from "./core/sta
 import { dateS } from "./core/i18n.js";
 import { csvLabels, progressLabel, resultLabel, syncLabel } from "./services/labels";
 import { watchOrderPrices } from "./services/exchange";
-import type { Arrival } from "./services/arrivals";
 import { clearCatalogCache } from "./services/catalog-cache";
 
+export type PreviewGame = { id: string; title: string; platforms: string[] };
 export const languages = Object.fromEntries(availableLocales().map(tag => [tag, t("language.name", { locale: tag })]));
 export const dialog = signal("");
 export const selected = signal("");
-export const upcoming = signal<Arrival | null>(null);
+export const preview = signal<PreviewGame | null>(null);
 export const fixing = signal(false);
 export const lengthDraft = signal<Record<string, string> | null>(null);
 export const busy = signal("");
@@ -46,7 +46,7 @@ export function close() {
   }
   dialog.set("");
   selected.set("");
-  upcoming.set(null);
+  preview.set(null);
   lengthDraft.set(null);
 }
 export function show(name: string) {
@@ -60,9 +60,9 @@ export function details(g: Game) {
   show("details");
 }
 
-export function previewArrival(game: Arrival) {
-  upcoming.set(game);
-  show("upcoming");
+export function previewProduct(game: PreviewGame) {
+  preview.set(game);
+  show("preview");
 }
 
 // The native write lock does not guarantee that rapid edits acquire it in input order.

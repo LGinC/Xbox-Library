@@ -11,7 +11,11 @@ use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::{awards, browse, matching::normalize, profile, summary, trends, truthy};
+use crate::{
+    awards, browse,
+    matching::{clean_title, normalize},
+    profile, summary, trends, truthy,
+};
 
 pub(crate) fn timestamp(value: &Value) -> Option<i64> {
     if let Some(ms) = value.as_i64() {
@@ -82,9 +86,16 @@ fn row(g: &Value, settings: &Value, fields: &Value) -> Value {
             .iter()
             .any(|d| d == "Xbox" || d == "Xbox360" || d == "XboxOriginal")
     });
+    // shortcut: title matches allow ports and same-name reboots, refine when platform release data is available.
+    let same_title = mc["title"].as_str().is_some_and(|title| {
+        let title = normalize(&clean_title(title));
+        !title.is_empty()
+            && title == normalize(&clean_title(g["name"].as_str().unwrap_or_default()))
+    });
     let suspicious = !truthy(&mc["manual"])
         && mc["year"].as_i64().is_some_and(|year| year < 2005)
         && !legacy
+        && !same_title
         && g["owned"] != false;
     let translations = g["localized"]
         .as_object()

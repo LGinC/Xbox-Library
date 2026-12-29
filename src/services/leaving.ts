@@ -14,6 +14,7 @@ const HOUR = 3600000;
 export type LeavingCatalog = {
   console: string[] | null;
   pc: string[] | null;
+  titles: Record<string, string>;
   exitDates: Record<string, number>;
   plans?: ReturnType<typeof currentPassesFromProducts>;
   detailsFailed?: boolean;
@@ -32,7 +33,10 @@ function validCatalog(data: LeavingCatalog) {
     !Array.isArray(data.exitDates) && Object.entries(data.exitDates).every(([id, date]) =>
       productId(id) && Number.isSafeInteger(date) && date > 0 && date < Date.UTC(2100, 0, 1)) &&
     !!data.plans && typeof data.plans === "object" && !Array.isArray(data.plans) &&
-    Object.entries(data.plans).every(([id, plans]) => productId(id) && plans && cacheStrings(plans.console) && cacheStrings(plans.pc));
+    Object.entries(data.plans).every(([id, plans]) => productId(id) && plans && cacheStrings(plans.console) && cacheStrings(plans.pc)) &&
+    !!data.titles && typeof data.titles === "object" && !Array.isArray(data.titles) &&
+    [...data.console, ...data.pc].every(id => typeof data.titles[id] === "string" &&
+      data.titles[id].trim().length > 0 && data.titles[id].length <= 500);
 }
 
 export function catalogIds(body: unknown, expected: string): string[] {
@@ -78,6 +82,7 @@ export function exitDatesFromProducts(body: unknown): Record<string, number> {
 }
 
 async function loadLeavingProducts(ids: string[], signal?: AbortSignal) {
+  const titles: Record<string, string> = {};
   const exitDates: Record<string, number> = {};
   const plans: ReturnType<typeof currentPassesFromProducts> = {};
   let detailsFailed = false;
@@ -89,10 +94,17 @@ async function loadLeavingProducts(ids: string[], signal?: AbortSignal) {
       const current = currentPassesFromProducts(body);
       Object.assign(exitDates, exitDatesFromProducts(body));
       Object.assign(plans, current);
-      detailsFailed ||= batch.some(id => !current[id]);
+      const summaries = (body as { productSummaries: { productId?: unknown; title?: unknown }[] }).productSummaries;
+      for (const item of summaries) {
+        const id = typeof item?.productId === "string" ? item.productId.toUpperCase() : "";
+        if (batch.includes(id) && typeof item.title === "string" && item.title.trim() && item.title.length <= 500) {
+          titles[id] = item.title.trim();
+        }
+      }
+      detailsFailed ||= batch.some(id => !current[id] || !titles[id]);
     } catch { detailsFailed = true; }
   }
-  return { exitDates, plans, detailsFailed };
+  return { titles, exitDates, plans, detailsFailed };
 }
 
 export function leavingCatalog(signal?: AbortSignal, force = false): Promise<LeavingCatalog> {
@@ -111,24 +123,25 @@ async function loadLeavingCatalog(signal?: AbortSignal): Promise<LeavingCatalog>
   return { console, pc, ...products, checkedAt };
 }
 
-export function needsLeavingCheck(game: Game) {
-  return game.gamePass === true && game.owned === false && game.mark?.status !== "finished";
-}
-
 export function leavingMatches(games: readonly Game[], data: LeavingCatalog) {
   const console = new Set(data.console ?? []);
   const pc = new Set(data.pc ?? []);
   const dates = data.exitDates ?? {};
-  return games.filter(needsLeavingCheck).flatMap(game => {
-    const product = typeof game.productId === "string" ? game.productId.toUpperCase() : undefined;
-    const base = game.baseProductIds?.length === 1 && typeof game.baseProductIds[0] === "string"
-      ? game.baseProductIds[0].toUpperCase() : undefined;
-    const matches = (id?: string) => !!id && (console.has(id) || pc.has(id));
-    const selected = matches(product) ? product : matches(base) ? base : undefined;
-    if (!selected) return [];
-    return [{ game, console: console.has(selected), pc: pc.has(selected), base: selected !== product,
-      exitAt: dates[selected], plans: data.plans?.[selected] }];
+  return [...new Set([...console, ...pc])].map(id => {
+    const direct = games.find(game => typeof game.productId === "string" && game.productId.toUpperCase() === id);
+    const game = direct ?? games.find(game => game.baseProductIds?.length === 1 &&
+      typeof game.baseProductIds[0] === "string" && game.baseProductIds[0].toUpperCase() === id);
+    return { id, title: game?.title || data.titles?.[id] || "-", game, console: console.has(id), pc: pc.has(id),
+      base: !!game && !direct, exitAt: dates[id], plans: data.plans?.[id] };
   });
+}
+
+export function completionRemaining(game?: Game) {
+  if (game?.mark?.status === "finished") return 0;
+  const minutes = game?.minutes, main = game?.length?.main;
+  if (game?.length?.status !== "ok" || minutes == null || !Number.isFinite(minutes) || minutes < 0 ||
+      main == null || !Number.isFinite(main) || main <= 0) return;
+  return Math.max(0, main - minutes / 60);
 }
 
 // Xbox stores the global licence cutoff late on the day after the announced departure date

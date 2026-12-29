@@ -2,12 +2,12 @@ import { computed, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { games, state } from "../core/state";
-import { dateS } from "../core/i18n.js";
-import { departureDay, leavingCatalog, leavingExpiry, leavingMatches, leavingRemaining, needsLeavingCheck } from "../services/leaving";
+import { dateS, fmtMin } from "../core/i18n.js";
+import { completionRemaining, departureDay, leavingCatalog, leavingExpiry, leavingMatches, leavingRemaining } from "../services/leaving";
 import { catalogResource } from "../services/catalog-cache";
-import { details } from "../store";
+import { details, previewProduct } from "../store";
 import { Action, Caption, Heading } from "../ui/controls";
-import { Score } from "./Game";
+import { hours, Score } from "./Game";
 
 function remainingText(left: ReturnType<typeof leavingRemaining>) {
   if (left.kind === "expired") return t("leaving.expired");
@@ -16,16 +16,14 @@ function remainingText(left: ReturnType<typeof leavingRemaining>) {
 }
 
 function planText(platform: string, plans?: string[]) {
-  return platform + " · " + t("arrivals.minimum", { plans: plans?.join(" / ") || t("arrivals.unknown") });
+  return platform + " · " + t("arrivals.minimum", { plans: plans?.join(" / ") || "-" });
 }
 
 export function Leaving() {
-  const candidates = computed(() => games().filter(needsLeavingCheck));
-  const enabled = computed(() => state().settings.online !== false && candidates().length > 0);
+  const enabled = computed(() => state().settings.online !== false);
   const { catalog, now, refresh } = catalogResource(enabled, leavingCatalog, leavingExpiry);
-  const matches = computed(() => catalog() ? leavingMatches(candidates(), catalog()!) : []);
-  const missing = computed(() => candidates().some(game => !game.productId && game.baseProductIds?.length !== 1));
-  return <View class={candidates().length ? "rounded-lg bg-card p-5 gap-3" : "hidden"} testID="leaving-soon">
+  const matches = computed(() => catalog() ? leavingMatches(games(), catalog()!) : []);
+  return <View class="rounded-lg bg-card p-5 gap-3" testID="leaving-soon">
     <View class="flex-row flex-wrap items-center gap-2">
       <View class="flex-1"><Heading text={t("leaving.title")} /></View>
       <Action id="leaving-refresh" icon="sync" label={t("leaving.refresh")} disabled={!enabled() || catalog.loading()}
@@ -39,32 +37,43 @@ export function Leaving() {
         {catalog() && (!catalog()!.console || !catalog()!.pc || catalog()!.detailsFailed) && <Caption text={t("leaving.partial")} />}
         {matches().length ? matches().map(item => {
           const left = item.exitAt != null ? leavingRemaining(item.exitAt, now()) : undefined;
-          return <Button onPress={() => details(item.game)} testID={"leaving-" + item.game.id}
-              accessibilityLabel={item.game.title} class="w-full items-start gap-1 py-2 border-t border-border focus-visible:ring-2 focus-visible:ring-ring">
+          const minutes = item.game?.minutes;
+          const remaining = completionRemaining(item.game);
+          return <Button onPress={() => item.game ? details(item.game) : previewProduct({
+              id: item.id, title: item.title, platforms: [...(item.console ? ["Xbox"] : []), ...(item.pc ? ["PC"] : [])],
+            })} testID={"leaving-" + item.id}
+              accessibilityLabel={item.title === "-" ? item.id : item.title} class="w-full items-start gap-1 py-2 border-t border-border focus-visible:ring-2 focus-visible:ring-ring">
             <View class="w-full flex-row items-start gap-3">
-              <Text class="flex-1 min-w-0 text-sm font-semibold text-foreground">{item.game.title}</Text>
-              <View class="flex-row items-center gap-1.5 shrink-0" testID={"leaving-mc-" + item.game.id}>
-                <Caption text="MC" /><Score n={item.game.score?.meta} critic />
+              <Text class="flex-1 min-w-0 text-sm font-semibold text-foreground">{item.title}</Text>
+              <View class="flex-row items-center gap-1.5 shrink-0" testID={"leaving-mc-" + item.id}>
+                <Caption text="MC" />{item.game?.score?.meta != null ? <Score n={item.game.score.meta} critic /> : <Caption text="-" />}
               </View>
             </View>
-            {item.exitAt != null && <Caption text={t("leaving.departure", {
-              date: dateS(departureDay(item.exitAt), { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" }),
-            })} />}
+            <Caption text={t("leaving.departure", {
+              date: item.exitAt == null ? "-" : dateS(departureDay(item.exitAt), { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" }),
+            })} />
+            <View class="w-full flex-row flex-wrap gap-x-4 gap-y-1">
+              <View class="max-w-full" testID={"leaving-playtime-" + item.id}><Caption text={t("leaving.playtime", {
+                time: minutes != null && Number.isFinite(minutes) && minutes >= 0 ? fmtMin(minutes) || hours(0) : "-",
+              })} /></View>
+              <View class="max-w-full" testID={"leaving-to-finish-" + item.id}><Caption text={t("leaving.toFinish", {
+                time: remaining == null ? "-" : hours(remaining),
+              })} /></View>
+            </View>
             <View class="w-full flex-row flex-wrap items-center gap-2">
               {left && <Text class="text-xs font-semibold" style={{ color: left.kind === "hours" ? token("warning") : token("secondary-foreground") }}>
                 {remainingText(left)}
               </Text>}
               {item.base && <Caption text={t("leaving.baseMatch")} />}
             </View>
-            {item.console && <View class="w-full" testID={"leaving-plan-xbox-" + item.game.id}>
+            {item.console && <View class="w-full" testID={"leaving-plan-xbox-" + item.id}>
               <Caption text={planText("Xbox", item.plans?.console)} />
             </View>}
-            {item.pc && <View class="w-full" testID={"leaving-plan-pc-" + item.game.id}>
+            {item.pc && <View class="w-full" testID={"leaving-plan-pc-" + item.id}>
               <Caption text={planText("PC", item.plans?.pc)} />
             </View>}
           </Button>;
-        }) : catalog() && <Caption text={t("leaving.none")} />}
-        {missing() && <Caption text={t("leaving.missingIds")} />}
+        }) : catalog() && catalog()!.console && catalog()!.pc && !catalog()!.detailsFailed && <Caption text={t("leaving.none")} />}
       </>}
   </View>;
 }
