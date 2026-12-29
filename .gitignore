@@ -29,3 +29,4 @@ src/core/recapCurrencies.generated.ts
 .nsh/
 .work/
 dist/
+/.workbuddy

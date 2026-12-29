@@ -42,7 +42,7 @@ fn valid(order: &Value, target: &str, price: &Value) -> bool {
                             .is_some_and(|r| r.is_finite() && r > 0.0)
                         && quote["date"].as_str().is_some_and(|s| s.len() == 10)
                         && crate::index::timestamp(&quote["date"]).is_some_and(|date| {
-                            (0..=14).contains(&(day - date.div_euclid(86_400_000)))
+                            (-14..=14).contains(&(day - date.div_euclid(86_400_000)))
                         })
                 })
         })

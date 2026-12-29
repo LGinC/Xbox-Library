@@ -10,6 +10,7 @@ import { Cover, Extras, hours, Score } from "../components/Game";
 import { HiddenGames, SmartLists } from "../components/SmartLists";
 import { busy, clearCache, clearData, close, connect, details, download, languages, manageProfile, preference, resetFilters, restore, setLanguage, show, signOut, syncDevices, toggle, updateScores } from "../store";
 import { version } from "../services/updates";
+import { catalogCacheSize } from "../services/catalog-cache";
 
 const numeric = (values: readonly number[], unit = "") => Object.fromEntries(values.map(n => [String(n), n.toLocaleString(locale()) + unit]));
 type Prefs = ReturnType<typeof state>["settings"];
@@ -109,7 +110,8 @@ export function settingsDraft() {
 
 function CacheSettings() {
   const clearing = signal(false);
-  const bytes = computed(async () => busy() ? undefined : Library.cacheSize());
+  const bytes = computed(async () => busy() ? undefined :
+    (await Promise.all([Library.cacheSize(), catalogCacheSize()])).reduce((sum, size) => sum + size, 0));
   const size = () => {
     const n = bytes();
     if (n == null || clearing()) return "…";

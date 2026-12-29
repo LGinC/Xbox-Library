@@ -162,6 +162,38 @@ test("order history keeps each purchase and refund grouped with its date, items 
   expectMoney(restored["2022"], "GBP", "12.50");
 });
 
+test("orders only show and search completed or disputed order states", async () => {
+  const visible = ["Purchased", "Refunded", "RefundFailed", "ChargedBack"];
+  const hidden = ["Editing", "CheckingOut", "Abandoned", "Canceled", "Ordered", "Unknown", null];
+  const receipts = [...visible, ...hidden].map((orderState, index) => ({
+    orderDate: new Date(Date.UTC(2024, 0, index + 1)).toISOString(), orderState,
+    orderLineItems: [line(productId, String(index).padStart(4, "0"),
+      `${index < visible.length ? "Allowed" : "Excluded"} ${orderState ?? "Missing"}`)],
+  }));
+  const openOrders = (orders: typeof receipts) => open("../App.tsx", {
+    ...desktop, storage: { testLibrary: JSON.stringify({
+      games: [], orders, view: "orders", lang: "en", settings: { online: false },
+    }) },
+  });
+  const app = await openOrders(receipts);
+  await app.waitFor("Allowed Purchased");
+  expect(app.shows(t("orders.count", { count: 4, locale: "en" }))).toBe(true);
+  for (const state of visible) expect(app.shows(`Allowed ${state}`)).toBe(true);
+  for (const state of hidden) expect(app.shows(`Excluded ${state ?? "Missing"}`)).toBe(false);
+
+  await app.type("id:order-search", "Excluded");
+  await app.waitFor(t("orders.noMatches", { locale: "en" }));
+  expect(app.shows(t("orders.count", { count: 0, locale: "en" }))).toBe(true);
+  await app.clear("id:order-search");
+  await app.type("id:order-search", "Allowed RefundFailed");
+  await app.waitFor("Allowed RefundFailed");
+  expect(app.shows(t("orders.count", { count: 1, locale: "en" }))).toBe(true);
+  expect(app.shows("Allowed Purchased")).toBe(false);
+
+  const empty = await openOrders(receipts.slice(visible.length));
+  await empty.waitFor("id:orders-empty");
+  expect(empty.shows(t("orders.count", { count: 0, locale: "en" }))).toBe(true);
+});
 test("missing amounts or currencies do not create a zero price or inherit another order's currency", async () => {
   const incomplete = [
     { orderDate: "2031-01-01", orderState: "Purchased", currencyCode: "USD",
@@ -240,6 +272,25 @@ for (const platform of ["ios", "android"] as const) {
     await app.waitUntil(() => app.shows("Order item 10") && !app.shows("Order item 02"));
   });
 }
+
+test("Windows orders keep reporting scroll offsets for the virtualized list", async () => {
+  const receipts = Array.from({ length: 20 }, (_, index) => ({
+    orderDate: new Date(Date.UTC(2025, 0, 30 - index)).toISOString(), orderState: "Purchased",
+    currencyCode: "USD", totalAmount: 123.45 + index,
+    orderLineItems: [{ ...line("9NBLGGH4R" + String(index).padStart(3, "0"),
+      String(index).padStart(4, "0"), "Order item " + String(index).padStart(2, "0")), unitPrice: 7 + index }],
+  }));
+  const app = await open("../App.tsx", { platform: "windows", width: 1100, height: 640, clock: {}, storage: { testLibrary: JSON.stringify({
+    games: [], orders: receipts, view: "orders", lang: "en", settings: { online: false },
+  }) } });
+  await app.waitFor("Order item 00");
+  const row = app.layout("text:Order item 02")!.y;
+  await app.scroll("id:order-list", 300);
+  expect(app.layout("text:Order item 02")!.y < row).toBe(true);
+  await app.scroll("id:order-list", 5000);
+  expect(app.layout("text:Order item 19")!.clipped).toBe(false);
+  expect(app.layout("text:Order item 00")?.clipped ?? true).toBe(true);
+});
 
 test("restoring the same sync timestamp clears receipts from the open orders page", async () => {
   const data = { games: [], view: "orders", lang: "en", sync: { libAt: 1000 }, settings: { online: false } };

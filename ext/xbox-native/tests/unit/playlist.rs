@@ -1,5 +1,17 @@
 use super::*;
 
+fn variants(url: &str, text: &str) -> Vec<Variant> {
+    parse(
+        url,
+        text,
+        Selection {
+            locale: "en",
+            audio: "",
+        },
+    )
+    .variants
+}
+
 const MASTER: &str = "https://cdn.trailers.xboxservices.com/game/main.m3u8?packagedStreaming=true";
 const DYNAMIC_MASTER: &str = "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/game/main.m3u8?packagedStreaming=true";
 const HLS: &str = r#"#EXTM3U
@@ -87,9 +99,73 @@ fn dynamic_media_playlists_reject_untrusted_hosts_and_paths() {
     assert!(variants(MASTER, &HLS.replace("../audio.m3u8", DYNAMIC_MASTER)).is_empty());
 }
 
+#[test]
+fn hls_selects_localized_audio_and_ranks_captions_by_locale() {
+    let hls = r#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="[Original]",LANGUAGE="eng",DEFAULT=YES,URI="main.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="AD zh-hant",LANGUAGE="zho",DEFAULT=NO,CHARACTERISTICS="public.accessibility.describes-video",URI="ad-tw.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="AD zh-hans",LANGUAGE="zho",DEFAULT=NO,URI="ad-cn.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="CC en-us",LANGUAGE="eng",URI="en.vtt.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="CC zh-hant",LANGUAGE="zho",URI="tw.vtt.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="CC zh-hans",LANGUAGE="zho",URI="cn.vtt.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="CC ja",LANGUAGE="jpn",URI="https://invalid.test/cc.vtt"
+#EXT-X-STREAM-INF:BANDWIDTH=400,RESOLUTION=640x360,SUBTITLES="subs",AUDIO="audio"
+low.mp4.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=1920x1080,SUBTITLES="subs",AUDIO="audio"
+high.mp4.m3u8
+"#;
+    for (locale, requested, want_audio, want_caption) in [
+        ("zh-CN", "", "ad:zh-hans", "zh-hans"),
+        ("zh-TW", "", "ad:zh-hant", "zh-hant"),
+        ("ja", "", "original", "en-us"),
+        ("zh-CN", "original", "original", "zh-hans"),
+    ] {
+        let manifest = parse(
+            MASTER,
+            hls,
+            Selection {
+                locale,
+                audio: requested,
+            },
+        );
+        assert_eq!(manifest.selected_audio.as_deref(), Some(want_audio));
+        assert_eq!(manifest.captions.len(), 3);
+        assert_eq!(
+            manifest
+                .captions
+                .iter()
+                .filter_map(|track| track.priority.map(|priority| (priority, &track.id)))
+                .min()
+                .unwrap()
+                .1,
+            want_caption
+        );
+        let auto = manifest.auto.unwrap();
+        assert_eq!(auto.matches("TYPE=AUDIO").count(), 1);
+        assert_eq!(auto.matches("#EXT-X-STREAM-INF:").count(), 2);
+        assert!(!auto.contains("SUBTITLES"));
+        assert!(auto.contains("DEFAULT=YES"));
+    }
+    let nearby = hls
+        .lines()
+        .filter(|line| !line.contains("zh-hans"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let manifest = parse(
+        MASTER,
+        &nearby,
+        Selection {
+            locale: "zh-CN",
+            audio: "",
+        },
+    );
+    assert_eq!(manifest.selected_audio.as_deref(), Some("ad:zh-hant"));
+    assert!(manifest.captions[1].priority < manifest.captions[0].priority);
+}
+
 #[tokio::test]
 async fn player_gets_one_video_with_audio_and_disposing_closes_the_listener() {
-    let playlist = TrailerPlaylist::open(MASTER.into(), HLS.into())
+    let playlist = TrailerPlaylist::open(MASTER.into(), HLS.into(), "en".into(), "".into())
         .await
         .unwrap();
     let tracks = playlist.tracks();

@@ -10,6 +10,8 @@ import filter from "../../assets/icons/filter.svg";
 import list from "../../assets/icons/list.svg";
 import grid from "../../assets/icons/grid.svg";
 import down from "../../assets/icons/down.svg";
+import left from "../../assets/icons/left.svg";
+import right from "../../assets/icons/right.svg";
 import heart from "../../assets/icons/heart.svg";
 import sync from "../../assets/icons/sync.svg";
 import save from "../../assets/icons/save.svg";
@@ -28,4 +30,4 @@ import globe from "../../assets/icons/globe.svg";
 import lock from "../../assets/icons/lock.svg";
 import medal from "../../assets/icons/medal.svg";
 
-export const icons = { library, stats, orders, dice, settings, restore, plus, close, filter, list, grid, down, heart, sync, save, pad, check, shield, flag, more, play, copy, volume, muted, fullscreen, exitFullscreen, globe, lock, medal };
+export const icons = { library, stats, orders, dice, settings, restore, plus, close, filter, list, grid, down, left, right, heart, sync, save, pad, check, shield, flag, more, play, copy, volume, muted, fullscreen, exitFullscreen, globe, lock, medal };

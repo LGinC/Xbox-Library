@@ -6,7 +6,13 @@ const id = "p:" + productId;
 const product = (title: string, description: string) => ({
   ...game,
   LocalizedProperties: [{ Language: "zh-Hans", ProductTitle: title, ProductDescription: description,
-    DeveloperName: "最新工作室", PublisherName: "最新发行商" }],
+    DeveloperName: "最新工作室", PublisherName: "最新发行商",
+    Images: [
+      { ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/cover.png" },
+      { ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/shot.png" },
+    ],
+    CMSVideos: [{ VideoPurpose: "trailer",
+      HLS: "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/preview.m3u8" }] }],
   DisplaySkuAvailabilities: [{ Sku: { SkuId: "0010", Properties: { Packages: [
     { Languages: ["zh-Hans", "en-US"], PlatformDependencies: [{ PlatformName: "Windows.Desktop" }] },
   ] } } }],

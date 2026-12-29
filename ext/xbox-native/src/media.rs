@@ -103,32 +103,22 @@ fn website(value: &Value) -> Option<String> {
     Some(url.into())
 }
 
-fn read(media: &mut StoreMedia, property: &Value, description: Option<&str>) {
-    if media.website.is_none() {
-        media.website = website(&property["PublisherWebsiteUri"]);
-    }
-    if media.description.is_empty() {
-        media.description = description.unwrap_or_default().trim().replace("\r\n", "\n");
-    }
-    if media.screenshots.is_empty() {
-        for image in items(&property["Images"]) {
-            if image["ImagePurpose"] == "Screenshot"
-                && let Some(url) = image["Uri"].as_str().and_then(image_url)
-                && !media.screenshots.contains(&url)
-            {
-                media.screenshots.push(url);
-            }
-        }
-    }
-    // Later locales may fill in the same trailer, but must not mix in other trailers.
-    let add_trailers = media.trailers.is_empty();
-    for video in items(&property["CMSVideos"]).chain(items(&property["Videos"])) {
-        if !video["VideoPurpose"]
-            .as_str()
-            .is_some_and(|p| p.eq_ignore_ascii_case("trailer"))
+fn screenshots(property: &Value) -> Vec<String> {
+    let mut result = Vec::new();
+    for image in items(&property["Images"]) {
+        if image["ImagePurpose"] == "Screenshot"
+            && let Some(url) = image["Uri"].as_str().and_then(image_url)
+            && !result.contains(&url)
         {
-            continue;
+            result.push(url);
         }
+    }
+    result
+}
+
+fn trailers(property: &Value) -> Vec<Trailer> {
+    let mut result: Vec<Trailer> = Vec::new();
+    for video in items(&property["CMSVideos"]).chain(items(&property["Videos"])) {
         let mut dash = trailer_url(&video["DASH"]);
         let Some(url) = trailer_url(&video["HLS"])
             .or_else(|| dash.take())
@@ -138,11 +128,11 @@ fn read(media: &mut StoreMedia, property: &Value, description: Option<&str>) {
         };
         let dash = dash.filter(|other| other != &url);
         let poster = video["PreviewImage"]["Uri"].as_str().and_then(image_url);
-        if let Some(existing) = media.trailers.iter_mut().find(|v| v.url == url) {
+        if let Some(existing) = result.iter_mut().find(|v| v.url == url) {
             existing.poster = existing.poster.take().or(poster);
             existing.dash = existing.dash.take().or(dash);
-        } else if add_trailers {
-            media.trailers.push(Trailer {
+        } else {
+            result.push(Trailer {
                 caption: video["Caption"]
                     .as_str()
                     .unwrap_or_default()
@@ -152,6 +142,49 @@ fn read(media: &mut StoreMedia, property: &Value, description: Option<&str>) {
                 dash,
                 poster,
             });
+        }
+    }
+    result
+}
+
+/// Whether any locale in the fallback chain still lacks cover art, screenshots, or trailers.
+pub(crate) fn missing_media(props: &[Value], locale: &str) -> bool {
+    let mut cover = false;
+    let mut shots = false;
+    let mut videos = false;
+    for language in xbox::media_locales(locale) {
+        let Some(property) = xbox::media_property(props, &language) else {
+            continue;
+        };
+        cover |= crate::xbox::image(&property["Images"]).is_some();
+        shots |= !screenshots(property).is_empty();
+        videos |= !trailers(property).is_empty();
+    }
+    !(cover && shots && videos)
+}
+
+fn read(media: &mut StoreMedia, property: &Value, description: Option<&str>) {
+    if media.website.is_none() {
+        media.website = website(&property["PublisherWebsiteUri"]);
+    }
+    if media.description.is_empty() {
+        media.description = description.unwrap_or_default().trim().replace("\r\n", "\n");
+    }
+}
+
+// The first locale with a given media type wins; later locales only fill other missing types
+// or missing posters/DASH alternatives for the exact same trailer URL.
+fn read_media(media: &mut StoreMedia, property: &Value) {
+    if media.screenshots.is_empty() {
+        media.screenshots = screenshots(property);
+    }
+    let add_trailers = media.trailers.is_empty();
+    for video in trailers(property) {
+        if let Some(existing) = media.trailers.iter_mut().find(|v| v.url == video.url) {
+            existing.poster = existing.poster.take().or(video.poster);
+            existing.dash = existing.dash.take().or(video.dash);
+        } else if add_trailers {
+            media.trailers.push(video);
         }
     }
 }
@@ -284,6 +317,11 @@ fn parse(product: &Value, locale: &str) -> StoreMedia {
             property,
             crate::xbox::description(property).filter(|s| !garbled(s)),
         );
+    }
+    for language in xbox::media_locales(locale) {
+        if let Some(property) = xbox::media_property(properties, &language) {
+            read_media(&mut media, property);
+        }
     }
     media
 }

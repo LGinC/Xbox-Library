@@ -137,6 +137,7 @@ jobs:
   macos-arm64:
     if: github.ref_type == 'tag'
     runs-on: macos-26
+    timeout-minutes: 5
     # A hosted runner allocation failure can be recovered by the Intel job.
     continue-on-error: true
     outputs:

@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import chinese from "../locales/zh-CN.json";
 import { catalog, productId } from "./fixtures/xbox";
 
 test("clearing the cache preserves the library and reloads game details", async () => {
@@ -13,7 +14,13 @@ test("clearing the cache preserves the library and reloads game details", async 
       marks: { [id]: { note: "保留的笔记" } },
     }) },
     network: { [catalog]: () => ({ delay: ++calls === 2 ? 1000 : 0, body: { Products: [{ ProductId: productId, LocalizedProperties: [
-      { Language: "zh-CN", ProductDescription: "游戏介绍" },
+      { Language: "zh-CN", ProductDescription: "游戏介绍",
+        Images: [
+          { ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/cover.png" },
+          { ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/shot.png" },
+        ],
+        CMSVideos: [{ VideoPurpose: "trailer",
+          HLS: "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/preview.m3u8" }] },
     ] }] } }) },
   });
 
@@ -23,7 +30,8 @@ test("clearing the cache preserves the library and reloads game details", async 
   await app.press("id:close");
   await app.press("id:settings");
   await app.waitFor("id:clear-cache");
-  const nonzero = () => app.texts().some(text => /^图片和游戏详情缓存 · [1-9][\d.]* (?:B|KiB|MiB)$/.test(text));
+  const nonzero = () => app.texts().some(text => text.startsWith(chinese["cache.size"].split("%{size}")[0]) &&
+    /[1-9][\d.]* (?:B|KiB|MiB)$/.test(text));
   await app.waitUntil(nonzero);
 
   app.onDialog(dialog => dialog.buttons[0]);
@@ -46,7 +54,7 @@ test("clearing the cache preserves the library and reloads game details", async 
   await app.waitUntil(nonzero);
   app.onDialog(dialog => dialog.buttons[1]);
   await app.press("id:clear-cache");
-  await app.waitFor("图片和游戏详情缓存 · 0 B");
+  await app.waitFor(chinese["cache.size"].replace("%{size}", "0 B"));
   expect(app.enabled("id:clear-cache")).toBe(false);
   expect(app.shows("id:settings-panel")).toBe(true);
   const saved = JSON.parse(app.storage().testLibrary);

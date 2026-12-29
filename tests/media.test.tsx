@@ -39,7 +39,13 @@ test("damaged Simplified Chinese catalog text falls back to official Traditional
     { id: "p:" + otherId, productId: otherId, source: "xbox", name: "Other Game" },
   ];
   const product = (ProductId: string, Language: string, ProductTitle: string, ProductDescription: string) => ({
-    ProductId, LocalizedProperties: [{ Language, ProductTitle, ProductDescription }],
+    ProductId, LocalizedProperties: [{ Language, ProductTitle, ProductDescription,
+      Images: [
+        { ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/cover.png" },
+        { ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/shot.png" },
+      ],
+      CMSVideos: [{ VideoPurpose: "trailer", HLS: trailer }],
+    }],
   });
   const simplified = [product(productId, "zh-Hans", "�????", "????�????"),
     product(otherId, "zh-Hans", "正常游戏", "正常的游戏简介。")];
@@ -108,7 +114,8 @@ test("the official website works without other media and never uses the support 
   await app.press("id:close");
   await app.press("id:game-" + id);
   await app.waitFor("id:official-website");
-  expect(app.requests().length).toBe(1);
+  // A catalog without cover, screenshots, or trailers probes the nearby and English locales once.
+  expect(app.requests().length).toBe(3);
 });
 
 test("a cache miss fetches localized media once and stores it separately from game records", async () => {
@@ -193,7 +200,12 @@ test("expired details survive a failed refresh and are replaced on the next succ
   const app = await open("../App.tsx", {
     width: 1220, height: 800, storage, clock: { time: start },
     network: { [catalog]: () => ++calls === 2 ? { status: 400 } : { body: { Products: [{
-      ProductId: productId, LocalizedProperties: [{ Language: "zh-CN", ProductDescription: "介绍 " + calls }],
+      ProductId: productId, LocalizedProperties: [{ Language: "zh-CN", ProductDescription: "介绍 " + calls,
+        Images: [
+          { ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/cover.png" },
+          { ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/shot.png" },
+        ],
+        CMSVideos: [{ VideoPurpose: "trailer", HLS: trailer }] }],
     }] } } },
   });
   for (const day of [0, 6, 8, 9, 10]) {
@@ -232,7 +244,12 @@ test("store facts are available without a description and fit a narrow screen", 
     { Name: "120fps", ApplicablePlatforms: ["Desktop"] },
   ] }, MarketProperties: [{ OriginalReleaseDate: "2021-11-09T18:00:00Z", ContentRatings: [
     { RatingSystem: "ESRB", RatingId: "ESRB:T", RatingDescriptors: ["ESRB:Vio"], InteractiveElements: ["ESRB:UseInt"] },
-  ] }] };
+  ] }], LocalizedProperties: [{ Language: "zh-CN",
+    Images: [
+      { ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/cover.png" },
+      { ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/shot.png" },
+    ],
+    CMSVideos: [{ VideoPurpose: "trailer", HLS: trailer }] }] };
   const app = await open("../App.tsx", { platform: "android", width: 360, height: 740, storage,
     network: { [catalog]: { body: { Products: [product] } } } });
   await app.press("id:game-" + id);
@@ -304,7 +321,7 @@ test("sync seeds localized detail records without another catalog call on open",
 
 test("large screens open the original screenshot and retry it after both sizes fail", async () => {
   const app = await open("../App.tsx", {
-    width: 2560, height: 1440, storage, network: { [catalog]: { body } }, reducedMotion: true,
+    platform: "windows", width: 2560, height: 1440, storage, network: { [catalog]: { body } }, reducedMotion: true,
   });
   await app.press("id:game-" + id);
   await app.waitFor("id:screenshot-0");
@@ -350,6 +367,7 @@ test("trailers mount one native player on demand, replay it and return to the sa
   await app.clock!.runFor(50);
   expect(videos()).toBe(1);
   await app.keyboard.press("Escape");
+  await app.clock!.runFor(50);
   expect(videos()).toBe(0);
   expect(app.shows("id:game-description")).toBe(true);
   await app.press("id:play-trailer-1");
@@ -362,6 +380,34 @@ test("trailers mount one native player on demand, replay it and return to the sa
   expect(videos()).toBe(0);
   expect(app.requests().filter(r => r.url.includes("displaycatalog.")).length).toBe(1);
   expect(app.storage().testLibrary.includes("cdn.trailers.")).toBe(false);
+});
+
+test("native trailer controls hide after inactivity and reappear when the video is tapped", async () => {
+  const app = await open("../App.tsx", {
+    platform: "windows", width: 1220, height: 800, storage, clock: {}, reducedMotion: true,
+    network: { [catalog]: { body }, [trailer]: { body: mediaPlaylist } },
+  });
+  await app.press("id:game-" + id);
+  await app.waitFor("id:play-trailer-0");
+  await app.press("id:play-trailer-0");
+  await app.waitFor("id:trailer-video");
+  expect(app.enabled("id:trailer-cc-toggle")).toBe(false);
+  expect(app.accessibility("id:trailer-cc-toggle")?.selected).toBe(false);
+  expect(app.shows("id:trailer-surface")).toBe(false);
+  app.clock!.pause();
+  await app.clock!.runFor(3001);
+  expect(app.shows("id:trailer-surface")).toBe(true);
+  await app.press("id:trailer-surface");
+  expect(app.shows("id:trailer-surface")).toBe(false);
+  await app.press("id:trailer-fullscreen");
+  expect(app.shows("id:trailer-fullscreen-close")).toBe(true);
+  await app.clock!.runFor(3001);
+  expect(app.shows("id:trailer-surface")).toBe(true);
+  await app.press("id:trailer-surface");
+  expect(app.shows("id:trailer-surface")).toBe(false);
+  await app.press("id:trailer-fullscreen-close");
+  await app.clock!.runFor(50);
+  expect(app.shows("id:trailer-viewer")).toBe(false);
 });
 
 test("trailer quality defaults to the best bitrate, copies only the selected CDN link and supports auto", async () => {
@@ -403,16 +449,105 @@ test("trailer quality defaults to the best bitrate, copies only the selected CDN
   await app.press("id:trailer-copy");
   expect(app.clipboard()).toBe(stream);
   await app.press("id:trailer-close");
+  await app.waitUntil(() => !app.shows("id:trailer-viewer"));
   await app.press("id:play-trailer-0");
   await app.waitFor("1080p");
   expect(app.requests().filter(r => r.url === trailer).length).toBe(1);
   expect(app.requests().filter(r => r.url === stream).length).toBe(1);
 });
 
+test("trailers load local captions by default and let viewers turn them off or restore the original audio", async () => {
+  const chinese = new URL("cn.vtt", trailer).href;
+  const english = new URL("en.vtt", trailer).href;
+  const vtt = (line: string) => "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n" + line;
+  const hls = [
+    "#EXTM3U",
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="[Original]",LANGUAGE="eng",DEFAULT=YES,URI="audio.m3u8"',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="AD zh-hans",LANGUAGE="zho",URI="description.m3u8"',
+    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="CC en-us",LANGUAGE="eng",URI="en.vtt"',
+    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="CC zh-hans",LANGUAGE="zho",URI="cn.vtt"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,AUDIO="a",SUBTITLES="s"',
+    "high.mp4.m3u8",
+  ].join("\n");
+  const app = await open("../App.tsx", {
+    platform: "windows", width: 1220, height: 800, storage, reducedMotion: true,
+    network: { [catalog]: { body }, [trailer]: { body: hls }, [chinese]: { body: vtt("示例字幕") }, [english]: { body: vtt("Example") } },
+  });
+  await app.press("id:game-" + id);
+  await app.waitFor("id:play-trailer-0");
+  await app.press("id:play-trailer-0");
+  await app.waitFor("id:trailer-cc");
+  await app.waitUntil(() => app.accessibility("id:trailer-cc-toggle")?.selected === true);
+  expect(app.enabled("id:trailer-cc-toggle")).toBe(true);
+  expect(app.texts().some(text => text.startsWith("画面描述音轨"))).toBe(true);
+  expect(app.requests().filter(request => request.url === chinese).length).toBe(1);
+  expect(app.requests().some(request => request.url === english)).toBe(false);
+  await app.press("id:trailer-cc");
+  expect(app.shows("CC · 关闭")).toBe(false);
+  await app.keyboard.press("Escape");
+  await app.press("id:trailer-cc-toggle");
+  expect(app.accessibility("id:trailer-cc-toggle")?.selected).toBe(false);
+  await app.press("id:trailer-audio");
+  await app.press("原声音轨");
+  await app.waitFor("id:trailer-video");
+  expect(app.texts()).toContain("原声音轨");
+  expect(app.accessibility("id:trailer-cc-toggle")?.selected).toBe(false);
+  expect(app.requests().filter(request => request.url === chinese).length).toBe(1);
+  await app.press("id:trailer-fullscreen");
+  expect(app.shows("id:trailer-cc")).toBe(false);
+  await app.press("id:trailer-cc-toggle");
+  expect(app.accessibility("id:trailer-cc-toggle")?.selected).toBe(true);
+  await app.waitUntil(() => app.requests().filter(request => request.url === chinese).length === 2);
+  await app.press("id:trailer-fullscreen-close");
+  await app.waitUntil(() => !app.shows("id:trailer-viewer"));
+});
+
+for (const [name, nearbyLine, useEnglish] of [
+  ["hide a mislabeled Chinese track and use the nearby language", "繁體字幕", false],
+  ["hide both mislabeled Chinese tracks and fall back to English", "Example", true],
+] as const) {
+  test("trailer captions " + name, async () => {
+    const chinese = new URL("cn.vtt", trailer).href;
+    const nearby = new URL("tw.vtt", trailer).href;
+    const english = new URL("en.vtt", trailer).href;
+    const hls = [
+      "#EXTM3U",
+      '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="CC en-us",LANGUAGE="eng",URI="en.vtt"',
+      '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="CC zh-hant",LANGUAGE="zho",URI="tw.vtt"',
+      '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="CC zh-hans",LANGUAGE="zho",URI="cn.vtt"',
+      '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,SUBTITLES="s"',
+      "high.mp4.m3u8",
+    ].join("\n");
+    const vtt = (line: string) => "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n" + line;
+    const app = await open("../App.tsx", {
+      platform: "windows", width: 1220, height: 800, storage, reducedMotion: true,
+      network: { [catalog]: { body }, [trailer]: { body: hls }, [chinese]: { body: vtt("Example") },
+        [nearby]: { body: vtt(nearbyLine) }, [english]: { body: vtt("Example") } },
+    });
+    await app.press("id:game-" + id);
+    await app.waitFor("id:play-trailer-0");
+    await app.press("id:play-trailer-0");
+    const expected = useEnglish ? [chinese, nearby, english] : [chinese, nearby];
+    await app.waitUntil(() => app.requests().some(request => request.url === expected.at(-1)));
+    expect(app.requests().map(request => request.url).filter(url => [chinese, nearby, english].includes(url))).toEqual(expected);
+    expect(app.shows("id:trailer-cc")).toBe(!useEnglish);
+    expect(app.accessibility("id:trailer-cc-toggle")?.selected).toBe(true);
+    if (!useEnglish) {
+      expect(app.texts().some(text => /^CC · .*(?:繁体|zh-hant)/.test(text))).toBe(true);
+      await app.press("id:trailer-cc");
+      expect(app.texts().some(text => /^CC · .*(?:简体|zh-hans)/.test(text))).toBe(false);
+    }
+  });
+}
+
 test("DASH and HLS keep the selected quality across source changes and never copy local manifests", async () => {
   const dash = trailer.replace("preview.m3u8", "clip.mpd");
   const product = { Products: [{ ProductId: productId, LocalizedProperties: [{
     Language: "zh-CN", CMSVideos: [{ ...clips[0], DASH: dash }],
+    Images: [
+      { ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/cover.png" },
+      { ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/shot.png" },
+    ],
   }] }] };
   const mpd = `<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT30S">
     <Period duration="PT30S"><AdaptationSet contentType="video" mimeType="video/mp4">
@@ -456,13 +591,19 @@ test("Android skips missing MP4s and uses combined audio and video for split HLS
   const mp4 = new URL(asset(1) + ".mp4", trailer).href;
   const missing = new URL(asset(2) + ".mp4", trailer).href;
   const dash = trailer.replace(".m3u8", ".mpd");
+  const captions = new URL("en.vtt", stream).href;
   const product = { Products: [{ ProductId: productId, LocalizedProperties: [{
     Language: "zh-CN", CMSVideos: [{ ...clips[0], DASH: dash }],
+    Images: [
+      { ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/cover.png" },
+      { ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/shot.png" },
+    ],
   }] }] };
   const hls = [
     "#EXTM3U",
     '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio.m3u8"',
-    '#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,AUDIO="a"',
+    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="CC en-us",LANGUAGE="eng",URI="en.vtt"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,AUDIO="a",SUBTITLES="s"',
     new URL(asset(2) + ".mp4.m3u8", stream).href,
     '#EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=640x360,AUDIO="a"',
     cdn + ".mp4.m3u8",
@@ -476,6 +617,7 @@ test("Android skips missing MP4s and uses combined audio and video for split HLS
   const app = await open("../App.tsx", {
     platform: "android", storage, reducedMotion: true, network: {
       [catalog]: { body: product }, [trailer]: { status: 404 }, [stream]: { body: hls }, [dash]: { body: mpd },
+      [captions]: { body: "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nExample" },
       ["HEAD " + missing]: { status: 404 }, ["HEAD " + mp4]: () => ({ status: available ? 200 : 404 }),
     },
   });
@@ -484,6 +626,11 @@ test("Android skips missing MP4s and uses combined audio and video for split HLS
   await app.waitFor("id:play-trailer-0");
   await app.press("id:play-trailer-0");
   await app.waitFor("id:trailer-quality");
+  await app.waitFor("id:trailer-cc-toggle");
+  await app.waitUntil(() => app.requests().some(r => r.method === "GET" && r.url === captions));
+  expect(app.enabled("id:trailer-cc-toggle")).toBe(true);
+  expect(app.accessibility("id:trailer-cc-toggle")?.selected).toBe(true);
+  expect(app.shows("id:trailer-cc")).toBe(false);
   expect(app.requests().filter(r => r.method === "HEAD").map(r => r.url)).toEqual([missing, mp4]);
   expect(app.accessibility("id:trailer-copy")?.name).toBe("复制 360p 链接");
   await app.press("id:trailer-copy");
@@ -530,6 +677,10 @@ test("a timed out DASH probe preserves the query on fallback and retries after b
   const backup = stream.replace("preview.m3u8?packagedStreaming=true", "clip.mpd?key=a%2Fb&quality=high");
   const product = { Products: [{ ProductId: productId, LocalizedProperties: [{
     Language: "zh-CN", CMSVideos: [{ VideoPurpose: "Trailer", DASH: dash, PreviewImage: { Uri: poster } }],
+    Images: [
+      { ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/cover.png" },
+      { ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/shot.png" },
+    ],
   }] }] };
   let attempts = 0;
   const app = await open("../App.tsx", {
@@ -557,6 +708,10 @@ test("a late playlist cannot replace a switched source and a malformed manifest 
   const dash = trailer.replace("preview.m3u8", "slow.mpd");
   const product = { Products: [{ ProductId: productId, LocalizedProperties: [{
     Language: "zh-CN", CMSVideos: [{ ...clips[0], DASH: dash }],
+    Images: [
+      { ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/cover.png" },
+      { ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/shot.png" },
+    ],
   }] }] };
   const app = await open("../App.tsx", {
     platform: "windows", width: 1220, height: 800, storage, clock: {}, reducedMotion: true,
@@ -632,6 +787,7 @@ test("Windows prefers DASH and keeps the trailer volume when switching to HLS or
   expect(app.texts()).toContain("25%");
   expect(app.accessibility("id:trailer-mute")?.name).toBe("静音");
   await app.press("id:trailer-close");
+  await app.clock!.runFor(50);
   await app.press("id:play-trailer-1");
   expect(app.shows("id:trailer-switch")).toBe(false);
   await app.press("id:trailer-copy");
@@ -663,6 +819,7 @@ test("a failed poster falls back to a screenshot while a separate video track lo
   await app.waitFor("id:trailer-video");
   expect(app.count("id:trailer-frame-0")).toBe(0);
   await app.press("id:trailer-close");
+  await app.waitUntil(() => !app.shows("id:trailer-viewer"));
   await app.press("id:close");
   await app.wait(1000);
   expect(app.requests().filter(r => r.url === trailer).length).toBe(1);
@@ -724,13 +881,14 @@ test("translated trailer controls stay visible when a narrow phone rotates", asy
     expect(app.shows("id:trailer-landscape")).toBe(false);
     for (const [width, height] of [[320, 640], [640, 320]]) {
       await app.setViewport(width, height);
-      for (const name of ["video", "copy", "quality", "replay", "switch", "mute", "volume", "fullscreen", "close"]) {
+      for (const name of ["video", "copy", "quality", "replay", "switch", "mute", "volume", "fullscreen", "close", "cc-toggle"]) {
         const box = app.layout("id:trailer-" + name)!;
         expect(box.width > 0 && box.height > 0 && box.x >= 0 && box.x + box.width <= width + 1).toBe(true);
         expect(box.y >= 23 && box.y + box.height <= height - 19).toBe(true);
       }
     }
     await app.press("id:trailer-close");
+    await app.waitUntil(() => !app.shows("id:trailer-viewer"));
     expect(app.shows("id:game-description")).toBe(true);
   }
 });
@@ -764,7 +922,7 @@ test("media can retry on mobile without blocking the rest of the game details", 
   await app.press("id:screenshot-close");
   await app.press("id:play-trailer-0");
   await app.waitFor("id:trailer-video");
-  for (const name of ["video", "replay", "copy", "mute", "volume", "fullscreen", "close"]) {
+  for (const name of ["video", "replay", "copy", "mute", "volume", "fullscreen", "close", "cc-toggle"]) {
     const box = app.layout("id:trailer-" + name)!;
     expect(box.width > 0 && box.x >= 0 && box.x + box.width <= 361).toBe(true);
     expect(box.y >= 34 && box.y + box.height <= 693).toBe(true);
@@ -776,6 +934,9 @@ test("media can retry on mobile without blocking the rest of the game details", 
   const video = app.layout("id:trailer-video")!;
   expect([video.width, video.height]).toEqual([740, 360]);
   expect(app.layout("id:trailer-fullscreen")!.y >= 35).toBe(true);
+  const fullscreenCC = app.layout("id:trailer-cc-toggle")!;
+  expect(fullscreenCC.width > 0 && fullscreenCC.x >= 0 && fullscreenCC.x + fullscreenCC.width <= 740).toBe(true);
+  expect(fullscreenCC.y >= 35 && fullscreenCC.y + fullscreenCC.height <= 312).toBe(true);
   await app.press("id:trailer-fullscreen");
   expect(app.accessibility("id:trailer-fullscreen")?.name).toBe("进入全屏");
   expect(app.shows("id:trailer-landscape")).toBe(false);
@@ -785,6 +946,7 @@ test("media can retry on mobile without blocking the rest of the game details", 
   expect(app.shows("id:trailer-close")).toBe(true);
   expect(app.requests().filter(r => r.url === trailer).length).toBe(1);
   await app.press("id:trailer-close");
+  await app.waitUntil(() => !app.shows("id:trailer-viewer"));
   await app.press("id:close");
   expect(attempts).toBe(2);
 });
@@ -817,9 +979,95 @@ test("Android details can open and zoom the cover and store screenshots", async 
   expect(app.shows("id:close")).toBe(true);
 });
 
+for (const platform of ["ios", "android"] as const) {
+  test(`${platform} switches screenshots with horizontal swipes without disrupting zoom`, async () => {
+    const screenshots = { Products: [{ ProductId: productId, LocalizedProperties: [{
+      Language: "zh-Hans", Images: [shot("first"), shot("second"), shot("third")],
+    }] }] };
+    const app = await open("../App.tsx", {
+      platform, width: 360, height: 740, safeArea: { top: 35, bottom: 48 },
+      storage, network: { [catalog]: { body: screenshots } },
+    });
+    await app.press("id:game-" + id);
+    await app.waitFor("id:screenshot-1");
+    await app.press("id:screenshot-0");
+    await app.waitFor("id:screenshot-full");
+    const name = () => app.accessibility("id:screenshot-full")?.name;
+
+    await app.drag("id:screenshot-full", { x: -120 });
+    expect(name()).toBe("截图 2 / 3");
+    await app.drag("id:screenshot-full", { x: -120 });
+    expect(name()).toBe("截图 3 / 3");
+    await app.drag("id:screenshot-full", { x: -120 });
+    expect(name()).toBe("截图 1 / 3");
+    await app.drag("id:screenshot-full", { x: 120 });
+    expect(name()).toBe("截图 3 / 3");
+    await app.drag("id:screenshot-full", { x: 120 });
+    expect(name()).toBe("截图 2 / 3");
+    await app.drag("id:screenshot-full", { x: 120 });
+    expect(name()).toBe("截图 1 / 3");
+    await app.drag("id:screenshot-full", { x: -20 });
+    expect(name()).toBe("截图 1 / 3");
+    await app.drag("id:screenshot-full", { y: 100 });
+    expect(name()).toBe("截图 1 / 3");
+
+    await app.press("id:screenshot-zoom-in");
+    await app.waitFor("150%");
+    await app.drag("id:screenshot-full", { x: -120 });
+    expect(name()).toBe("截图 1 / 3");
+    expect(app.shows("150%")).toBe(true);
+    await app.press("id:screenshot-zoom-out");
+    await app.waitFor("100%");
+    await app.drag("id:screenshot-full", { x: -120 });
+    expect(name()).toBe("截图 2 / 3");
+  });
+}
+
+test("phone image viewers fill the screen, place navigation on the sides and follow landscape rotation", async () => {
+  const app = await open("../App.tsx", {
+    platform: "android", width: 360, height: 740, safeArea: { top: 35, bottom: 48 },
+    storage, network: { [catalog]: { body } },
+  });
+  await app.press("id:game-" + id);
+  await app.waitFor("id:screenshot-1");
+  await app.press("id:screenshot-0");
+  await app.waitFor("id:screenshot-full");
+  expect(app.shows("id:screenshot-orientation")).toBe(true);
+  const image = app.layout("id:screenshot-full")!;
+  expect(image.height > 600).toBe(true);
+  expect(image.y >= 34 && image.y + image.height <= 693).toBe(true);
+  const previous = app.layout("id:screenshot-previous")!;
+  const next = app.layout("id:screenshot-next")!;
+  const close = app.layout("id:screenshot-close")!;
+  const zoom = app.layout("id:screenshot-zoom-in")!;
+  expect(previous.width >= 44 && previous.height >= 44).toBe(true);
+  expect(previous.x < 40 && next.x + next.width > 320).toBe(true);
+  expect(Math.abs(previous.y + previous.height / 2 - next.y - next.height / 2) < 1).toBe(true);
+  expect(close.x > 280 && close.y < 100).toBe(true);
+  expect(zoom.y + zoom.height > 600).toBe(true);
+  await app.setViewport(740, 360);
+  await app.press("id:screenshot-next");
+  await app.waitFor("id:screenshot-full");
+  expect(app.accessibility("id:screenshot-full")?.name).toBe("截图 2 / 2");
+  const landscape = app.layout("id:screenshot-full")!;
+  expect(landscape.width).toBe(740);
+  expect(Math.abs(landscape.height - 277) <= 1).toBe(true);
+  for (const name of ["full", "previous", "next", "close", "zoom-in", "zoom-out"]) {
+    const box = app.layout("id:screenshot-" + name)!;
+    expect(box.width > 0 && box.height > 0 && box.x >= 0 && box.x + box.width <= 741).toBe(true);
+    expect(box.y >= 34 && box.y + box.height <= 360 - 48 + 1).toBe(true);
+  }
+  await app.press("id:screenshot-close");
+  expect(app.shows("id:screenshot-orientation")).toBe(false);
+});
+
 const description = "探索墨西哥的开放世界。".repeat(28);
 const refreshCatalog = { body: { Products: [{ ProductId: productId, LocalizedProperties: [{
   Language: "zh-Hans", ProductDescription: description,
+  Images: [
+    { ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/cover.png" },
+    { ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/shot.png" },
+  ],
   CMSVideos: Array.from({ length: 5 }, (_, i) => ({ VideoPurpose: "trailer", Uri: legacy + "/" + i })),
 }] }] } };
 
@@ -900,4 +1148,65 @@ test("manual score refresh preserves an unsaved match and expanded description",
   expect(app.value("id:match")).toBe("draft only");
   expect(app.texts()).toContain(description);
   expect(app.requests().filter(request => request.url.includes("displaycatalog.")).length).toBe(1);
+});
+
+test("missing screenshots and trailers fall back to the nearby locale before English", async () => {
+  const cover = (name: string) => ({ ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/" + name + ".png" });
+  const shot = (name: string) => ({ ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/" + name + ".png" });
+  const hero = (caption: string, name: string) => ({ VideoPurpose: "HeroTrailer", Caption: caption,
+    HLS: "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/" + name + ".m3u8" });
+  const local = { Language: "zh-Hans", ProductDescription: "简体介绍", Images: [cover("local-cover")] };
+  const nearby = { Language: "zh-Hant", Images: [cover("nearby-cover"), shot("nearby-1"), shot("nearby-2")],
+    CMSVideos: [hero("繁體預告", "nearby")] };
+  const english = { Language: "en-US", Images: [cover("english-cover"), shot("english-1")],
+    CMSVideos: [hero("English trailer", "english")] };
+  const app = await open("../App.tsx", {
+    width: 1220, height: 800, storage,
+    network: { [catalog]: request => {
+      if (request.url.includes("languages=zh-tw")) {
+        return { body: { Products: [{ ProductId: productId, LocalizedProperties: [nearby] }] } };
+      }
+      if (request.url.includes("languages=en-us,")) {
+        return { body: { Products: [{ ProductId: productId, LocalizedProperties: [english] }] } };
+      }
+      return { body: { Products: [{ ProductId: productId, LocalizedProperties: [local] }] } };
+    } },
+  });
+  await app.press("id:game-" + id);
+  await app.waitFor("id:game-description");
+  expect(app.texts().join(" ")).toContain("简体介绍");
+  expect(app.shows("id:screenshot-1")).toBe(true);
+  expect(app.accessibility("id:screenshot-1")?.name).toBe("截图 2 / 2");
+  expect(app.shows("繁體預告")).toBe(true);
+  expect(app.shows("English trailer")).toBe(false);
+  const locales = app.requests().filter(request => request.url.includes("displaycatalog."))
+    .map(request => request.url.split("languages=")[1]?.split(",")[0]);
+  expect(locales).toEqual(["zh-cn", "zh-tw"]);
+});
+
+test("English media is used when neither the local nor nearby locale has any", async () => {
+  const cover = (name: string) => ({ ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/" + name + ".png" });
+  const shot = (name: string) => ({ ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/" + name + ".png" });
+  const local = { Language: "zh-Hans", ProductDescription: "简体介绍", Images: [cover("local-cover")] };
+  const english = { Language: "en-US", Images: [cover("english-cover"), shot("english-1")],
+    CMSVideos: [{ VideoPurpose: "trailer", Caption: "English trailer",
+      HLS: "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/english.m3u8" }] };
+  const app = await open("../App.tsx", {
+    width: 1220, height: 800, storage,
+    network: { [catalog]: request => {
+      if (request.url.includes("languages=zh-tw")) return { body: { Products: [] } };
+      if (request.url.includes("languages=en-us,")) {
+        return { body: { Products: [{ ProductId: productId, LocalizedProperties: [english] }] } };
+      }
+      return { body: { Products: [{ ProductId: productId, LocalizedProperties: [local] }] } };
+    } },
+  });
+  await app.press("id:game-" + id);
+  await app.waitFor("id:game-description");
+  expect(app.texts().join(" ")).toContain("简体介绍");
+  expect(app.shows("id:screenshot-0")).toBe(true);
+  expect(app.shows("English trailer")).toBe(true);
+  const locales = app.requests().filter(request => request.url.includes("displaycatalog."))
+    .map(request => request.url.split("languages=")[1]?.split(",")[0]);
+  expect(locales).toEqual(["zh-cn", "zh-tw", "en-us"]);
 });

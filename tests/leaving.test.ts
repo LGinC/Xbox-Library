@@ -1,15 +1,29 @@
 import { afterEach, expect, open, test } from "nsh/test";
-import { catalogIds, leavingCatalog, leavingMatches } from "../src/services/leaving";
+import {
+  catalogIds, departureDay, exitDatesFromProducts, leavingCatalog, leavingMatches, leavingRemaining,
+} from "../src/services/leaving";
 import type { Game } from "../src/core/state";
 
 const consoleId = "393f05bf-e596-4ef6-9487-6d4fa0eab987";
 const pcId = "cc7fc951-d00f-410e-9e02-5e4628e04163";
+const productUrl = "POST https://emerald.xboxservices.com/xboxcomfd/products*";
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
 const game = (id: string, values: Partial<Game> = {}): Game => ({
   id, name: id, title: id, played: false, sus: false, owned: false, gamePass: true, ...values,
 });
+
+const exitAt = Date.parse("2027-01-01T10:00:00Z");
+const productsBody = {
+  productSummaries: [
+    { productId: "9NBFGKQLMV33", passMetadataByPassProductId: {
+      CFQ7TTC0KHS0: { exitDateUTC: "2027-01-01T10:00:00Z" },
+      CFQ7TTC0P85B: { exitDateUTC: "9999-12-31T00:00:00Z" },
+    } },
+    { productId: "9NFZHXPSB473", passMetadataByPassProductId: {} },
+  ],
+};
 
 test("catalog validates Microsoft metadata and product IDs", () => {
   expect(catalogIds([{ siglId: consoleId }, { id: "9nbfgkqlmv33" }], consoleId)).toEqual(["9NBFGKQLMV33"]);
@@ -18,6 +32,22 @@ test("catalog validates Microsoft metadata and product IDs", () => {
     try { catalogIds(body, consoleId); } catch { failed = true; }
     expect(failed).toBe(true);
   }
+});
+
+test("product metadata yields the earliest plausible departure date", () => {
+  expect(exitDatesFromProducts(productsBody)).toEqual({ "9NBFGKQLMV33": exitAt });
+  let failed = false;
+  try { exitDatesFromProducts({}); } catch { failed = true; }
+  expect(failed).toBe(true);
+});
+
+test("departure day and remaining time switch from days to hours", () => {
+  expect(departureDay(exitAt)).toBe(Date.UTC(2026, 11, 31));
+  expect(leavingRemaining(exitAt, new Date(2026, 11, 29, 0, 43).getTime())).toEqual({ kind: "days", value: 2 });
+  expect(leavingRemaining(exitAt, new Date(2026, 11, 30, 23, 59).getTime())).toEqual({ kind: "days", value: 1 });
+  expect(leavingRemaining(exitAt, new Date(2026, 11, 31, 12, 0).getTime())).toEqual({ kind: "hours", value: 11 });
+  expect(leavingRemaining(exitAt, new Date(2026, 11, 31, 23, 30).getTime())).toEqual({ kind: "hours", value: 1 });
+  expect(leavingRemaining(exitAt, new Date(2027, 0, 1, 0, 0).getTime())).toEqual({ kind: "expired", value: 0 });
 });
 
 test("matches only unfinished Game Pass games without a permanent license", () => {
@@ -30,9 +60,12 @@ test("matches only unfinished Game Pass games without a permanent license", () =
     game("finished", { productId: "9NBFGKQLMV33", mark: finished }),
     game("notpass", { productId: "9NBFGKQLMV33", gamePass: false }),
   ];
-  const results = leavingMatches(library, { console: ["9NBFGKQLMV33"], pc: ["9NBFGKQLMV33", "9NFZHXPSB473"], checkedAt: 1 });
-  expect(results.map(item => [item.game.id, item.console, item.pc, item.base])).toEqual([
-    ["both", true, true, false], ["base", false, true, true],
+  const results = leavingMatches(library, {
+    console: ["9NBFGKQLMV33"], pc: ["9NBFGKQLMV33", "9NFZHXPSB473"],
+    exitDates: { "9NBFGKQLMV33": exitAt }, checkedAt: 1,
+  });
+  expect(results.map(item => [item.game.id, item.console, item.pc, item.base, item.exitAt])).toEqual([
+    ["both", true, true, false, exitAt], ["base", false, true, true, undefined],
   ]);
 });
 
@@ -42,42 +75,76 @@ test("catalog requests are anonymous and partial outages stay visible", async ()
     const url = String(input);
     requests.push([url, init?.credentials, init?.redirect]);
     if (url.includes(consoleId)) return new Response("", { status: 503 });
+    if (url.includes("emerald.xboxservices.com")) {
+      expect(init?.method).toBe("POST");
+      expect((init?.headers as Record<string, string>)["MS-CV"]).toBeTruthy();
+      const ids = JSON.parse(String(init?.body)).productIds;
+      expect(ids).toEqual(["9NFZHXPSB473"]);
+      return new Response(JSON.stringify({ productSummaries:
+        productsBody.productSummaries.filter(item => ids.includes(item.productId)) }), { status: 200 });
+    }
     return new Response(JSON.stringify([{ siglId: pcId }, { id: "9NFZHXPSB473" }]), { status: 200 });
   };
-  const result = await leavingCatalog();
+  const result = await leavingCatalog(undefined, true);
   expect(result.console).toBe(null);
   expect(result.pc).toEqual(["9NFZHXPSB473"]);
-  expect(requests.length).toBe(2);
-  expect(requests.every(([url, credentials, redirect]) => url.startsWith("https://catalog.gamepass.com/") &&
-    url.includes("market=US") && credentials === "omit" && redirect === "error")).toBe(true);
+  expect(result.exitDates).toEqual({});
+  expect(requests.length).toBe(3);
+  expect(requests.every(([url, credentials, redirect]) => url.startsWith("https://catalog.gamepass.com/") ||
+    url.startsWith("https://emerald.xboxservices.com/")) &&
+    requests.every(([, credentials, redirect]) => credentials === "omit" && redirect === "error")).toBe(true);
+});
+
+test("a failed product-date lookup keeps the leaving list usable", async () => {
+  globalThis.fetch = async input => {
+    const url = String(input);
+    if (url.includes("emerald.xboxservices.com")) return new Response("", { status: 503 });
+    return new Response(JSON.stringify([{ siglId: pcId }, { id: "9NBFGKQLMV33" }]), { status: 200 });
+  };
+  const result = await leavingCatalog(undefined, true);
+  expect(result.pc).toEqual(["9NBFGKQLMV33"]);
+  expect(result.exitDates).toEqual({});
 });
 
 test("catalog fails when neither platform can be loaded", async () => {
   globalThis.fetch = async () => { throw new Error("offline"); };
   let failed = false;
-  try { await leavingCatalog(); } catch { failed = true; }
+  try { await leavingCatalog(undefined, true); } catch { failed = true; }
   expect(failed).toBe(true);
 });
 
-test("statistics show matched games, partial availability and refresh", async () => {
+test("statistics show departure date, days and hours before departure", async () => {
   const subscribed = { id: "subscribed", name: "Pass Game", source: "manual", gamePass: true, owned: false, productId: "9NBFGKQLMV33" };
   const owned = { ...subscribed, id: "owned", name: "Purchased", owned: true };
-  const now = Date.now();
+  const start = new Date(2026, 11, 29, 0, 43).getTime();
   const app = await open("../App.tsx", {
-    width: 1220, height: 800,
+    width: 1220, height: 800, clock: { time: start },
     storage: { testLibrary: JSON.stringify({ lang: "en", games: [subscribed, owned], settings: { online: true },
-      mc: { subscribed: { status: "ok", ts: now }, owned: { status: "ok", ts: now } },
-      hltb: { subscribed: { status: "ok", ts: now }, owned: { status: "ok", ts: now } } }) },
-    network: { "GET https://catalog.gamepass.com/sigls/v3*": request => request.url.includes(consoleId)
-      ? { status: 503 } : { body: [{ siglId: pcId }, { id: "9NBFGKQLMV33" }] } },
+      mc: { subscribed: { status: "ok", ts: start }, owned: { status: "ok", ts: start } },
+      hltb: { subscribed: { status: "ok", ts: start }, owned: { status: "ok", ts: start } } }) },
+    network: {
+      "GET https://catalog.gamepass.com/sigls/v3*": request => request.url.includes(consoleId)
+        ? { status: 503 } : { body: [{ siglId: pcId }, { id: "9NBFGKQLMV33" }] },
+      [productUrl]: { body: productsBody },
+    },
   });
   await app.press("id:stats");
   await app.waitFor("id:leaving-subscribed");
   expect(app.shows("id:leaving-owned")).toBe(false);
   expect(app.shows("A platform catalog could not be loaded; results are incomplete.")).toBe(true);
+  expect(app.shows("Estimated departure: Dec 31, 2026")).toBe(true);
+  expect(app.shows("2 days left")).toBe(true);
+  app.clock!.setSystemTime(new Date(2026, 11, 31, 12, 0).getTime());
+  await app.clock!.runFor(60_000);
+  expect(app.shows("11 hours left")).toBe(true);
+  app.clock!.setSystemTime(new Date(2026, 11, 31, 23, 30).getTime());
+  await app.clock!.runFor(60_000);
+  expect(app.shows("1 hour left")).toBe(true);
   await app.press("id:leaving-refresh");
-  await app.waitUntil(() => app.requests().filter(request => request.url.includes("catalog.gamepass.com")).length === 4);
+  await app.waitUntil(() => app.requests().filter(request => request.url.includes(consoleId) || request.url.includes(pcId)).length === 4);
   expect(app.requests().filter(request => request.url.includes("catalog.gamepass.com"))
+    .every(request => !request.url.includes("9NBFGKQLMV33"))).toBe(true);
+  expect(app.requests().filter(request => request.url.startsWith("https://emerald.xboxservices.com/"))
     .every(request => !request.url.includes("9NBFGKQLMV33"))).toBe(true);
 });
 
@@ -98,15 +165,68 @@ test("failed catalog lookups can be retried", async () => {
     storage: { testLibrary: JSON.stringify({ lang: "en", games: [{ id: "subscribed", name: "Pass Game", source: "manual",
       gamePass: true, owned: false, productId: "9NBFGKQLMV33" }], settings: { online: true },
       mc: { subscribed: { status: "ok", ts: now } }, hltb: { subscribed: { status: "ok", ts: now } } }) },
-    network: { "GET https://catalog.gamepass.com/sigls/v3*": request => {
-      requests++;
-      if (requests <= 2) return { status: 503 };
-      return { body: [{ siglId: request.url.includes(consoleId) ? consoleId : pcId }, { id: "9NBFGKQLMV33" }] };
-    } },
+    network: {
+      "GET https://catalog.gamepass.com/sigls/v3*": request => {
+        if (!request.url.includes(consoleId) && !request.url.includes(pcId)) return { status: 503 };
+        requests++;
+        if (requests <= 2) return { status: 503 };
+        return { body: [{ siglId: request.url.includes(consoleId) ? consoleId : pcId }, { id: "9NBFGKQLMV33" }] };
+      },
+      [productUrl]: { body: productsBody },
+    },
   });
   await app.press("id:stats");
   await app.waitFor("Could not load the catalogs. Check your connection and retry.");
   await app.press("id:leaving-refresh");
   await app.waitFor("id:leaving-subscribed");
   expect(requests).toBe(4);
+});
+
+test("leaving cards show platform minimum plans and cached MC scores on narrow screens", async () => {
+  const start = Date.parse("2026-12-29T12:00:00Z");
+  const subscribed = { id: "subscribed", name: "A Very Long Game Title That Must Wrap Within the Card", source: "manual",
+    gamePass: true, owned: false, productId: "9NBFGKQLMV33" };
+  const unscored = { id: "unscored", name: "Unknown Plan Game", source: "manual",
+    gamePass: true, owned: false, productId: "9NFZHXPSB473" };
+  const active = { entryDateUTC: "2026-01-01T00:00:00Z", exitDateUTC: "2027-01-01T10:00:00Z" };
+  const products = { productSummaries: [
+    { productId: subscribed.productId, availableOn: ["XboxOne", "PC"], passMetadataByPassProductId: {
+      CFQ7TTC0P85B: active, CFQ7TTC0KHS0: active, CFQ7TTC0KGQ8: active,
+    } },
+    { productId: unscored.productId, availableOn: ["PC"], passMetadataByPassProductId: {} },
+  ] };
+  let failDetails = false;
+  const app = await open("../App.tsx", { platform: "android", width: 360, height: 800, reducedMotion: true,
+    clock: { time: start }, storage: { testLibrary: JSON.stringify({ lang: "en", settings: { online: true },
+      games: [subscribed, unscored],
+      mc: { subscribed: { status: "ok", meta: 88, genres: [], ts: start }, unscored: { status: "ok", genres: [], ts: start } },
+      hltb: { subscribed: { status: "ok", ts: start }, unscored: { status: "ok", ts: start } },
+    }) }, network: {
+      "GET https://catalog.gamepass.com/sigls/v3*": request => request.url.includes(consoleId)
+        ? { body: [{ siglId: consoleId }, { id: subscribed.productId }] }
+        : request.url.includes(pcId)
+          ? { body: [{ siglId: pcId }, { id: subscribed.productId }, { id: unscored.productId }] }
+          : { status: 503 },
+      [productUrl]: () => failDetails ? { status: 503 } : { body: products },
+    } });
+  await app.press("id:stats");
+  await app.waitFor("id:leaving-subscribed");
+  await app.waitFor("id:leaving-unscored");
+  expect(app.shows("Xbox · Minimum plan: Game Pass Premium")).toBe(true);
+  expect(app.shows("PC · Minimum plan: Game Pass Premium / PC Game Pass")).toBe(true);
+  expect(app.shows("PC · Minimum plan: Not confirmed")).toBe(true);
+  const text = app.texts().join(" ");
+  expect(text).toContain("MC 88");
+  expect(text).toContain("MC —");
+  for (const id of ["leaving-subscribed", "leaving-mc-subscribed", "leaving-plan-xbox-subscribed",
+    "leaving-plan-pc-subscribed", "leaving-unscored"]) {
+    const row = app.layout("id:" + id)!;
+    expect(row.x >= 0 && row.x + row.width <= 360).toBe(true);
+  }
+  expect(app.requests().some(request => request.url.includes("backend.metacritic.com"))).toBe(false);
+  failDetails = true;
+  await app.press("id:leaving-refresh");
+  await app.waitFor("A platform catalog could not be loaded; results are incomplete.");
+  expect(app.shows("Xbox · Minimum plan: Not confirmed")).toBe(true);
+  expect(app.texts().join(" ")).toContain("MC 88");
 });

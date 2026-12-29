@@ -5,11 +5,11 @@ import { hasGames, ready, page, state } from "./src/core/state";
 import { animateAccent, edge } from "./src/ui/accent";
 import { Action, Caption, primary, Icon, ink, muted, pad, Sheet, wide } from "./src/ui/controls";
 import { Connect, Manual, Welcome } from "./src/pages/Import";
-import { busy, close, connect, dialog, error, progress, selected, show, start, status, stopScores, switchPage, syncFailure, undo, unhide } from "./src/store";
+import { busy, close, connect, dialog, error, progress, selected, show, start, status, stopScores, switchPage, syncFailure, undo, unhide, upcoming } from "./src/store";
 import icon from "./assets/icon.webp";
 import { Library } from "./src/pages/Library";
 import { Orders } from "./src/pages/Orders";
-import { Details, GameMenu } from "./src/pages/Details";
+import { Details, GameMenu, UpcomingDetails } from "./src/pages/Details";
 import { Filters, Pick, Settings } from "./src/pages/Panels";
 import { Stats } from "./src/pages/Stats";
 import { UpdateNotice, Updates } from "./src/components/Updates";
@@ -47,7 +47,7 @@ function Header() {
 
 function Content() {
   const empty = () => !hasGames();
-  const isDetails = () => dialog() === "details";
+  const isDetails = () => dialog() === "details" || dialog() === "upcoming";
   const statistics = computed(() => page() === "stats");
   const showStatus = computed(() => !!(status() || error() || undo()));
   const showProgress = computed(() => progress() != null);
@@ -56,7 +56,7 @@ function Content() {
     r: () => { if (!dialog() && hasGames()) show("pick"); },
     s: () => { if (!dialog()) switchPage(page() === "stats" ? state().libraryView : "stats"); },
   }, { when: "notEditing" });
-  const titles: Record<string, TranslationKey> = { xbox: "setup.connect", add: "importTitle", settings: "menu.settings", updates: "update.title", filters: "chooseFilter", details: "app.details", gameMenu: "library.more", pick: "pick.title" };
+  const titles: Record<string, TranslationKey> = { xbox: "setup.connect", add: "importTitle", settings: "menu.settings", updates: "update.title", filters: "chooseFilter", details: "app.details", upcoming: "app.details", gameMenu: "library.more", pick: "pick.title" };
   return <View class="flex-1">
     <Header />
     {libraryPage() && empty() && <Welcome />}
@@ -85,7 +85,8 @@ function Content() {
         width={isDetails() ? 680 : 570} fade={isDetails()} scroll={dialog() !== "filters"}>
       {dialog() === "add" && <Manual />}
       {dialog() === "xbox" && <Connect />}
-      {isDetails() && !!selected() && <Details />}
+      {dialog() === "details" && !!selected() && <Details />}
+      {dialog() === "upcoming" && upcoming() && <UpcomingDetails game={upcoming()!} />}
       {dialog() === "gameMenu" && !!selected() && <GameMenu />}
       {dialog() === "pick" && <Pick />}
       {dialog() === "filters" && <Filters />}

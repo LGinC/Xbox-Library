@@ -62,7 +62,7 @@ test("orders persist historical rates and amounts, show estimates offline and us
   expect(saved().orders[2].localPrice).toBe(undefined);
   expect(app.texts().join(" ")).toContain("≈ CNY");
   const calls = app.requests().filter(r => r.url.includes("frankfurter.dev"));
-  expect(calls.map(r => r.url)).toEqual(["https://api.frankfurter.dev/v2/rates?from=2024-06-08&to=2024-06-10&base=CNY&quotes=USD"]);
+  expect(calls.map(r => r.url)).toEqual(["https://api.frankfurter.dev/v2/rates?from=2024-05-25&to=2024-06-24&base=CNY&quotes=USD"]);
   expect(calls[0].headers.Authorization).toBe(undefined);
 
   const reopened = await open("../App.tsx", { ...size, storage: app.storage() });
@@ -149,15 +149,63 @@ test("one unsupported currency cannot prevent other quotes or count as a zero es
   }) }, network: { [api]: request => request.url.includes("ZZZ") ? {status:422} : { body:[
     {base:"CNY", quote:"USD", ...quote(.125)},
     {base:"CNY", quote:"JPY", ...quote(20,"2024-05-24")},
-    {base:"CNY", quote:"JPY", ...quote(20,"2024-06-09")},
+    {base:"CNY", quote:"JPY", ...quote(20,"2024-06-23")},
   ] } } });
   const saved = () => JSON.parse(app.storage().testLibrary).orders;
   await app.waitUntil(() => saved()[0].localPrice?.totalMinor === 8000);
   expect(saved()[1].localPrice).toBe(undefined);
   expect(saved()[2].localPrice).toBe(undefined);
+  await app.waitUntil(() => app.texts().join(" ").includes("暂无历史汇率"));
   await app.press("id:stats");
   await app.press("id:report-spending");
   await app.waitFor("有 2 笔订单缺少汇率，未计入折算合计。");
   expect(app.texts().join(" ")).toContain("80.00");
   expect(app.accessibility("id:spending-row-ZZZ")?.name).toContain("3.00");
+});
+
+test("rates around the order date, including a later date or the previous year, are reused", async () => {
+  const app = await open("../App.tsx", { ...size, storage: { testLibrary: JSON.stringify({
+    ...library, games: [], orders: [
+      receipt("EARLY", "USD", 10, "2024-01-01"),
+      receipt("FWD", "USD", 10, "2024-06-08"),
+      receipt("TIE", "GBP", 10, "2024-06-08"),
+    ],
+  }) }, network: { [api]: { body: [
+    { base: "CNY", quote: "USD", ...quote(.14, "2023-12-29") },
+    { base: "CNY", quote: "USD", ...quote(.2, "2024-06-09") },
+    { base: "CNY", quote: "GBP", ...quote(.1, "2024-06-07") },
+    { base: "CNY", quote: "GBP", ...quote(.11, "2024-06-09") },
+  ] } } });
+  const saved = () => JSON.parse(app.storage().testLibrary).orders;
+  await app.waitUntil(() => saved().every((order: { localPrice?: unknown }) => order.localPrice));
+  expect(saved()[0].localPrice.totalMinor).toBe(7143);
+  expect(saved()[0].localPrice.rates.USD.date).toBe("2023-12-29");
+  expect(saved()[1].localPrice.totalMinor).toBe(5000);
+  expect(saved()[1].localPrice.rates.USD.date).toBe("2024-06-09");
+  expect(saved()[2].localPrice.totalMinor).toBe(10000);
+  expect(saved()[2].localPrice.rates.GBP.date).toBe("2024-06-07");
+  const urls = app.requests().filter(r => r.url.includes("frankfurter.dev")).map(r => r.url);
+  expect(urls).toEqual(["https://api.frankfurter.dev/v2/rates?from=2023-12-18&to=2024-06-22&base=CNY&quotes=GBP,USD"]);
+});
+
+test("transient rate failures are retried and the orders page offers a retry", async () => {
+  let calls = 0;
+  const app = await open("../App.tsx", { ...size, clock: {}, storage: { testLibrary: JSON.stringify({
+    ...library, games: [], orders: [receipt("PAID", "USD", 10, "2024-06-08")],
+  }) }, network: {
+    [api]: () => {
+      calls++;
+      return calls <= 3 ? { status: 503 } : { body: [{ base: "CNY", quote: "USD", ...quote(.125, "2024-06-08") }] };
+    },
+  } });
+  const saved = () => JSON.parse(app.storage().testLibrary).orders;
+  await app.waitFor("id:orders-rates-retry");
+  expect(calls).toBe(3);
+  expect(saved()[0].localPrice).toBe(undefined);
+  expect(app.texts().join(" ")).toContain("部分历史汇率暂时无法获取。");
+  await app.press("id:orders-rates-retry");
+  await app.waitUntil(() => saved()[0].localPrice?.totalMinor === 8000);
+  expect(calls).toBe(4);
+  await app.waitUntil(() => !app.shows("id:orders-rates-retry"));
+  expect(app.texts().join(" ")).toContain("80.00");
 });

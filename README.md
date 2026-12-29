@@ -32,7 +32,7 @@ Sync your Xbox library, track progress and achievements, and review Microsoft St
 - Recaps group changes by sync date. If a year lacks comparable syncs, the annual recap shows lifetime achievements and Gamerscore for games last played that year. Exports hide your gamertag and spending by default.
 - Average discount gives each eligible item equal weight. Full-price purchases count as 0%. Free redemptions, refunds and items with unknown original prices are excluded.
 - **Settings → Local currency** follows the app language unless you choose a currency. Each order keeps only the current conversion.
-- The app sends only date ranges and currency codes to [Frankfurter](https://frankfurter.dev/). Estimates use the UTC order date or the latest rate from the preceding 14 days. Orders without a rate count only in their original currency.
+- The app sends only date ranges and currency codes to [Frankfurter](https://frankfurter.dev/). Estimates use the closest rate within 14 days of the UTC order date. Orders without a rate count only in their original currency.
 
 </details>
 

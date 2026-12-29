@@ -3,6 +3,7 @@ import { Bars, Collection, Personal, Ratings } from "../components/Reports";
 import { PlayStats, Recap, SyncHistory } from "../components/Recap";
 import { Spending } from "../components/Spending";
 import { Leaving } from "../components/Leaving";
+import { Arrivals } from "../components/Arrivals";
 import { analyze, summaryText, type BacklogKey, type Summary } from "../services/report";
 import { t } from "nsh/i18n";
 import { HU, dateS, fmtMin, fmtRatio, genreName, nf } from "../core/i18n.js";
@@ -54,6 +55,7 @@ function Overview(p: { stats: () => Summary }) {
     </View>
     <View class="gap-4" style={{ flex: wide() ? 1 : undefined }}>
       <Leaving />
+      <Arrivals />
       <Bars title={t("ratingCompare")} data={values()} color={token("info")} />
       <Bars title={t("gap")} data={gaps()} color={token("warning")} />
       <Bars title={t("genre")} data={genres()} />

@@ -240,7 +240,7 @@ fn screenshots_filter_purpose_duplicates_and_unsafe_urls() {
 }
 
 #[test]
-fn trailers_prefer_hls_then_dash_or_uri_and_filter_duplicates() {
+fn trailers_prefer_hls_then_dash_or_uri_and_accept_any_purpose() {
     let product = json!({"LocalizedProperties": [{"Language": "en-US", "CMSVideos": [
         {"VideoPurpose": "Trailer", "Caption": "  First  ",
          "HLS": "//xbox-mbr.xboxlive.com/hls.m3u8",
@@ -266,7 +266,10 @@ fn trailers_prefer_hls_then_dash_or_uri_and_filter_duplicates() {
         [
             ("First", "https://xbox-mbr.xboxlive.com/hls.m3u8"),
             ("Second", "https://xbox-mbr.xboxlive.com/fallback.mpd"),
-            ("Third", "https://xbox-mbr.xboxlive.com/third.mp4")
+            ("", "https://xbox-mbr.xboxlive.com/gameplay.m3u8"),
+            ("Third", "https://xbox-mbr.xboxlive.com/third.mp4"),
+            ("", "https://xbox-mbr.xboxlive.com/ignored.mp4"),
+            ("", "https://xbox-mbr.xboxlive.com/no-purpose.mp4")
         ]
     );
 }
@@ -456,4 +459,136 @@ fn dash_requires_a_distinct_safe_alternative_to_hls() {
             )
         ]
     );
+}
+
+#[test]
+fn hero_trailers_are_collected_with_localized_captions() {
+    let product = json!({"LocalizedProperties": [
+        {"Language": "zh-CN", "CMSVideos": [
+            {"VideoPurpose": "HeroTrailer", "Caption": "战役预告",
+             "HLS": "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/campaign.m3u8"},
+            {"VideoPurpose": "trailer", "Caption": "多人预告",
+             "HLS": "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/multi.m3u8"}
+        ]}
+    ]});
+    let media = parse(&product, "zh-CN");
+    assert_eq!(
+        media
+            .trailers
+            .iter()
+            .map(|t| (t.caption.as_str(), t.url.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "战役预告",
+                "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/campaign.m3u8"
+            ),
+            (
+                "多人预告",
+                "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/multi.m3u8"
+            )
+        ]
+    );
+}
+
+#[test]
+fn screenshots_and_trailers_fall_back_to_nearby_locale_before_english() {
+    let shot = |name: &str| json!({"ImagePurpose": "Screenshot", "Uri": format!("//store-images.s-microsoft.com/{name}.png")});
+    let video = |name: &str| {
+        json!({"VideoPurpose": "HeroTrailer",
+               "HLS": format!("https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/{name}.m3u8")})
+    };
+    let mut product = json!({"LocalizedProperties": [
+        {"Language": "zh-Hans", "ProductDescription": "简体介绍",
+         "Images": [shot("local")], "CMSVideos": []},
+        {"Language": "zh-Hant", "ProductDescription": "繁體介紹",
+         "Images": [shot("nearby")], "CMSVideos": [video("nearby")]},
+        {"Language": "en-US", "ProductDescription": "English",
+         "Images": [shot("english")], "CMSVideos": [video("english")]}
+    ]});
+    let media = parse(&product, "zh-CN");
+    assert_eq!(media.description, "简体介绍");
+    assert_eq!(
+        media.screenshots,
+        ["https://store-images.s-microsoft.com/local.png"]
+    );
+    assert_eq!(media.trailers.len(), 1);
+    assert_eq!(
+        media.trailers[0].url,
+        "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/nearby.m3u8"
+    );
+
+    // Without a nearby trailer, fall through to English.
+    product["LocalizedProperties"][1]["CMSVideos"] = json!([]);
+    let media = parse(&product, "zh-CN");
+    assert_eq!(
+        media.screenshots,
+        ["https://store-images.s-microsoft.com/local.png"]
+    );
+    assert_eq!(media.trailers.len(), 1);
+    assert_eq!(
+        media.trailers[0].url,
+        "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/english.m3u8"
+    );
+
+    // Without local screenshots, take the nearby screenshots first.
+    product["LocalizedProperties"][0]["Images"] = json!([]);
+    let media = parse(&product, "zh-CN");
+    assert_eq!(
+        media.screenshots,
+        ["https://store-images.s-microsoft.com/nearby.png"]
+    );
+    assert_eq!(
+        media.trailers[0].url,
+        "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/english.m3u8"
+    );
+}
+
+#[test]
+fn media_fallback_covers_each_nearby_locale() {
+    let shot = |name: &str| json!({"ImagePurpose": "Screenshot", "Uri": format!("//store-images.s-microsoft.com/{name}.png")});
+    let product = json!({"LocalizedProperties": [
+        {"Language": "en-US", "Images": [shot("english")]},
+        {"Language": "pt-PT", "Images": [shot("nearby")]},
+        {"Language": "es-MX", "Images": [shot("nearby")]},
+        {"Language": "fr-CA", "Images": [shot("nearby")]},
+        {"Language": "zh-CN", "Images": [shot("nearby")]}
+    ]});
+    for locale in ["pt-BR", "es-ES", "fr-FR", "zh-TW"] {
+        assert_eq!(
+            parse(&product, locale).screenshots,
+            ["https://store-images.s-microsoft.com/nearby.png"],
+            "{locale}"
+        );
+    }
+}
+
+#[test]
+fn missing_media_detects_each_locale_in_the_fallback_chain() {
+    let shot =
+        json!({"ImagePurpose": "Screenshot", "Uri": "//store-images.s-microsoft.com/one.png"});
+    let video = json!({"VideoPurpose": "HeroTrailer",
+                       "HLS": "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/one.m3u8"});
+    let cover =
+        json!({"ImagePurpose": "BoxArt", "Uri": "//store-images.s-microsoft.com/cover.png"});
+    let mut product = json!({"LocalizedProperties": [
+        {"Language": "zh-Hans", "Images": [cover, shot], "CMSVideos": [video.clone()]}
+    ]});
+    assert!(!missing_media(
+        product["LocalizedProperties"].as_array().unwrap(),
+        "zh-CN"
+    ));
+    product["LocalizedProperties"][0]["CMSVideos"] = json!([]);
+    assert!(missing_media(
+        product["LocalizedProperties"].as_array().unwrap(),
+        "zh-CN"
+    ));
+    product["LocalizedProperties"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"Language": "zh-Hant", "CMSVideos": [video]}));
+    assert!(!missing_media(
+        product["LocalizedProperties"].as_array().unwrap(),
+        "zh-CN"
+    ));
 }

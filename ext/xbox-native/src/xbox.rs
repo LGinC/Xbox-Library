@@ -202,7 +202,7 @@ fn collect_page(
     }
 }
 
-fn image(images: &Value) -> Option<String> {
+pub(crate) fn image(images: &Value) -> Option<String> {
     for (purpose, width) in [
         ("BoxArt", 0),
         ("Tile", 300),
@@ -442,6 +442,32 @@ pub(crate) fn localized_property<'a>(
         })
 }
 
+/// Media fallback order: exact locale, nearby locale, English, then neutral.
+pub(crate) fn media_locales(locale: &str) -> Vec<String> {
+    let mut locales = vec![locale.to_owned()];
+    if let Some(target) = locale_parts(locale)
+        && let Some(nearby) = nearby_locale(&target)
+        && !locales.iter().any(|l| l.eq_ignore_ascii_case(nearby))
+    {
+        locales.push(nearby.to_owned());
+    }
+    for fallback in ["en-US", "neutral"] {
+        if !locales.iter().any(|l| l.eq_ignore_ascii_case(fallback)) {
+            locales.push(fallback.to_owned());
+        }
+    }
+    locales
+}
+
+pub(crate) fn media_property<'a>(props: &'a [Value], locale: &str) -> Option<&'a Value> {
+    if locale.eq_ignore_ascii_case("neutral") {
+        return props
+            .iter()
+            .find(|p| p["Language"].is_null() || p["Language"] == "neutral");
+    }
+    localized_property(props, locale, &locale_parts(locale)?)
+}
+
 fn looks_like_description(text: &str) -> bool {
     // shortcut: ShortTitle can contain ad copy, use a dedicated localized name if the catalog adds one.
     static PROSE: OnceLock<Regex> = OnceLock::new();
@@ -626,6 +652,9 @@ pub(crate) fn parse_catalog(
         let id = product_id(&product["ProductId"])?;
         let props = array(&product["LocalizedProperties"]);
         let localized = localized_property(props, locale, &target);
+        let cover = media_locales(locale).iter().find_map(|language| {
+            media_property(props, language).and_then(|property| image(&property["Images"]))
+        });
         let fallback = Value::Null;
         let property = localized
             .or_else(|| {
@@ -703,7 +732,7 @@ pub(crate) fn parse_catalog(
                 "supportedLanguages": languages, "skuLanguages": by_sku,
                 "demo": product["Properties"]["IsDemo"] == true || (!skus.is_empty() &&
                     skus.iter().all(|s| s["Sku"]["Properties"]["IsTrial"] == true)),
-                "img": image(&property["Images"]),
+                "img": cover,
                 "kind": first(product, &["ProductKind", "ProductType"]),
                 "genres": genres,
                 "developer": crate::auth::text(&property["DeveloperName"]).map(str::trim),
@@ -892,13 +921,16 @@ async fn fill_translations(products: &mut [Value], locale: &str) -> Result<(), S
             let Some(primary) = localized_property(props, locale, &target) else {
                 continue;
             };
-            if [TextField::Title, TextField::Description]
-                .into_iter()
-                .any(|field| {
-                    field.read(primary, &target.1).is_some_and(garbled)
-                        && resolve(props, primary, &target, field, &fallbacks[..=i]).is_none()
-                })
-            {
+            let text_damaged =
+                [TextField::Title, TextField::Description]
+                    .into_iter()
+                    .any(|field| {
+                        field.read(primary, &target.1).is_some_and(garbled)
+                            && resolve(props, primary, &target, field, &fallbacks[..=i]).is_none()
+                    });
+            // English catalogs are already the final fallback; do not probe en-GB for media.
+            let media_missing = target.0 != "en" && crate::media::missing_media(props, locale);
+            if text_damaged || media_missing {
                 damaged.push(product_id(&product["ProductId"])?);
             }
         }
@@ -916,7 +948,12 @@ async fn fill_translations(products: &mut [Value], locale: &str) -> Result<(), S
                 && let Some(props) = product["LocalizedProperties"].as_array_mut()
                 && let Some(more) = other["LocalizedProperties"].as_array_mut()
             {
-                props.append(more);
+                for entry in more.drain(..) {
+                    let tag = entry["Language"].as_str();
+                    if !props.iter().any(|p| p["Language"].as_str() == tag) {
+                        props.push(entry);
+                    }
+                }
             }
         }
     }

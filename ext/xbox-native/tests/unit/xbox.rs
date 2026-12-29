@@ -383,3 +383,25 @@ fn catalog_keeps_names_mentioned_in_descriptions() {
         assert_eq!(zh[id]["name"], long, "{id}");
     }
 }
+
+#[test]
+fn catalog_cover_falls_back_to_nearby_locale_then_english() {
+    let cover =
+        |name: &str| json!({"ImagePurpose": "BoxArt", "Uri": format!("//example.org/{name}.png")});
+    let mut product = json!({"ProductId": "p", "LocalizedProperties": [
+        {"Language": "zh-Hans", "ProductTitle": "简体", "Images": []},
+        {"Language": "zh-Hant", "ProductTitle": "繁體", "Images": [cover("nearby")]},
+        {"Language": "en-US", "ProductTitle": "English", "Images": [cover("english")]}
+    ]});
+    let parsed = parse_catalog(std::slice::from_ref(&product), "zh-CN").unwrap();
+    assert_eq!(parsed["P"]["name"], "简体");
+    assert_eq!(parsed["P"]["img"], "https://example.org/nearby.png");
+
+    product["LocalizedProperties"][1]["Images"] = json!([]);
+    let parsed = parse_catalog(std::slice::from_ref(&product), "zh-CN").unwrap();
+    assert_eq!(parsed["P"]["img"], "https://example.org/english.png");
+    assert_eq!(
+        parse_catalog(std::slice::from_ref(&product), "en-US").unwrap()["P"]["img"],
+        "https://example.org/english.png"
+    );
+}

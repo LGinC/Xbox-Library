@@ -41,7 +41,7 @@ fn invalid_prices_are_rejected_and_never_restored() {
         bad_rate,
         bad_minor,
         bad_lines,
-        price(7120, "2025-11-11"),
+        price(7120, "2025-11-25"),
         price(7120, "2025-10-26"),
         price(7120, "2025-02-30"),
     ] {
@@ -53,6 +53,17 @@ fn invalid_prices_are_rejected_and_never_restored() {
         let mut fresh = json!([original.clone()]);
         assert!(save(&mut fresh, "CNY", &json!([invalid])).is_err());
         assert!(fresh[0].get("localPrice").is_none());
+    }
+}
+
+#[test]
+fn rates_within_two_weeks_of_the_order_day_are_restored() {
+    let original = order("9PP5G1F0C2B6", "0001", 10);
+    for date in ["2025-10-27", "2025-11-10", "2025-11-24"] {
+        let mut raw = original.clone();
+        raw["localPrice"] = price(7120, date);
+        let restored = restore_order(&raw).unwrap();
+        assert_eq!(restored["localPrice"], raw["localPrice"]);
     }
 }
 

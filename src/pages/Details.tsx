@@ -11,6 +11,9 @@ import { statusOptions } from "../components/SmartLists";
 import { Achievements } from "../components/Achievements";
 import { ImageViewer, StoreMedia } from "../components/StoreMedia";
 import { Purchase } from "../components/Purchase";
+import { CurrentStore } from "../components/CurrentStore";
+import { loadProducts, productDetails } from "../services/products";
+import type { Arrival } from "../services/arrivals";
 import { Cover, Extras, hours, LanguageBadge, languageName, Score } from "../components/Game";
 import { attempt, busy, close, details, edit, fixing, hide, lengthDraft, selected, show, toggle, updateScores } from "../store";
 
@@ -150,6 +153,27 @@ function releaseDate(raw?: string | null) {
   return dateS(date, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
 }
 
+export function UpcomingDetails(p: { game: Arrival }) {
+  const lang = computed(() => state().lang);
+  const media = computed(async () => p.game.id ? Xbox.media(p.game.id, lang()) : undefined);
+  const platforms = computed(() => [...new Set(p.game.entries.flatMap(entry => entry.platforms))].join(" · "));
+  const released = computed(() => {
+    const raw = media()?.releaseDate;
+    return raw && Number(raw.slice(0, 4)) < 2100 ? releaseDate(raw) : "";
+  });
+  return <View testID="upcoming-details" class="gap-5">
+    <View class="gap-2">
+      <Text role="header" class="text-xl font-bold text-foreground">{p.game.title}</Text>
+      {!!platforms() && <Caption text={t("arrivals.platforms", { platforms: platforms() })} />}
+      {!!released() && <Caption text={t("app.released") + "  " + released()} />}
+    </View>
+    <StoreMedia media={media} />
+    <View class="items-start">
+      <Action label={t("app.xboxStore")} tap={() => attempt(() => openUrl(XBOX_STORE + encodeURIComponent(p.game.id)))} />
+    </View>
+  </View>;
+}
+
 function PlayInfo(p: { game: Game }) {
   const tag = signal("");
   const tags = () => p.game.mark?.tags ?? [];
@@ -177,14 +201,21 @@ export function Details() {
   const g = computed(() => byId().get(selected()) ?? initial, { equals: sameData });
   const productId = computed(() => g().productId);
   const lang = computed(() => state().lang);
+  const online = computed(() => state().settings.online !== false);
   const media = computed(async () => productId() ? Xbox.media(productId()!, lang()) : undefined);
+  const product = computed(async ({ signal: abort }) => {
+    const id = productId();
+    if (!id || !online()) return;
+    return productDetails(await loadProducts([id], abort), id);
+  });
   const coverOpen = signal(false);
   const refresh = signal<"idle" | "loading" | "done" | "failed">("idle");
-  const refreshing = () => refresh() === "loading" || media.loading() || busy() === "xbox";
+  const refreshing = () => refresh() === "loading" || media.loading() || product.loading() || busy() === "xbox";
   async function refreshStore() {
     if (refreshing()) return;
     const id = g().id;
     refresh.set("loading");
+    product.refetch();
     try {
       const updated = await Xbox.refreshStore(id);
       if (selected() !== id) return;
@@ -277,6 +308,7 @@ export function Details() {
     {refresh() === "done" && <Text role="status" class="text-sm text-end text-primary">{t("details.storeRefreshed")}</Text>}
     {refresh() === "failed" && <Text role="alert" class="text-sm text-end text-destructive">{t("details.storeRefreshFailed")}</Text>}
     {productId() && <Purchase game={g()} />}
+    {productId() && online() && <CurrentStore product={product} />}
     {(g().titleId || g().ach || g().progress != null) && <Achievements game={g()} />}
     {productId() && <StoreMedia media={media} />}
     <PlayInfo game={g()} />

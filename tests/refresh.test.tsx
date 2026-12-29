@@ -1,6 +1,18 @@
 import { expect, open, test } from "nsh/test";
 import { catalog, game, productId } from "./fixtures/xbox";
 
+const localizedGame = {
+  ...game,
+  LocalizedProperties: game.LocalizedProperties.map(entry => ({ ...entry,
+    Images: [
+      { ImagePurpose: "BoxArt", Uri: "//store-images.s-microsoft.com/cover.png" },
+      { ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/shot.png" },
+    ],
+    CMSVideos: [{ VideoPurpose: "trailer",
+      HLS: "https://cdn-dynmedia-1.microsoft.com/is/content/microsoftassets/preview.m3u8" }],
+  })),
+};
+
 test("a short desktop list already has the next wheel movement rendered during localization", async () => {
   const games = Array.from({ length: 1729 }, (_, i) => ({
     id: "g" + i, name: "Game " + i, source: "xbox",
@@ -57,7 +69,7 @@ test("fast scrolling fills a large library before applying background translatio
   const app = await open("../App.tsx", {
     width: 1220, height: 800, reducedMotion: true, clock: {},
     storage: { testLibrary: library },
-    network: { [catalog]: request => ({ delay: 90, body: { Products: request.url.includes(productId) ? [game] : [] } }) },
+    network: { [catalog]: request => ({ delay: 90, body: { Products: request.url.includes(productId) ? [localizedGame] : [] } }) },
   });
   const viewport = app.layout("id:games")!;
   const row = app.layout("id:game-g1")!.y - app.layout("id:game-g0")!.y;
@@ -223,7 +235,7 @@ test("manual input survives a background Xbox title translation", async () => {
   const app = await open("../App.tsx", {
     width: 1000, height: 700,
     storage: { testLibrary: JSON.stringify({ games, settings: { online: false } }) },
-    network: { [catalog]: { delay: 2500, body: { Products: [game] } } },
+    network: { [catalog]: { delay: 2500, body: { Products: [localizedGame] } } },
   });
   await app.press("添加游戏");
   await app.type("id:titles", "Unfinished");
