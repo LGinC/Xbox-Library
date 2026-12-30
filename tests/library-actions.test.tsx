@@ -19,6 +19,41 @@ const library = JSON.stringify({
 });
 const desktop = { width: 900, height: 800, storage: { testLibrary: library } };
 
+test("failed saves block profile changes and retry pending inputs in order", async () => {
+  let writable = false, exports = 0;
+  const saved: string[] = [];
+  const app = await open("../App.tsx", { ...desktop, modules: {
+    "xbox-native": {
+      "Library.backup": () => { exports++; throw new Error("Unexpected stale backup"); },
+      "Library.edit": (_action: string, data: { note: string }) => {
+        if (!writable) throw new Error("storage.failed");
+        saved.push(data.note);
+      },
+    },
+  } });
+  await app.press("id:game-Halo");
+  await app.type("id:note", "A");
+  await app.waitFor("id:retry-save-dialog");
+  await app.type("id:note", "B");
+  await app.press("id:close");
+  await app.press("id:settings");
+  await app.press("导出备份");
+  await app.press("id:profiles");
+  app.onDialog(d => d.buttons[1]);
+  await app.press("id:new-profile");
+  await app.waitUntil(() => app.dialogs().length === 1 && app.enabled("id:new-profile"));
+  expect(exports).toBe(0);
+  expect(saved).toEqual([]);
+  expect(JSON.parse(app.storage().testLibrary).games[0].name).toBe("Halo");
+  writable = true;
+  await app.press("id:retry-save-dialog");
+  await app.waitUntil(() => !app.shows("id:retry-save-dialog"));
+  expect(saved).toEqual(["A", "AB"]);
+  await app.press("id:new-profile");
+  await app.waitFor("id:titles");
+  expect(JSON.parse(app.storage().testLibrary).games).toEqual([]);
+});
+
 test("consecutive changes to the same setting keep the latest choice", async () => {
   const app = await open("../App.tsx", { ...desktop, storage: { testLibrary: JSON.stringify({
     lang: "en", settings: { online: false, rule: true },

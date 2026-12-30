@@ -2,6 +2,7 @@ use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
+use nsh_core::prelude::JsObject;
 use serde_json::Value;
 
 use crate::matching::normalize;
@@ -116,14 +117,7 @@ pub(crate) fn matching<'a>(
             || !match status {
                 "" => true,
                 "new" => !played,
-                "perfect" => {
-                    number(&row["prog"]) == Some(100.0)
-                        && (row["ach"].is_null()
-                            || row["ach"]["total"].as_u64().unwrap_or(0) > 0
-                            || (row["ach"]["cur"].as_u64().unwrap_or(0) > 0
-                                && row["ach"]["gsTotal"].as_u64().unwrap_or(0) > 0
-                                && row["ach"]["gsTotal"] == row["ach"]["gs"]))
-                }
+                "perfect" => flag(&row["completed"]),
                 _ => row["status"] == status,
             }
             || !match issues {
@@ -329,6 +323,80 @@ pub(crate) fn similar(rows: &[impl Borrow<Value>], id: &str) -> Vec<u32> {
         .take(5)
         .map(|candidate| candidate.0)
         .collect()
+}
+
+#[derive(Default, JsObject)]
+pub struct Company {
+    count: usize,
+    played: usize,
+    minutes: f64,
+    first: Option<i64>,
+    last: Option<i64>,
+    genres: Vec<String>,
+    others: Vec<usize>,
+}
+
+pub(crate) fn company(
+    index: &crate::index::GameIndex,
+    id: &str,
+    role: &str,
+    collate: impl Fn(&str, &str) -> Ordering,
+) -> Company {
+    let mut result = Company::default();
+    let Some((selected, record)) = index.get(id) else {
+        return result;
+    };
+    if !matches!(role, "developer" | "publisher") {
+        return result;
+    }
+    let Some(name) = crate::auth::text(&record.game[role]) else {
+        return result;
+    };
+    let name = name.trim().to_lowercase();
+    let mut genres = std::collections::HashMap::new();
+    for (i, record) in index.records.iter().enumerate() {
+        let row = &index.rows[i];
+        if !game(row)
+            || record.game[role]
+                .as_str()
+                .is_none_or(|s| s.trim().to_lowercase() != name)
+        {
+            continue;
+        }
+        result.count += 1;
+        result.played += usize::from(flag(&row["played"]));
+        result.minutes += number(&row["minutes"]).unwrap_or_default();
+        if let Some(year) = row["year"].as_i64() {
+            result.first = Some(result.first.unwrap_or(year).min(year));
+            result.last = Some(result.last.unwrap_or(year).max(year));
+        }
+        for genre in row["genres"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let n = genres.entry(genre).or_insert(0usize);
+            if *n == 0 {
+                result.genres.push(genre.to_owned());
+            }
+            *n += 1;
+        }
+        if i != selected {
+            result.others.push(i);
+        }
+    }
+    result
+        .genres
+        .sort_by_key(|g| std::cmp::Reverse(genres[g.as_str()]));
+    result.genres.truncate(3);
+    result.others.sort_by(|&a, &b| {
+        index.rows[b]["year"]
+            .as_i64()
+            .cmp(&index.rows[a]["year"].as_i64())
+            .then_with(|| collate(index.display(a), index.display(b)))
+    });
+    result
 }
 
 #[cfg(test)]

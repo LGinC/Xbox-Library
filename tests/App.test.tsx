@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import chinese from "../locales/zh-CN.json";
 import { PLAY } from "../src/core/urls";
 import { auth, owned, productId, token } from "./fixtures/xbox";
 
@@ -13,7 +14,7 @@ const library = JSON.stringify({
 
 test("manual import works offline, deduplicates titles and keeps notes after reopening", async () => {
   const app = await open("../App.tsx", desktop);
-  await app.press("查询 Metacritic 评分和 HowLongToBeat 时长");
+  await app.press(chinese.source);
   await app.type("id:titles", "Hades\nForza Horizon 5\nHades");
   await app.press("id:submit");
   await app.press("id:game-m:hades");

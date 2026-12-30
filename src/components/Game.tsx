@@ -3,7 +3,8 @@ import { fmtH, HU, nf } from "../core/i18n.js";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { sameData, state, type Game } from "../core/state";
-import { storeImage, XBOX_STORE } from "../core/urls";
+import { storeImage } from "../core/urls";
+import { storeUrl } from "../services/markets";
 import { attempt, languages } from "../store";
 import { Action, muted, primary, StoreImage } from "../ui/controls";
 
@@ -66,7 +67,7 @@ export function Extras(p: { game?: Game }) {
   return <View class={items().length ? "gap-2 items-start" : "hidden"}>
     <Action label={t("app.extras", { count: items().length })} active={open()} tap={() => open.set(!open())} />
     {visible().map(extra => <Button class="w-full py-2 hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring"
-        onPress={() => attempt(() => openUrl(XBOX_STORE + encodeURIComponent(extra.productId)))}>
+        onPress={() => attempt(() => openUrl(storeUrl(extra.productId)))}>
       <Text class="text-sm text-foreground">{extra.subscription === "GamesWithGold" ? "Games with Gold  ·  " : ""}{extra.igdbId ? "DLC  ·  " : ""}{!p.game && extra.parentName && !extra.name.startsWith(extra.parentName) ? extra.parentName + "  ·  " : ""}{extra.name}</Text>
     </Button>)}
   </View>;

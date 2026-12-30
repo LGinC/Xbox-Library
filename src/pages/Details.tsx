@@ -1,10 +1,11 @@
 import { computed, List, locale, token, openUrl, platform, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { Xbox } from "xbox-native";
+import { Catalog, Xbox } from "xbox-native";
 import { byId, games, index, sameData, state, type Game } from "../core/state";
 import { t } from "nsh/i18n";
 import { HU, dateS, fmtMin, genreName, nGames, nf } from "../core/i18n.js";
-import { HLTB_SITE, MC_GAME, XBOX_STORE } from "../core/urls";
+import { HLTB_SITE, MC_GAME } from "../core/urls";
+import { primaryMarket, storeUrl } from "../services/markets";
 import { gameTags } from "../services/labels";
 import { Action, Caption, Choice, compact, Field, Heading, Icon, Meter, Sheet } from "../ui/controls";
 import { statusOptions } from "../components/SmartLists";
@@ -12,9 +13,14 @@ import { Achievements } from "../components/Achievements";
 import { ImageViewer, StoreMedia } from "../components/StoreMedia";
 import { Purchase } from "../components/Purchase";
 import { CurrentStore } from "../components/CurrentStore";
-import { loadProducts, productDetails } from "../services/products";
+import { WishButton } from "../components/Wishlist";
+import { StoreExtras } from "../components/StoreExtras";
+import { GameSocial } from "../components/Social";
+import { catalogRequest } from "../services/products";
 import { Cover, Extras, hours, LanguageBadge, languageName, Score } from "../components/Game";
-import { attempt, busy, close, details, edit, fixing, hide, lengthDraft, selected, show, toggle, updateScores, type PreviewGame } from "../store";
+import { attempt, busy, close, details, fixing, lengthDraft, selected, show, type PreviewGame } from "../store";
+import { edit, hide, toggle } from "../core/edits";
+import { updateScores } from "../services/sync";
 
 function RelatedGame(p: { game: Game; closeCompany?: () => void }) {
   function visit() {
@@ -39,29 +45,17 @@ function CompanyLink(p: { role: "developer" | "publisher"; name: string }) {
   const dismiss = () => open.set(false);
   const label = () => t(`details.${p.role}`);
   const catalog = computed(() => {
-    const name = p.name.toLowerCase();
-    return games().filter(game => (!game.type || game.type === "Game") && game[p.role]?.toLowerCase() === name);
+    const lang = locale();
+    return index().company(selected(), p.role, (a, b) => a.localeCompare(b, lang));
   });
-  const others = computed(() => catalog().filter(game => game.id !== selected())
-    .sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || a.title.localeCompare(b.title, locale())));
+  const others = computed(() => catalog().others.map(i => games()[i]));
   const summary = computed(() => {
-    let played = 0, minutes = 0, first = Infinity, last = 0;
-    const genres = new Map<string, number>();
-    for (const game of catalog()) {
-      if (game.played) played++;
-      minutes += Number(game.minutes) || 0;
-      if (game.year) {
-        first = Math.min(first, game.year);
-        last = Math.max(last, game.year);
-      }
-      for (const genre of game.score?.genres ?? []) genres.set(genre, (genres.get(genre) ?? 0) + 1);
-    }
-    const top = [...genres].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([genre]) => genreName(genre));
+    const { count, played, minutes, first, last, genres } = catalog();
     const years = last ? t("sort.year") + " " + (first === last ? first : first + "–" + last) : "";
     return {
-      games: [nGames(catalog().length), t("overview.played") + " " + nf(played),
+      games: [nGames(count), t("overview.played") + " " + nf(played),
         minutes && t("overview.playtime") + " " + fmtMin(minutes)].filter(Boolean).join("  ·  "),
-      releases: [years, ...top].filter(Boolean).join("  ·  "),
+      releases: [years, ...genres.map(genre => genreName(genre))].filter(Boolean).join("  ·  "),
     };
   });
   return <>
@@ -120,7 +114,7 @@ function LengthEditor(p: { g: Game }) {
   const editing = computed(() => !!lengthDraft());
   function commit(auto: boolean) {
     const draft = lengthDraft();
-    edit("lengths", auto ? { id: p.g.id } : { id: p.g.id, values: draft }, () => {
+    edit("lengths", auto ? { id: p.g.id } : { id: p.g.id, values: draft! }, () => {
       if (lengthDraft() === draft) lengthDraft.set(null);
       if (auto) updateScores(true, p.g);
     });
@@ -154,7 +148,8 @@ function releaseDate(raw?: string | null) {
 
 export function CatalogDetails(p: { game: PreviewGame }) {
   const lang = computed(() => state().lang);
-  const media = computed(async () => p.game.id ? Xbox.media(p.game.id, lang()) : undefined);
+  const online = computed(() => state().settings.online);
+  const media = computed(async () => online() && p.game.id ? Xbox.media(p.game.id, lang()) : undefined);
   const platforms = computed(() => [...new Set(p.game.platforms)].join(" · "));
   const released = computed(() => {
     const raw = media()?.releaseDate;
@@ -167,9 +162,11 @@ export function CatalogDetails(p: { game: PreviewGame }) {
       {!!released() && <Caption text={t("app.released") + "  " + released()} />}
     </View>
     <StoreMedia media={media} />
-    <View class="items-start">
-      <Action label={t("app.xboxStore")} tap={() => attempt(() => openUrl(XBOX_STORE + encodeURIComponent(p.game.id)))} />
+    <View class="flex-row flex-wrap gap-2">
+      <Action label={t("app.xboxStore")} tap={() => attempt(() => openUrl(storeUrl(p.game.id)))} />
+      <WishButton id={p.game.id} title={p.game.title} />
     </View>
+    {online() && <StoreExtras id={p.game.id} />}
   </View>;
 }
 
@@ -181,7 +178,11 @@ function PlayInfo(p: { game: Game }) {
     <View class="flex-row items-center justify-between flex-wrap gap-2">
       <Caption text={t("play.status")} />
       <Choice id="play-status" label={t("play.status")} value={p.game.mark?.status ?? ""}
-        options={statusOptions()} change={status => edit("status", { id: p.game.id, status })} />
+        options={statusOptions()} change={status => {
+          if (status === "" || status === "playing" || status === "finished" || status === "paused" || status === "dropped") {
+            edit("status", { id: p.game.id, status });
+          }
+        }} />
     </View>
     <View class="flex-row items-center gap-2">
       <View class="flex-1"><Field id="tag-name" label={t("play.tags")} value={tag()} edit={tag.set} max={40} /></View>
@@ -205,7 +206,7 @@ export function Details() {
   const product = computed(async ({ signal: abort }) => {
     const id = productId();
     if (!id || !online()) return;
-    return productDetails(await loadProducts([id], abort), id);
+    return (await catalogRequest(abort, token => Catalog.product(token, id, primaryMarket()))) ?? undefined;
   });
   const coverOpen = signal(false);
   const refresh = signal<"idle" | "loading" | "done" | "failed">("idle");
@@ -295,6 +296,7 @@ export function Details() {
       label={() => g().title} close={() => coverOpen.set(false)} />}
     <View class="flex-row gap-2 flex-wrap">
       <Action label={t("overview.later")} icon="heart" active={!!mk().later} tap={() => toggle(g(), "later")} id="mark-later" />
+      {productId() && <WishButton id={productId()!} title={g().title} />}
       <Action label={t("app.played")} active={g().played} icon="check" tap={() => toggle(g(), "played")} id="mark-played" />
       <Action label={t("app.notPlayed")} active={!g().played} tap={() => toggle(g(), "unplayed")} />
       {(!!mk().played || !!mk().unplayed) && <Action label={t(mk().played ? "app.removePlayedMark" : "app.removeNotPlayedMark")}
@@ -310,6 +312,8 @@ export function Details() {
     {productId() && online() && <CurrentStore product={product} />}
     {(g().titleId || g().ach || g().progress != null) && <Achievements game={g()} />}
     {productId() && <StoreMedia media={media} />}
+    {productId() && online() && <StoreExtras id={productId()!} />}
+    {g().titleId && online() && <GameSocial game={g()} />}
     <PlayInfo game={g()} />
     <View class="gap-2">
       <Heading text={t("app.rating")} />
@@ -351,7 +355,7 @@ export function Details() {
       <View class="flex-row gap-2 flex-wrap">
         {!!m().slug && <Action label="Metacritic" tap={() => link(MC_GAME + encodeURIComponent(m().slug!) + "/")} />}
         <Action label="HowLongToBeat" tap={() => link(HLTB_SITE + (h().id ? "game/" + encodeURIComponent(h().id!) : "?q=" + encodeURIComponent(g().name)))} />
-        {productId() && <Action label={t("app.xboxStore")} tap={() => link(XBOX_STORE + encodeURIComponent(productId()!))} />}
+        {productId() && <Action label={t("app.xboxStore")} tap={() => link(storeUrl(productId()!))} />}
       </View>
       <View class="flex-row gap-2 flex-wrap">
         <Action label={t("details.fix")} disabled={!!busy()} tap={() => editing.set(!editing())} />

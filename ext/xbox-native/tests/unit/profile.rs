@@ -35,7 +35,7 @@ fn backlog_requires_eight_owned_games() {
 #[test]
 fn computes_xp_grades_and_stable_type_order() {
     let mut rows = vec![
-        json!({"owned":true,"played":true,"touched":true,"hasMin":true,"hrs":8,"prog":100,"ach":{"gs":100},"plus":50,"user":8.4,"meta":70,"votes":100,"year":2012,"genres":["Action","RPG"],"later":true});
+        json!({"owned":true,"played":true,"touched":true,"hasMin":true,"hrs":8,"prog":100,"completed":true,"ach":{"gs":100},"plus":50,"user":8.4,"meta":70,"votes":100,"year":2012,"genres":["Action","RPG"],"later":true});
         8
     ];
     rows[0]["rating"] = json!(8);

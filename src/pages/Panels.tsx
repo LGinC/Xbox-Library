@@ -1,5 +1,5 @@
 import { cleanup, computed, locale, reduceMotion, Scroll, signal, View } from "nsh";
-import { activeFilters, byId, filters, games, hasGames, index, query, sameData, state, stats } from "../core/state";
+import { activeFilters, byId, filters, games, hasGames, index, query, sameData, state, stats, type View as LibraryView } from "../core/state";
 import { t } from "nsh/i18n";
 import { Library, Xbox } from "xbox-native";
 import { dateS, fmtMin, genreName, HU, nf } from "../core/i18n.js";
@@ -8,12 +8,16 @@ import { Action, Caption, Choice, compact, Field, Heading, Toggle } from "../ui/
 import { currencyForLanguage, currencyInfo } from "../ui/currency";
 import { Cover, Extras, hours, Score } from "../components/Game";
 import { HiddenGames, SmartLists } from "../components/SmartLists";
-import { busy, clearCache, clearData, close, connect, details, download, languages, manageProfile, preference, resetFilters, restore, setLanguage, show, signOut, syncDevices, toggle, updateScores } from "../store";
+import { MarketPicker } from "../components/Markets";
+import { busy, close, details, languages, show } from "../store";
+import { clearCache, clearData, download, manageProfile, restore, syncDevices } from "../services/backup";
+import { connect, setLanguage, signOut, updateScores } from "../services/sync";
+import { preference, resetFilters, toggle, type Preferences } from "../core/edits";
 import { version } from "../services/updates";
-import { catalogCacheSize } from "../services/catalog-cache";
 
 const numeric = (values: readonly number[], unit = "") => Object.fromEntries(values.map(n => [String(n), n.toLocaleString(locale()) + unit]));
-type Prefs = ReturnType<typeof state>["settings"];
+type Prefs = LibraryView["settings"];
+type SetPref = <K extends keyof Prefs>(key: K, value: Preferences[K]) => Promise<void>;
 
 function Limit(p: { id: string; label: string; value: string; options: Record<string, string>; change: (value: string) => void; invalid?: (value: boolean) => void }) {
   const custom = signal(!(p.value in p.options));
@@ -42,7 +46,7 @@ function Limit(p: { id: string; label: string; value: string; options: Record<st
   </View>;
 }
 
-function Thresholds(p: { value: (key: keyof Prefs) => Prefs[keyof Prefs]; change: <K extends keyof Prefs>(key: K, value: Prefs[K]) => void }) {
+function Thresholds(p: { value: (key: keyof Prefs) => Prefs[keyof Prefs]; change: SetPref }) {
   return <View class="gap-2">
     {([["minHours", "settings.minHours", [0, .5, 1, 2, 3, 5, 10, 20]], ["minPct", "settings.minProgress", [0, 1, 5, 10, 20, 25, 50, 75, 100]],
       ["goal", "monthlyGoal", Array.from({ length: 30 }, (_, i) => i + 1)]] as const).map(([k, title, values]) => {
@@ -98,7 +102,7 @@ export function settingsDraft() {
   const pending = signal<Prefs | null>(null);
   const current = computed(() => pending() ?? state().settings, { equals: sameData });
   const setting = (key: keyof Prefs) => current()[key];
-  const setPref = <K extends keyof Prefs>(key: K, value: Prefs[K]) => {
+  const setPref: SetPref = (key, value) => {
     const next = { ...current(), [key]: value };
     pending.set(next);
     return preference(key, value).finally(() => {
@@ -110,8 +114,7 @@ export function settingsDraft() {
 
 function CacheSettings() {
   const clearing = signal(false);
-  const bytes = computed(async () => busy() ? undefined :
-    (await Promise.all([Library.cacheSize(), catalogCacheSize()])).reduce((sum, size) => sum + size, 0));
+  const bytes = computed(async () => busy() ? undefined : Library.cacheSize());
   const size = () => {
     const n = bytes();
     if (n == null || clearing()) return "…";
@@ -132,7 +135,7 @@ function CacheSettings() {
 
 function Profiles() {
   const open = signal(false);
-  const saved = computed(() => open() ? index().profiles() as { id: string; gamertag?: string; count: number }[] : []);
+  const saved = computed(() => open() ? index().profiles() : []);
   const devices = signal(false);
   return <View class="gap-2">
     <View class="flex-row flex-wrap gap-2">
@@ -191,6 +194,7 @@ export function Settings() {
       <Choice id="local-currency" label={t("settings.localCurrency")} width={230} value={String(setting("localCurrency"))}
         options={currencyOptions()} change={value => setPref("localCurrency", value)} />
     </View>
+    <MarketPicker />
     <View class="flex-row flex-wrap items-center justify-between gap-2">
       <Caption text={"Xbox Library  ·  v" + version} />
       <Action id="updates" label={t("update.title")} icon="sync" tap={() => show("updates")} />
@@ -261,7 +265,7 @@ export function Pick() {
     }
     spin();
   }
-  function choose(key: string, v: string) {
+  function choose(key: "pickScope" | "pickMood", v: string) {
     preference(key, v, () => next(true));
   }
   next(true);

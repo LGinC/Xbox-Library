@@ -67,7 +67,7 @@ test("public upcoming details show store media without adding the game to the li
   const panel = app.layout("id:catalog-details")!;
   expect(panel.width > 0 && panel.x >= 0 && panel.x + panel.width <= 360).toBe(true);
   await app.press("label:" + english["app.xboxStore"]);
-  expect(app.openedUrls()).toContain("https://www.microsoft.com/store/productId/" + firstId);
+  expect(app.openedUrls()).toContain("https://www.microsoft.com/en-us/store/productId/" + firstId);
   await app.press("id:close");
   expect(app.shows("id:catalog-details")).toBe(false);
   expect(app.shows("id:arrival-open-" + firstId)).toBe(true);

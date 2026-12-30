@@ -45,6 +45,7 @@ pub(crate) const MP: &str = "http://mp.microsoft.com/";
 
 pub(crate) const TITLEHUB: &str = url!(titlehub);
 pub(crate) const ACHIEVEMENTS: &str = "https://achievements.xboxlive.com";
+pub(crate) const TRUE_ACHIEVEMENTS: &str = "https://www.trueachievements.com";
 pub(crate) const USERSTATS_BATCH: &str = "https://userstats.xboxlive.com/batch";
 pub(crate) const PRODUCT_ACTIONS: &str =
     "https://emerald.xboxservices.com/xboxcomfd/productActions/";

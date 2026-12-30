@@ -75,7 +75,7 @@ test("damaged Simplified Chinese catalog text falls back to official Traditional
   expect(app.shows("id:languages-list >> text:简体中文")).toBe(true);
   await app.press("id:languages-close");
   await app.press("Xbox 商店");
-  expect(app.openedUrls()).toContain("https://www.microsoft.com/store/productId/" + productId);
+  expect(app.openedUrls()).toContain("https://www.microsoft.com/en-us/store/productId/" + productId);
 });
 
 test("damaged descriptions fall back to English if the nearby catalog fails", async () => {

@@ -26,7 +26,7 @@ export type Summary = {
   devices: Record<string, number>; eras: Record<string, number>; purchases: Record<string, number>;
   months: Bar[]; topGenres: Bar[]; time: number[]; scores: number[]; lengths: number[];
   top: { id: string; minutes: number }[]; ratings: Rating[]; gaps: (Rating & { gap: number })[];
-  averages: (number | null)[]; playedAvg: number | null; unplayedAvg: number | null; anniversary?: string;
+  averages: (number | null)[]; playedAvg: number | null; unplayedAvg: number | null; playCounts: number[];
 };
 
 type Analysis = {

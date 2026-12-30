@@ -162,16 +162,15 @@ fn library_survives_reopen_and_can_exceed_old_storage_quota() {
     )
     .unwrap();
     data["orders"] = json!([crate::backcompat::order_summary(&order).unwrap()]);
-    crate::exchange::save(
-        &mut data["orders"],
-        "CNY",
-        &json!([{"currency":"CNY","rates":{"HKD":{"rate":1.1,"date":"2024-06-07"}},
-            "totalMinor":1122,"lines":[1122]}]),
-    )
-    .unwrap();
+    let price = json!({"currency":"CNY","rates":{"HKD":{"rate":1.1,"date":"2024-06-07"}},
+        "totalMinor":1122,"lines":[1122]});
     {
         let db = open(&dir).unwrap();
         save(&db, None, &data, false).unwrap();
+        let orders = [Arc::new(data["orders"][0].clone())];
+        let patch = crate::exchange::price_patch(&orders, "CNY", [(0, price.clone())]).unwrap();
+        apply(&db, &patch).unwrap();
+        data["orders"][0]["localPrice"] = price;
         let tx = db.begin_write().unwrap();
         let mut table = tx.open_table(MEDIA).unwrap();
         table
@@ -220,6 +219,29 @@ fn an_unreadable_database_is_not_replaced_by_an_empty_library() -> Result<()> {
     assert_eq!(std::fs::read(&file)?, b"invalid database");
     std::fs::remove_file(file)?;
     std::fs::remove_dir(dir)?;
+    Ok(())
+}
+
+#[test]
+fn recovery_requires_exclusive_access_and_preserves_the_original() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("xbox-recovery-{}", getrandom::u64().unwrap()));
+    let file = dir.join("library.redb");
+    let db = open(&dir)?;
+    let data = crate::model::open(json!({"games":[{"id":"a", "name":"Recovered"}]}))?;
+    assert!(install_recovery(&dir, &data).is_err());
+    drop(db);
+    std::fs::write(&file, b"unreadable")?;
+    let recovered = install_recovery(&dir, &data)?;
+    assert_eq!(load(&recovered)?.unwrap()["games"], data["games"]);
+    let original = std::fs::read_dir(&dir)?
+        .filter_map(|entry| entry.ok())
+        .find(|entry| entry.path().is_dir())
+        .unwrap()
+        .path()
+        .join("original.redb");
+    assert_eq!(std::fs::read(original)?, b"unreadable");
+    drop(recovered);
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }
 
@@ -339,6 +361,53 @@ fn legacy_media_expires_by_save_time_and_manual_cleanup_keeps_user_data() -> Res
 }
 
 #[test]
+fn catalog_survives_reopening_without_storage_and_is_removed_with_cache_only() -> Result<()> {
+    use futures_util::FutureExt;
+
+    let dir = std::env::temp_dir().join(format!("xbox-catalog-{}", getrandom::u64().unwrap()));
+    let store = || Store {
+        db: Arc::new(open(&dir).unwrap()),
+        fixture: true,
+    };
+    let key = crate::gamepass::CACHE_KEYS[0];
+    let raw = json!({"games":[],"partial":false,"checkedAt":42}).to_string();
+    {
+        let store = store();
+        store
+            .write_catalog(key, raw.clone(), true)
+            .now_or_never()
+            .unwrap()?;
+        assert!(load(&store.db)?.is_none());
+    }
+    {
+        let store = store();
+        store
+            .write_catalog(key, "stale".into(), true)
+            .now_or_never()
+            .unwrap()?;
+        assert_eq!(
+            store.catalog::<Value>(key).now_or_never().unwrap().unwrap()["checkedAt"],
+            42
+        );
+        assert_eq!(
+            store.cache_size().now_or_never().unwrap()?,
+            raw.len() as u64
+        );
+        store.clear_cache().now_or_never().unwrap()?;
+        assert_eq!(store.cache_size().now_or_never().unwrap()?, 0);
+    }
+    assert!(
+        store()
+            .catalog::<Value>(key)
+            .now_or_never()
+            .unwrap()
+            .is_none()
+    );
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn replacement_can_clear_cached_media() {
     let db = memory();
     let data = crate::model::open(json!({})).unwrap();
@@ -384,6 +453,28 @@ fn incremental_writes_keep_other_rows_orders_and_local_metadata() {
         data[key].as_object_mut().unwrap().remove("b");
     }
     apply(&db, &changes).unwrap();
+    assert_eq!(load(&db).unwrap(), Some(data));
+}
+
+#[test]
+fn missing_order_rolls_back_price_and_profile_changes() {
+    let db = memory();
+    let mut data = crate::model::open(json!({"games":[{"id":"a","name":"A"}]})).unwrap();
+    data["_profiles"] = json!({"1":{"games":[]}, "2":{"games":[{"name":"kept"}]}});
+    data["orders"] = json!([{"orderDate":1},{"orderDate":1}]);
+    save(&db, None, &data, false).unwrap();
+    let updated = json!({"orderDate":1,"localPrice":{"totalMinor":42}});
+    let mut patch = Patch {
+        orders: vec![(1, updated.clone()), (2, updated.clone())],
+        delete_profile: Some("1".into()),
+        ..Default::default()
+    };
+    assert!(apply(&db, &patch).is_err());
+    assert_eq!(load(&db).unwrap().as_ref(), Some(&data));
+    patch.orders.pop();
+    apply(&db, &patch).unwrap();
+    data["orders"][1] = updated;
+    data["_profiles"].as_object_mut().unwrap().remove("1");
     assert_eq!(load(&db).unwrap(), Some(data));
 }
 

@@ -7,32 +7,52 @@ mod backcompat;
 mod backup;
 mod browse;
 mod database;
+mod discovery;
+mod editions;
 mod edits;
+mod enrich;
 mod exchange;
 mod export;
+mod gamepass;
 mod history;
+mod home;
 mod http;
+mod hunter;
 mod igdb;
 mod image_cache;
 mod index;
+mod installs;
 mod lengths;
 mod library;
 mod localize;
+mod markets;
 mod matching;
 mod media;
 mod merge;
 mod model;
+mod money;
 mod oauth;
+mod orders;
+mod pass_value;
 mod personal;
 mod playlist;
+mod products;
 mod profile;
 mod ratings;
+mod recap;
 mod scores;
+mod search;
+mod series;
+mod social;
+mod spending;
+mod storefront;
 mod summary;
 mod sync;
 mod trends;
 mod urls;
 mod vault;
+mod wish_sync;
+mod wishlist;
 mod xbox;
 
 use nsh_core::prelude::*;
@@ -53,6 +73,17 @@ fn native(registry: &mut Registry) {
     registry
         .module::<library::Library>()
         .module::<sync::Xbox>()
+        .module::<gamepass::Catalog>()
+        .module::<discovery::Discovery>()
+        .module::<editions::Editions>()
+        .module::<markets::Markets>()
+        .module::<pass_value::PassValue>()
+        .module::<enrich::Enrich>()
+        .module::<installs::Installs>()
+        .module::<search::Search>()
+        .module::<series::Series>()
+        .module::<social::Social>()
+        .module::<storefront::Storefront>()
         .module::<scores::Scores>()
         .class::<playlist::TrailerPlaylist>()
         .class::<index::GameIndex>();

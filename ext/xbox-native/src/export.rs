@@ -1,6 +1,6 @@
-use crate::{truthy, urls::MC_GAME};
+use crate::{index::Record, truthy, urls::MC_GAME};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 use time::{Date, Month, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 fn text(value: &Value) -> String {
@@ -123,16 +123,12 @@ fn iso_date(value: &Value) -> String {
 }
 
 pub(crate) fn csv(
-    data: &Value,
+    records: &[Arc<Record>],
     rows: &[impl std::borrow::Borrow<Value>],
     indices: &[u32],
     labels: &Value,
 ) -> Result<String, String> {
-    let games = data
-        .get("games")
-        .and_then(Value::as_array)
-        .ok_or("Missing games array")?;
-    if rows.len() != games.len() {
+    if rows.len() != records.len() {
         return Err("Game index is out of date".into());
     }
     let headers = labels
@@ -173,7 +169,8 @@ pub(crate) fn csv(
 
     for &position in indices {
         let position = position as usize;
-        let game = games.get(position).ok_or("Invalid CSV game index")?;
+        let record = records.get(position).ok_or("Invalid CSV game index")?;
+        let game = &record.game;
         let row = rows[position].borrow();
         let id = game
             .get("id")
@@ -182,9 +179,9 @@ pub(crate) fn csv(
         if row.get("id").and_then(Value::as_str) != Some(id) {
             return Err("Game index is out of date".into());
         }
-        let mark = &data["marks"][id];
-        let mc = &data["mc"][id];
-        let hltb = &data["hltb"][id];
+        let mark = &record.fields["marks"];
+        let mc = &record.fields["mc"];
+        let hltb = &record.fields["hltb"];
         let scored = mc["status"] == "ok";
         let timed = hltb["status"] == "ok";
         let name = crate::localize::display_name(game, lang);

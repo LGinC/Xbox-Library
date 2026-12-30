@@ -43,7 +43,7 @@ fn unknown_totals_do_not_turn_partial_counts_into_a_library_total() {
 fn combines_summary_and_report_groups() {
     let rows = vec![
         json!({"id":"a","played":true,"owned":true,"later":1,"marked":timestamp(2026,Month::February,1),"last":timestamp(2026,Month::March,1),"acq":timestamp(2024,Month::May,1),"minutes":150,"hrs":2.5,"plus":20,"main":5,"genres":["Action","RPG"],"user":8.4,"meta":90,"rating":9,"year":2020,"devices":["PC","Win32","XboxSeries"],"ach":{"cur":4,"total":10,"gs":50,"gsTotal":100},"prog":50}),
-        json!({"id":"b","played":false,"owned":true,"minutes":0,"plus":40,"genres":["RPG"],"year":2017,"sus":true,"devices":["XboxSeries"],"ach":{"cur":20,"total":40,"gs":100,"gsTotal":200},"prog":100}),
+        json!({"id":"b","played":false,"owned":true,"minutes":0,"plus":40,"genres":["RPG"],"year":2017,"sus":true,"devices":["XboxSeries"],"ach":{"cur":20,"total":20,"gs":100,"gsTotal":100},"prog":100,"completed":true}),
         json!({"id":"c","played":true,"owned":false,"last":timestamp(2026,Month::March,2),"minutes":50,"hrs":50.0/60.0,"genres":["Action"],"user":7,"devices":["PC"]}),
     ];
     let result = summary(&rows, 2026, 3);
@@ -65,7 +65,7 @@ fn combines_summary_and_report_groups() {
     );
     assert_eq!(result["minutes"].as_f64(), Some(200.0));
     assert_eq!(result["unlocked"].as_f64(), Some(24.0));
-    assert_eq!(result["achievements"].as_f64(), Some(50.0));
+    assert_eq!(result["achievements"].as_f64(), Some(30.0));
     assert_eq!(result["genres"], json!({"Action":2,"RPG":2}));
     assert_eq!(result["purchases"], json!({"2024":1}));
     assert_eq!(result["time"], json!([1, 1, 0, 0]));
@@ -79,7 +79,7 @@ fn combines_summary_and_report_groups() {
     assert_eq!(result["lengths"], json!([0, 1, 0, 0]));
     assert_eq!(
         (result["gs"].as_f64(), result["possible"].as_f64()),
-        (Some(150.0), Some(300.0))
+        (Some(150.0), Some(200.0))
     );
     assert_eq!(
         (result["half"].as_u64(), result["completed"].as_u64()),

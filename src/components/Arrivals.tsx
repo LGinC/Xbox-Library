@@ -3,14 +3,14 @@ import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { dateS } from "../core/i18n.js";
 import { state } from "../core/state";
-import { arrivalDays, arrivalsCatalog, arrivalsExpiry } from "../services/arrivals";
+import { arrivalDays, arrivalsCatalog } from "../services/arrivals";
 import { catalogResource } from "../services/catalog-cache";
 import { previewProduct } from "../store";
 import { Action, Caption, Heading } from "../ui/controls";
 
 export function Arrivals() {
   const enabled = computed(() => state().settings.online !== false);
-  const { catalog, now, refresh } = catalogResource(enabled, arrivalsCatalog, arrivalsExpiry);
+  const { catalog, now, refresh } = catalogResource(enabled, arrivalsCatalog);
   return <View class="rounded-lg bg-card p-5 gap-3" testID="arrivals">
     <View class="flex-row flex-wrap items-center gap-2">
       <View class="flex-1"><Heading text={t("arrivals.title")} /></View>

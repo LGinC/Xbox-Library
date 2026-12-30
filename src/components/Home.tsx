@@ -1,78 +1,24 @@
-import { computed, effect, Image, lifecycle, linkedSignal, locale, Scroll, signal, Text, View, wakeCount, windowSize } from "nsh";
+import { computed, effect, Image, lifecycle, linkedSignal, locale, Scroll, signal, Text, untracked, View, wakeCount, windowSize } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { dateS, fmtH, fmtRatio, HU, nGames, nf } from "../core/i18n.js";
-import { allAchievements, games, sameData, state, type Game } from "../core/state";
-import { details, preference, status, toggle } from "../store";
+import type { HomeData, HomeFacts } from "xbox-native";
+import { games, hasGames, index, page, sameData, state, type Game } from "../core/state";
+import { PlayerCard } from "./Social";
+import { details, status } from "../store";
+import { preference, toggle } from "../core/edits";
 import { Action, Caption, Meter, wide } from "../ui/controls";
 import { Cover, Score } from "./Game";
 import lookout from "../../assets/lookout.webp";
 
 const DAY = 86400000;
-type Challenge = { month: string; goal?: number; base: string[]; celebrated?: boolean };
-const dateValue = (value: string | number | null | undefined) => value == null ? NaN : new Date(value).getTime();
-const isOwned = (game: Game) => game.owned !== false;
-const good = (game: Game) => game.score?.status === "ok" && game.score.user != null && game.score.user >= 7.5;
-export const monthKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 const dayKey = (date: Date) => date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
 const monthName = (date: Date) => dateS(date, { month: "long" });
 
-function pickFrom(pool: Game[], now: Date, offset: number) {
-  if (!pool.length) return null;
-  const day = Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / DAY);
-  const period = Math.min(pool.length, 7);
-  const order = (epoch: number) => pool.map(game => {
-    let hash = epoch;
-    for (let i = 0; i < game.id.length; i++) hash = Math.imul(hash ^ game.id.charCodeAt(i), 16777619);
-    hash = Math.imul(hash ^ (hash >>> 16), 0x7feb352d);
-    hash = Math.imul(hash ^ (hash >>> 15), 0x846ca68b);
-    hash ^= hash >>> 16;
-    const weight = Math.pow(Math.max(.5, (game.mark?.rating || game.score?.user || 7) - 6.5), 2) *
-      (isOwned(game) ? 1.6 : 1) * (game.mark?.later ? 1.5 : 1) * (game.sus ? .3 : 1);
-    return { game, rank: -Math.log(((hash >>> 0) + 1) / 4294967297) / weight };
-  }).sort((a, b) => a.rank - b.rank || a.game.id.localeCompare(b.game.id));
-  if (period === 2) {
-    const sorted = [...pool].sort((a, b) => a.id.localeCompare(b.id));
-    return sorted[((day + offset) % 2 + 2) % 2];
-  }
-  const epoch = Math.floor(day / period);
-  const position = ((day % period) + period) % period;
-  const choices = order(epoch);
-  if (period > 2 && choices[0].game.id === order(epoch - 1)[period - 1].game.id)
-    [choices[0], choices[1]] = [choices[1], choices[0]];
-  return choices[((position + offset) % choices.length + choices.length) % choices.length].game;
-}
-
-/** Pick the same weighted suggestion throughout the day, with a deterministic sequence of alternatives. */
-export function dailyPick(all: readonly Game[], now = new Date(), offset = 0) {
-  let pool = all.filter(g => !g.played && good(g));
-  let replay = false;
-  if (!pool.length) {
-    replay = true;
-    pool = all.filter(g => g.played && ((g.mark?.rating ?? 0) >= 8 || (good(g) && (g.score?.user ?? 0) >= 8.3)) &&
-      (!g.lastPlayed || now.getTime() - dateValue(g.lastPlayed) > 120 * DAY));
-  }
-  const game = pickFrom(pool, now, offset);
-  return game ? { game, replay } : null;
-}
-
-export function anniversaries(all: readonly Game[], now = new Date()) {
-  return all.flatMap(game => {
-    const date = new Date(dateValue(game.acquired));
-    const years = now.getFullYear() - date.getFullYear();
-    return years > 0 && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()
-      ? [{ game, years }] : [];
-  }).sort((a, b) => b.years - a.years).slice(0, 3);
-}
-
-export function challengeDone(all: readonly Game[], challenge: Challenge) {
-  const base = new Set(challenge.base);
-  return all.filter(g => g.played && !base.has(g.id));
-}
-
-export function pickReason(game: Game, replay: boolean, now = new Date()) {
+function pickReason(game: Game, replay: boolean) {
+  const now = Date.now();
   if (replay) {
-    const months = game.lastPlayed ? Math.round((now.getTime() - dateValue(game.lastPlayed)) / DAY / 30) : 0;
+    const months = game.lastPlayed ? Math.round((now - new Date(game.lastPlayed).getTime()) / DAY / 30) : 0;
     const rating = game.mark?.rating;
     return t("home.replayReason", {
       last: months ? t("home.monthsSinceLastPlay", { months }) : "",
@@ -80,7 +26,7 @@ export function pickReason(game: Game, replay: boolean, now = new Date()) {
     });
   }
   const user = nf(game.score?.user, 1);
-  const years = game.acquired ? (now.getTime() - dateValue(game.acquired)) / DAY / 365 : 0;
+  const years = game.acquired ? (now - new Date(game.acquired).getTime()) / DAY / 365 : 0;
   if (game.mark?.later) return t("home.laterReason");
   if (years >= 2) return t("home.waitingYears", { years: nf(years) });
   if (game.hours != null && game.hours <= 8) return t("home.weekendReason", { score: user, hours: fmtH(game.hours), unit: HU() });
@@ -90,77 +36,45 @@ export function pickReason(game: Game, replay: boolean, now = new Date()) {
   return t("home.unplayedReason", { score: user });
 }
 
-function greeting(all: readonly Game[], now: Date, name?: string) {
-  const hour = now.getHours();
-  const key = hour >= 5 && hour < 12 ? "home.morning" : hour >= 12 && hour < 17 ? "home.afternoon" :
-    hour >= 17 && hour < 22 ? "home.evening" : "home.night";
-  const emoji = hour >= 5 && hour < 12 ? "☀️" : hour >= 12 && hour < 17 ? "👋" : hour >= 17 && hour < 22 ? "🌆" : "🦉";
-  const backlog = all.filter(g => isOwned(g) && !g.played).length;
-  const last = Math.max(0, ...all.map(g => dateValue(g.lastPlayed)).filter(Number.isFinite));
-  const days = last ? Math.floor((now.getTime() - last) / DAY) : null;
-  const lines: string[] = [];
-  if (days != null && days >= 7) lines.push(t("home.daysAway", { days }));
-  if (days != null && days <= 1) lines.push(t("home.streak"));
-  if (backlog) lines.push(t(backlog === 1 ? "home.backlogOne" : "home.backlogMany", { count: backlog }));
-  if (hour >= 22 || hour < 5) lines.push(t("home.lateNight"));
+function greeting({ period, message, count }: HomeData, name?: string) {
+  const [title, emoji] = period === "morning" ? [t("home.morning"), "☀️"] : period === "afternoon" ? [t("home.afternoon"), "👋"] :
+    period === "evening" ? [t("home.evening"), "🌆"] : [t("home.night"), "🦉"];
   const separator = locale().startsWith("zh-") ? "，" : locale() === "ja" ? "、" : locale() === "ar" ? "، " : ", ";
-  return {
-    title: t(key) + (name ? separator + name : "") + " " + emoji,
-    line: lines.length ? lines[dayKey(now) % lines.length] : "",
-  };
+  const line = message === "away" ? t("home.daysAway", { days: count }) : message === "streak" ? t("home.streak") :
+    message === "backlog" ? t(count === 1 ? "home.backlogOne" : "home.backlogMany", { count }) : message === "night" ? t("home.lateNight") : "";
+  return { title: title + (name ? separator + name : "") + " " + emoji, line };
 }
 
 /** The first fact keeps the existing played/achievement summary visible for small libraries. */
-export function quickFacts(all: readonly Game[], now = new Date(), daily = 2) {
+function formatFacts(data: HomeFacts, all: readonly Game[], daily: number) {
   if (!all.length) return [];
-  const played = all.filter(g => g.played).length;
-  const achievements = all.reduce((n, g) => n + (g.ach?.cur || 0), 0);
+  const { played, achievements, hours, fullHours, sequelPercent, letter, letterCount, longest, longestLength,
+    votes, shortest, most, gem, finish, complete } = data;
   const facts = [t("fact", { played, achievements })];
-  const hours = all.reduce((n, g) => n + (g.minutes || 0), 0) / 60;
   if (hours >= 5) {
     facts.push(t("home.factHours", { hours: `${fmtH(hours)} ${HU()}`, times: nf(hours / 11.4) }));
     facts.push(t("home.factDays", { days: nf(hours / 24), work: nf(hours / 8) }));
   }
-  const full = all.filter(g => g.length?.status === "ok" && g.length.full != null && g.length.full > 0);
-  if (full.length >= 5) {
-    const total = full.reduce((n, g) => n + (g.length?.full ?? 0), 0);
-    facts.push(t("home.factCompleteTime", { hours: `${fmtH(total)} ${HU()}`, years: nf(total / 8 / 365, 1) }));
-  }
-  const sequels = all.filter(g => /(^|\s)(2|3|4|5|6|7|8|ii|iii|iv|v|vi)(\s|:|$)/i.test(g.name));
-  if (all.length >= 10 && sequels.length) {
-    const percent = nf(sequels.length / all.length * 100);
+  if (fullHours) facts.push(t("home.factCompleteTime", { hours: `${fmtH(fullHours)} ${HU()}`, years: nf(fullHours / 8 / 365, 1) }));
+  if (sequelPercent) {
+    const percent = nf(sequelPercent);
     facts.push(t("home.factSequels", { percent: locale() === "tr" ? `%${percent}` : percent }));
   }
-  const letters = new Map<string, number>();
-  for (const g of all) {
-    const first = g.name.replace(/^the\s+/i, "").trim().charAt(0).toUpperCase();
-    if (/^[A-Z]$/.test(first)) letters.set(first, (letters.get(first) ?? 0) + 1);
-  }
-  const leading = [...letters].sort((a, b) => b[1] - a[1])[0];
-  if (all.length >= 15 && leading) facts.push(t("home.factLetter", { letter: leading[0], games: nGames(leading[1]) }));
-  const longest = [...all].sort((a, b) => b.name.length - a.name.length)[0];
-  if (longest.name.length > 30) facts.push(t("home.factLongest", { title: longest.title, count: longest.name.length }));
-  const votes = all.reduce((n, g) => n + (g.score?.status === "ok" ? g.score.userCount || 0 : 0), 0);
+  if (letter) facts.push(t("home.factLetter", { letter, games: nGames(letterCount) }));
+  if (longest != null) facts.push(t("home.factLongest", { title: all[longest].title, count: longestLength }));
   if (votes) facts.push(t("home.factVotes", { votes: nf(votes) }));
-  const shortest = all.filter(g => g.hours != null && g.hours > 0).sort((a, b) => (a.hours ?? 0) - (b.hours ?? 0))[0];
-  if (shortest) facts.push(t("home.factShortest", { title: shortest.title, hours: `${fmtH(shortest.hours)} ${HU()}` }));
-  const most = [...all].sort((a, b) => (b.minutes || 0) - (a.minutes || 0))[0];
-  if (most.minutes) facts.push(t("home.factMostPlayed", { title: most.title, hours: `${fmtH(most.minutes / 60)} ${HU()}` }));
-  const gem = all.filter(g => isOwned(g) && !g.played && good(g) && (g.score?.userCount || 0) >= 30)
-    .sort((a, b) => (b.score?.user ?? 0) - (a.score?.user ?? 0))[0];
-  if (gem) facts.push(t("home.factGem", { title: gem.title, score: nf(gem.score?.user, 1) }));
-  const backlog = all.filter(g => isOwned(g) && !g.played && g.hours != null && g.hours > 0);
-  if (backlog.length >= 5) {
-    const total = backlog.reduce((n, g) => n + (g.hours ?? 0), 0);
-    const finish = dateS(now.getTime() + total / Math.max(.5, daily) * DAY, { month: "long", year: "numeric" });
-    facts.push(t("home.factBacklog", { date: finish, daily: nf(daily, daily % 1 ? 1 : 0) }));
+  if (shortest != null) facts.push(t("home.factShortest", { title: all[shortest].title, hours: `${fmtH(all[shortest].hours)} ${HU()}` }));
+  if (most != null) facts.push(t("home.factMostPlayed", { title: all[most].title, hours: `${fmtH(all[most].minutes! / 60)} ${HU()}` }));
+  if (gem != null) facts.push(t("home.factGem", { title: all[gem].title, score: nf(all[gem].score?.user, 1) }));
+  if (finish != null) {
+    const date = dateS(finish, { month: "long", year: "numeric" });
+    facts.push(t("home.factBacklog", { date, daily: nf(daily, daily % 1 ? 1 : 0) }));
   }
-  const complete = all.filter(game => allAchievements(game)).length;
   if (complete) facts.push(t("home.factCompleted", { games: nGames(complete) }));
   return facts;
 }
 
-type Pick = { game: Game; replay: boolean; fallback?: boolean };
+type Pick = { game: Game; replay: boolean; fallback: boolean };
 
 function PickBody(p: { item: Pick | null; next: () => void }) {
   function open() {
@@ -217,47 +131,54 @@ export function Home(p: { closeMobile: () => void }) {
   const nextFact = signal(0);
   const card = signal<"pick" | "goal" | "facts">("pick");
   const pickOffset = () => nextPick().day === dayKey(clock()) ? nextPick().offset : 0;
+  const baseline = computed(() => state().home.challenge, {
+    equals: (a, b) => a === b || !!a && !!b && a.month === b.month && a.base.length === b.base.length && a.base.every((id, i) => id === b.base[i]),
+  });
+  const daily = computed(() => state().settings.daily);
+  const dashboard = computed(() => {
+    // Filter, layout and unrelated preference edits don't change the dashboard.
+    games();
+    baseline();
+    daily();
+    const now = clock();
+    const day = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / DAY;
+    return untracked(() => index().home(now.getTime(), day, now.getHours(),
+      text => new Date(text).getTime(), ms => dayKey(new Date(ms)), (a, b) => a.localeCompare(b)));
+  });
   const pick = computed<Pick | null>(() => {
-    const all = games();
-    const daily = dailyPick(all, clock(), pickOffset());
-    if (daily) return daily;
-    const unplayed = all.filter(game => !game.played);
-    const game = pickFrom(unplayed.length ? unplayed : all, clock(), pickOffset());
-    return game ? { game, replay: false, fallback: true } : null;
+    const { picks, replay, fallback } = dashboard();
+    return picks.length ? { game: games()[picks[pickOffset() % picks.length]], replay, fallback } : null;
   }, { equals: sameData });
   const hasPick = computed(() => !!pick());
   const collapsed = computed(() => !smallScreen() && !!state().home.collapsed);
-  const facts = computed(() => quickFacts(games(), clock(), state().settings.daily), { equals: sameData });
+  const facts = computed(() => formatFacts(dashboard().facts, games(), daily()), { equals: sameData });
   const canCycleFacts = computed(() => facts().length > 1);
   let starting = false;
   let celebrating = false;
   effect(() => {
-    const all = games();
-    if (!all.length) return;
-    const now = clock();
-    const home = state().home;
-    const challenge = home.challenge;
-    if (!challenge || challenge.month !== monthKey(now)) {
+    if (!games().length) return;
+    if (dashboard().newBase != null) {
       if (!starting) {
         starting = true;
         queueMicrotask(() => {
           const latest = state().home;
-          const current = games();
           const date = new Date();
-          if (!current.length || latest.challenge?.month === monthKey(date)) { starting = false; return; }
-          void preference("home", { ...latest, challenge: { month: monthKey(date), base: current.filter(g => g.played).map(g => g.id), celebrated: false } })
+          if (dayKey(date) !== dayKey(clock())) clock.set(date);
+          const { month, newBase } = dashboard();
+          if (!games().length || newBase == null) { starting = false; return; }
+          void preference("home", { ...latest, challenge: { month, base: newBase, celebrated: false } })
             .finally(() => { starting = false; });
         });
       }
       return;
     }
-    if (challengeDone(all, challenge).length >= state().settings.goal && !challenge.celebrated && !celebrating) {
+    if (dashboard().done >= state().settings.goal && !state().home.challenge?.celebrated && !celebrating) {
       celebrating = true;
       queueMicrotask(() => {
         const latest = state().home;
         const current = latest.challenge;
         const date = new Date();
-        if (!current || current.month !== monthKey(date) || current.celebrated || challengeDone(games(), current).length < state().settings.goal) {
+        if (!current || dayKey(date) !== dayKey(clock()) || current.month !== dashboard().month || current.celebrated || dashboard().done < state().settings.goal) {
           celebrating = false;
           return;
         }
@@ -267,27 +188,24 @@ export function Home(p: { closeMobile: () => void }) {
     }
   });
   const goal = () => state().settings.goal;
-  const done = computed(() => {
-    const challenge = state().home.challenge;
-    return challenge ? challengeDone(games(), challenge) : [];
-  });
-  const recent = computed(() => done().slice(0, 4), { equals: sameData });
+  const done = () => dashboard().done;
+  const recent = computed(() => dashboard().recent.map(i => games()[i]), { equals: sameData });
   function adjustGoal(change: number) {
     const next = Math.max(1, Math.min(30, goal() + change));
     if (next === goal()) return;
     const home = state().home;
-    if (home.challenge && done().length < next && home.challenge.celebrated)
+    if (home.challenge && done() < next && home.challenge.celebrated)
       void preference("home", { ...home, challenge: { ...home.challenge, celebrated: false } });
     void preference("goal", next);
   }
-  const hello = computed(() => greeting(games(), clock(), state().gamertag), { equals: sameData });
-  const onThisDay = computed(() => anniversaries(games(), clock()), { equals: sameData });
+  const hello = computed(() => greeting(dashboard(), state().gamertag), { equals: sameData });
+  const onThisDay = computed(() => dashboard().anniversaries.map(({ index, years }) => ({ game: games()[index], years })), { equals: sameData });
   const daysLeft = () => {
     const now = clock();
     return Math.max(0, Math.ceil((new Date(now.getFullYear(), now.getMonth() + 1, 1).getTime() - now.getTime()) / DAY));
   };
-  const goalMessage = () => done().length >= goal() ? t("goal.reached") : done().length === 0
-    ? t("goal.notStarted", { days: daysLeft() }) : t("goal.remaining", { count: goal() - done().length, days: daysLeft() });
+  const goalMessage = () => done() >= goal() ? t("goal.reached") : done() === 0
+    ? t("goal.notStarted", { days: daysLeft() }) : t("goal.remaining", { count: goal() - done(), days: daysLeft() });
   const cardHeight = () => smallScreen() || windowSize().height < 730 ? 160 : 184;
   return <View class="gap-2" testID="home">
     <View class="flex-row items-center gap-2">
@@ -300,6 +218,7 @@ export function Home(p: { closeMobile: () => void }) {
         tap={() => smallScreen() ? p.closeMobile() : void preference("home", { ...state().home, collapsed: !collapsed() })} />
     </View>
     {!collapsed() && <>
+      {hasGames() && page() === state().libraryView && state().accountId && <PlayerCard />}
       {smallScreen() && <View class="flex-row gap-1">
         <Action id="home-tab-pick" icon="dice" iconOnly flat active={card() === "pick"} label={t("home.dailyPick")} tap={() => card.set("pick")} />
         <Action id="home-tab-goal" icon="flag" iconOnly flat active={card() === "goal"} label={t("goal.month", { month: monthName(clock()) })} tap={() => card.set("goal")} />
@@ -318,8 +237,8 @@ export function Home(p: { closeMobile: () => void }) {
         <Scroll class="flex-1" contentClass="p-2 gap-1">
           <Text class="text-sm font-semibold text-primary">{t("goal.month", { month: monthName(clock()) })}</Text>
           <View class="flex-row items-center gap-2">
-            <Text class="text-xl font-semibold text-foreground">{fmtRatio(done().length, goal())}</Text>
-            <View class="flex-1"><Meter fraction={done().length / goal()} /></View>
+            <Text class="text-xl font-semibold text-foreground">{fmtRatio(done(), goal())}</Text>
+            <View class="flex-1"><Meter fraction={done() / goal()} /></View>
           </View>
           <Caption text={t("goal.explanation")} />
           <View class="flex-row items-center gap-1">
@@ -331,7 +250,7 @@ export function Home(p: { closeMobile: () => void }) {
           {recent().map(g => <Button onPress={() => details(g)} accessibilityLabel={g.title}>
             <Text class="text-sm text-primary line-clamp-1">✓ {g.title}</Text>
           </Button>)}
-          {done().length > 4 && <Caption text={`+${done().length - 4}`} />}
+          {done() > 4 && <Caption text={`+${done() - 4}`} />}
         </Scroll>
       </View>}
       {(!smallScreen() || card() === "facts") && <View class="rounded-lg overflow-hidden bg-card" style={{ height: cardHeight(), flex: smallScreen() ? undefined : 1 }} testID="home-facts">

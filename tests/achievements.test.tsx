@@ -1,5 +1,4 @@
 import { expect, open, test } from "nsh/test";
-import { guideLink } from "../src/services/achievementGuide";
 import { auth, owned, titleHistory, token } from "./fixtures/xbox";
 
 const desktop = { width: 1050, height: 760 };
@@ -163,15 +162,6 @@ test("achievement details load only on click, page using the live ticket and con
 const ta = "https://www.trueachievements.com";
 const row = (game: string, path: string, name: string) =>
   '<tr><td><a href="/game/test/achievements">' + game + '</a></td><td><a href="' + path + '">' + name + '</a></td></tr>';
-
-test("guide links require a unique matching game and achievement on TrueAchievements", () => {
-  const first = row("Race™", "/a123/first-lap-achievement", "<span>First &amp; Last</span>");
-  const other = row("Race 2", "/a456/first-lap-achievement", "First &amp; Last");
-  expect(guideLink(other + first, "Race", "First & Last")).toBe(ta + "/a123/first-lap-achievement");
-  expect(guideLink(first, "Race", "First")).toBe(undefined);
-  expect(guideLink(first + row("Race", "/a789/another-achievement", "First &amp; Last"), "Race", "First & Last")).toBe(undefined);
-  expect(guideLink(row("Race", "https://example.org/a123/other-achievement", "Other"), "Race", "Other")).toBe(undefined);
-});
 
 test("guides resolve English names on demand without disclosing credentials or revealing secrets in the list", async () => {
   const serviceConfigId = "b5dd9daf-0000-0000-0000-000000000000";

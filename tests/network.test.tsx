@@ -314,6 +314,35 @@ test("a parent lookup does not grant the base game and only IGDB can confirm a c
   }
 });
 
+test("an unavailable optional DLC provider does not roll back a complete Xbox inventory", async () => {
+  const dlc = "9NBLGGH4R330";
+  const app = await open("../App.tsx", {
+    width: 1024, height: 800, storage: { testLibrary: JSON.stringify({
+      lang: "en", settings: { online: false },
+      extras: [{ productId: dlc, parentProductId: productId, name: "Island", igdbId: 42 }],
+    }) },
+    network: { ...auth, ...owned,
+      [collections]: { body: { items: [
+        { productKind: "Game", productId, status: "Active" },
+        { productKind: "Durable", productId: dlc, status: "Active" },
+      ] } },
+      [catalog]: { body: { Products: [game, {
+        ProductId: dlc, ProductKind: "Durable", LocalizedProperties: [{ ProductTitle: "Island" }],
+        MarketProperties: [{ RelatedProducts: [{ RelationshipType: "addOnParent", RelatedProductId: productId }] }],
+      }] } },
+      [igdb]: { status: 401 },
+    },
+  });
+  await app.press("Connect with Xbox");
+  await app.waitFor("id:game-p:" + productId);
+  const saved = JSON.parse(app.storage().testLibrary);
+  expect(saved.extras[0].productId).toBe(dlc);
+  if (app.requests().some(request => request.url.includes("api.igdb.com"))) {
+    expect(saved.extras[0].igdbId).toBe(42);
+    await app.waitUntil(() => app.texts().some(label => label.includes("IGDB")));
+  }
+});
+
 test("a failed Xbox 360 ownership check preserves the existing library", async () => {
   let include360 = false;
   const app = await open("../App.tsx", {

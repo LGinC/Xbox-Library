@@ -1,11 +1,12 @@
 import { expect, open, test } from "nsh/test";
-import { convertMinor, localSpending, localTotals } from "../src/services/exchange";
-import type { Order } from "../src/core/state";
+import { Storage } from "nsh";
+import { Library } from "xbox-native";
+import { games, index, libraryRevision, ordersRevision, positions, state, subscribe } from "../src/core/state";
 import { currencyForLanguage } from "../src/ui/currency";
 
 const api = "GET https://api.frankfurter.dev/v2/rates*";
 const quote = (rate: number, date = "2024-06-07") => ({ rate, date });
-const receipt = (productId: string, currencyCode: string, totalAmount: number, date = "2024-06-08"): Order => ({
+const receipt = (productId: string, currencyCode: string, totalAmount: number, date = "2024-06-08") => ({
   orderDate: Date.parse(date), orderState: "Purchased", currencyCode, totalAmount,
   orderLineItems: [{ productId, skuId: "0001", title: productId, billingState: "Charged", totalAmount }],
 });
@@ -17,33 +18,72 @@ const library = {
     receipt("PAID2", "USD", 4, "2024-06-10")],
 };
 
-test("conversion rounds in the target minor units, including zero and three digit currencies", () => {
-  expect(convertMinor(100, "USD", "CNY", quote(.125))).toBe(800);
-  expect(convertMinor(1, "USD", "CNY", quote(.4))).toBe(3);
-  expect(convertMinor(-1, "USD", "CNY", quote(.4))).toBe(-3);
-  expect(convertMinor(100, "JPY", "KWD", quote(400))).toBe(250);
-  expect(convertMinor(101, "KWD", "JPY", quote(.002))).toBe(51);
-  expect(convertMinor(1, "EUR", "USD", quote(0))).toBe(null);
-  expect(convertMinor(1, "EUR", "USD")).toBe(null);
-  expect(convertMinor(0, "EUR", "USD")).toBe(0);
-  expect(convertMinor(1, "EUR", "EUR")).toBe(1);
-  expect(["zh-CN","zh-TW","en","pt","ja","de","ar"].map(currencyForLanguage)).toEqual(["CNY","TWD","USD","BRL","JPY","EUR","SAR"]);
+test("price changes respect receipt revisions and profiles, including partial and refunded spending", async () => {
+  const localPrice = { currency: "CNY", rates: { USD: quote(.125) }, totalMinor: 8000, lines: [8000] };
+  const priced = { ...library.orders[0], localPrice };
+  const settings = { online: true, localCurrency: "USD" };
+  await Storage.setItem("test.redb", "memory");
+  await Storage.setItem("testLibrary", JSON.stringify({ ...library, settings, orders: [priced], _profiles: {
+    "1": { account: { xuid: "1" }, games: [] },
+    "2": { account: { xuid: "2" }, settings, orders: [
+      { ...priced, totalRefundAmount: 2 }, library.orders[1],
+      { ...receipt("MIX", "USD", 10), currencyCode: undefined, totalAmount: undefined, localPrice,
+        payments: [{ currencyCode: "USD", amount: 5 }, { currencyCode: "EUR", amount: 2 }] },
+      receipt("NOQUOTE", "GBP", 7, "2023-03-03"),
+    ] },
+  } }));
+  await subscribe();
+  const initial = index();
+  const revision = ordersRevision()!;
+  const items = () => index().orderPage("", 0, 100, "CNY").items;
+  const before = items();
+  expect(before[0].localMinor).toBe(8000);
+  expect(before[0].orderLineItems[0].localMinor).toBe(8000);
+  expect(initial.spending(0, 0, "EUR").total ?? null).toBe(null);
+  await Library.edit("add", { text: "Another game", append: true, online: false });
+  expect(items()).toEqual(before);
+  expect(ordersRevision()).toBe(revision);
+  // Manual import saved the offline choice. Even a matching target must not write yet.
+  await Library.refreshOrderPrices(revision, "USD");
+  expect(items()).toEqual(before);
+  await Library.preference("online", true);
+  const libraryVersion = libraryRevision();
+  const shown = games();
+  const order = positions();
+  await Library.refreshOrderPrices(revision, "EUR");
+  expect(items()).toEqual(before);
+  // Switching to the receipt currency needs no network and clears the stale estimate.
+  await Library.refreshOrderPrices(revision, "USD");
+  expect(items()[0].localMinor ?? null).toBe(null);
+  expect(initial.orderPage("", 0, 100, "CNY").items).toEqual(before);
+  expect(ordersRevision() !== revision).toBe(true);
+  expect(libraryRevision()).toBe(libraryVersion);
+  expect(games() === shown && positions() === order).toBe(true);
+  const published = state().revision;
+  const current = ordersRevision()!;
+  await Library.refreshOrderPrices(revision, "USD");
+  await Library.refreshOrderPrices(current, "USD");
+  expect(state().revision).toBe(published);
+  const previous = index();
+  await Library.deleteProfile("1");
+  expect(previous.profiles().length).toBe(2);
+  expect(index().profiles().length).toBe(1);
+  expect(ordersRevision()).toBe(current);
+  expect(games() === shown).toBe(true);
+  expect(libraryRevision()).toBe(libraryVersion);
+  await Library.switchProfile("2");
+  await Library.refreshOrderPrices(current, "USD");
+  expect(items()[0].localMinor).toBe(8000);
+  const totals = index().spending(2024, 0, "CNY");
+  expect(totals.total).toBe(6900);
+  expect(totals.missing).toBe(1);
+  expect(totals.totals.find(row => row.currency === "USD")!.localMinor ?? null).toBe(null);
+  expect(index().spending(0, 0, "CNY").missing).toBe(2);
+  expect(index().spending(2023, 0, "CNY").total ?? null).toBe(null);
 });
 
-test("local totals convert net amounts after refunds and never add a stale or partial conversion", () => {
-  const localPrice = { currency: "CNY", rates: { USD: quote(.125) }, totalMinor: 8000, lines: [8000] };
-  const totals = localSpending([
-    { ...library.orders[0], totalRefundAmount: 2, localPrice }, library.orders[1],
-    { ...receipt("MIX", "USD", 10), currencyCode: undefined, totalAmount: undefined, localPrice,
-      payments: [{ currencyCode:"USD", amount:5 }, { currencyCode:"EUR", amount:2 }] },
-    receipt("NOQUOTE", "GBP", 7, "2023-03-03"),
-  ], "CNY");
-  expect(localTotals(totals, 2024).total).toBe(6900);
-  expect(localTotals(totals, 2024).missing).toBe(1);
-  expect(localTotals(totals, 2024).amounts.has("USD")).toBe(false);
-  expect(localTotals(totals).missing).toBe(2);
-  expect(localTotals(totals, 2023).total).toBe(null);
-  expect(localTotals(localSpending([{ ...library.orders[0], localPrice }], "EUR")).total).toBe(null);
+test("the automatic currency follows the app language", () => {
+  expect(["zh-CN","zh-TW","en","pt","ja","de","ar"].map(currencyForLanguage)).toEqual(["CNY","TWD","USD","BRL","JPY","EUR","SAR"]);
 });
 
 test("orders persist historical rates and amounts, show estimates offline and use each day's rate in spending", async () => {
@@ -85,9 +125,9 @@ test("orders persist historical rates and amounts, show estimates offline and us
 });
 
 test("an open game detail updates only its own order line and follows the selected currency", async () => {
-  const purchase = receipt("OTHER", "USD", 30);
-  purchase.orderLineItems.push({ ...library.orders[0].orderLineItems[0], retailPrice: 20 });
-  purchase.totalAmount = 40;
+  const other = receipt("OTHER", "USD", 30);
+  const purchase = { ...other, totalAmount: 40,
+    orderLineItems: [...other.orderLineItems, { ...library.orders[0].orderLineItems[0], retailPrice: 20 }] };
   const app = await open("../App.tsx", { ...size, storage: { testLibrary: JSON.stringify({
     ...library, view: "all", orders: [purchase],
   }) }, network: { [api]: req => {
@@ -110,6 +150,23 @@ test("an open game detail updates only its own order line and follows the select
   await app.waitFor(estimate("JPY", 1000));
   expect(app.shows("id:details-purchase >> text:-50%")).toBe(true);
   expect(app.requests().filter(r => r.url.includes("frankfurter.dev")).length).toBe(2);
+});
+
+test("changing currency cancels old rate retries without blocking preference writes", async () => {
+  const app = await open("../App.tsx", { ...size, clock: {}, storage: { testLibrary: JSON.stringify({
+    ...library, games: [], orders: [library.orders[0]],
+  }) }, network: { [api]: req => req.url.includes("base=CNY") ? { delay: 4000, status: 503 } : {
+    body: [{ base: "JPY", quote: "USD", ...quote(.01) }],
+  } } });
+  await app.waitUntil(() => app.requests().some(r => r.url.includes("base=CNY")));
+  await app.press("id:settings");
+  await app.press("id:local-currency");
+  await app.press("JPY · 日元");
+  await app.waitUntil(() => JSON.parse(app.storage().testLibrary).orders[0].localPrice?.currency === "JPY");
+  await app.clock!.runFor(7000);
+  const calls = app.requests().filter(r => r.url.includes("frankfurter.dev"));
+  expect(calls.map(r => new URL(r.url).searchParams.get("base"))).toEqual(["CNY", "JPY"]);
+  expect(JSON.parse(app.storage().testLibrary).orders[0].localPrice.totalMinor).toBe(1000);
 });
 
 test("a manual currency replaces the saved conversion and survives language changes until auto is selected", async () => {

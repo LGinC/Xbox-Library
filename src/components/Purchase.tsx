@@ -1,30 +1,29 @@
 import { computed, Image, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { fmtPct } from "../core/i18n.js";
-import { orders, type Game } from "../core/state";
+import { index, type Game } from "../core/state";
 import { ratesLoading } from "../services/exchange";
-import { estimatedMoney, formatMoney, originalPrice, purchaseForGame } from "../services/money";
+import { estimatedMoney, formatMoney, minorMoney, originalPrice } from "../services/money";
 import { Caption } from "../ui/controls";
 import { currencyInfo, localCurrency } from "../ui/currency";
 
 export function Purchase(p: { game: Game }) {
   const purchase = computed(() => {
-    const item = purchaseForGame(p.game, orders(), localCurrency());
+    const item = index().purchase(p.game.id, localCurrency());
     if (!item) return;
-    const { paid, currency, discount, pricing } = item;
+    const { paidMinor, currency, pricing, perHour } = item;
     const notes = [];
-    if (pricing && discount) {
-      notes.push(originalPrice(pricing, "symbol", false), t("details.discount") + "  " + formatMoney(discount, currency));
+    if (pricing?.discountMinor) {
+      notes.push(originalPrice(pricing, "symbol", false), t("details.discount") + "  " + minorMoney(pricing.discountMinor, currency));
     }
-    const minutes = p.game.minutes ?? 0;
-    if (minutes > 0) notes.push(t("spending.perHour", { amount: formatMoney(paid * 60 / minutes, currency, "code") }));
-    return { ...item, notes, label: t("details.purchasePrice") + "  " + formatMoney(paid, currency) };
+    if (perHour != null) notes.push(t("spending.perHour", { amount: formatMoney(perHour, currency, "code") }));
+    return { ...item, notes, label: t("details.purchasePrice") + "  " + minorMoney(paidMinor, currency) };
   });
   const local = computed(() => currencyInfo(localCurrency()));
   const localPrice = computed(() => {
     const item = purchase(), code = localCurrency();
     if (!item || item.currency === code) return code;
-    if (!item.paid) return formatMoney(0, code, "code");
+    if (!item.paidMinor) return formatMoney(0, code, "code");
     if (item.localMinor != null) return estimatedMoney(item.localMinor, code);
     return code + " · " + t(ratesLoading() ? "spending.localLoading" : "details.rateUnavailable");
   });
@@ -32,7 +31,7 @@ export function Purchase(p: { game: Game }) {
     <View class="flex-row flex-wrap items-center justify-between gap-2">
       <View class="shrink flex-row flex-wrap items-center gap-2">
         <Text class="shrink text-base font-semibold text-foreground">{purchase()!.label}</Text>
-        {purchase()!.pricing && (purchase()!.discount ?
+        {purchase()!.pricing && (purchase()!.pricing!.discountMinor ?
           <View class="rounded bg-selected px-2 py-0.5">
             <Text class="text-sm font-bold text-primary">{fmtPct(-purchase()!.pricing!.rate)}</Text>
           </View> : <Caption text={t("details.fullPrice")} />)}

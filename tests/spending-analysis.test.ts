@@ -1,10 +1,9 @@
 import { expect, open, test } from "nsh/test";
-import type { Order } from "../src/core/state";
 
 const game = (productId: string, minutes = 0) => ({
   id: "p:" + productId, name: productId, productId, source: "xbox", skuIds: ["1"], minutes,
 });
-const order = (year: number, productId: string, currencyCode: string, paidAmount: number, discountAmount?: number): Order => ({
+const order = (year: number, productId: string, currencyCode: string, paidAmount: number, discountAmount?: number) => ({
   orderDate: new Date(`${year}-03-01T12:00:00Z`).getTime(), orderState: "Purchased", currencyCode, totalAmount: paidAmount,
   orderLineItems: [{ productId, skuId: "1", title: productId, billingState: "Charged", paidAmount, discountAmount }],
 });

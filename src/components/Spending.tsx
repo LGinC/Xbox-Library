@@ -2,9 +2,10 @@ import { computed, Image, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { fmtPct } from "../core/i18n.js";
-import { games, orders } from "../core/state";
-import { estimatedMoney, formatMinor, formatMoney, spendingSummary, spendingTotals, type SpendingSummary, type SpendingTotal } from "../services/money";
-import { localSpending, localTotals, ratesLoading } from "../services/exchange";
+import type { SpendingTotal } from "xbox-native";
+import { games, index } from "../core/state";
+import { estimatedMoney, formatMinor, formatMoney } from "../services/money";
+import { ratesLoading } from "../services/exchange";
 import { details } from "../store";
 import { Caption, Choice, compact, Heading, Icon, wide } from "../ui/controls";
 import { currencyInfo, localCurrency } from "../ui/currency";
@@ -31,38 +32,19 @@ function CurrencyLabel(p: { code: string; flagId?: string }) {
 export function Spending() {
   const year = signal("all");
   const expanded = signal("");
-  const summary = computed(() => spendingSummary(orders(), games()));
-  const converted = computed(() => localSpending(orders(), localCurrency()));
-  const years = computed(() => [...new Set(summary().buckets.map(bucket => bucket.year))].sort((a, b) => b - a));
-  const selected = () => year() === "all" ? undefined : Number(year());
-  const rows = computed(() => spendingTotals(summary(), selected()));
-  const local = computed(() => localTotals(converted(), selected()));
+  const summary = computed(() => index().spending(year() === "all" ? 0 : Number(year()), 0, localCurrency()));
+  const years = computed(() => summary().yearly.map(item => item.year));
+  const rows = () => summary().totals;
   const fields = computed(() => columns.filter(([field]) => field === "minor" || rows().some(row => row[field] != null)));
   const stacked = () => compact() || (!wide() && fields().length === 4);
-  const yearly = computed(() => years().map(value => ({
-    value, totals: spendingTotals(summary(), value), local: localTotals(converted(), value),
-  })));
-  const breakdown = computed(() => expanded() ? yearly().flatMap(({ value, totals, local }) => {
+  const breakdown = computed(() => expanded() ? summary().yearly.flatMap(({ year, totals }) => {
     const row = totals.find(item => item.currency === expanded());
-    return row ? [{ value, row, local }] : [];
+    return row ? [{ year, row }] : [];
   }) : []);
-  const best = computed(() => {
-    const groups = new Map<string, SpendingSummary["games"]>();
-    for (const item of summary().games) {
-      if (selected() != null && item.year !== selected()) continue;
-      if (!item.game.minutes || item.game.minutes <= 0 || item.minor <= 0) continue;
-      const list = groups.get(item.currency) ?? [];
-      list.push(item);
-      groups.set(item.currency, list);
-    }
-    return [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([currency, items]) => ({
-      currency, items: items.sort((a, b) => a.minor / a.game.minutes! - b.minor / b.game.minutes!).slice(0, 5),
-    }));
-  });
-  function amountRow(row: SpendingTotal, totals: ReturnType<typeof localTotals>, at?: number) {
+  function amountRow(row: SpendingTotal, at?: number) {
     const code = row.currency;
     const info = currencyInfo(code);
-    const minor = totals.amounts.get(code);
+    const minor = row.localMinor;
     const estimate = code !== localCurrency() && minor != null && row.minor ? estimatedMoney(minor, localCurrency()) : "";
     const cells = fields().map(([field, key]) => ({
       field, title: t(key), muted: !row[field],
@@ -107,11 +89,11 @@ export function Spending() {
       <View class="flex-row flex-wrap items-center justify-between gap-2">
         <Heading text={t("spending.localTotal") + " · " + (currencyInfo(localCurrency()).unit || localCurrency())} />
         <Text testID="spending-local-total" class="text-xl font-semibold text-primary" style={{ fontVariant:"tabular-nums" }}>
-          {local().total == null ? "—" : estimatedMoney(local().total!, localCurrency())}
+          {summary().total == null ? "—" : estimatedMoney(summary().total!, localCurrency())}
         </Text>
       </View>
       {ratesLoading() ? <Caption text={t("spending.localLoading")} /> :
-        local().missing > 0 && <Caption text={t("spending.localMissing", { count: local().missing })} />}
+        summary().missing > 0 && <Caption text={t("spending.localMissing", { count: summary().missing })} />}
       <Caption text={t("spending.localNote")} />
     </View>}
     <Caption text={t("spending.explanation")} />
@@ -124,24 +106,24 @@ export function Spending() {
         {year() === "all" && <View class="w-4" />}
       </View>}
       {rows().map(row => <View class="border-b border-divider">
-        {amountRow(row, local())}
+        {amountRow(row)}
         {expanded() === row.currency && <View class="rounded-md bg-muted">
-          {breakdown().map(item => amountRow(item.row, item.local, item.value))}
+          {breakdown().map(item => amountRow(item.row, item.year))}
         </View>}
       </View>)}
     </View> : <Caption text={t("noData")} />}
-    {best().length > 0 && <View class="pt-3 gap-2">
+    {summary().best.length > 0 && <View class="pt-3 gap-2">
       <Heading text={t("spending.efficiency")} />
-      {best().map(group => <View class="gap-2 py-2 border-t border-divider" style={{ flexDirection:wide() ? "row" : "column" }}>
+      {summary().best.map(group => <View class="gap-2 py-2 border-t border-divider" style={{ flexDirection:wide() ? "row" : "column" }}>
         <View class="flex-row px-3 py-1" style={{ width:wide() ? "34%" : undefined }}><CurrencyLabel code={group.currency} /></View>
         <View style={{ flex:wide() ? 1 : undefined }}>
           {group.items.map(item => {
-            const amount = formatMoney(item.minor * 60 / item.game.minutes! / 10 ** item.digits, item.currency, "code");
-            const price = t("spending.perHour", { amount });
-            return <Button onPress={() => details(item.game)} accessibilityLabel={item.game.title + " · " + price}
+            const game = games()[item.position];
+            const price = t("spending.perHour", { amount: formatMoney(item.amount, group.currency, "code") });
+            return <Button onPress={() => details(game)} accessibilityLabel={game.title + " · " + price}
               class="px-3 py-2 gap-2 rounded hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring"
               style={{ flexDirection:compact() ? "column" : "row" }}>
-              <Text class="text-sm text-foreground" style={{ flex:compact() ? undefined : 1 }}>{item.game.title}</Text>
+              <Text class="text-sm text-foreground" style={{ flex:compact() ? undefined : 1 }}>{game.title}</Text>
               <Caption text={price} />
             </Button>;
           })}

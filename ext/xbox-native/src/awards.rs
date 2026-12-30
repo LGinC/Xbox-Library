@@ -150,7 +150,7 @@ pub(crate) fn awards(rows: &[Value]) -> Value {
         &mut result,
         rows,
         "stats.bullseye",
-        |row| number(row, "prog").is_some_and(|progress| progress >= 100.0),
+        |row| flag(row, "completed"),
         |row| {
             (
                 if nonzero(row, "full") {

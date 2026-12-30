@@ -85,7 +85,7 @@ POST https://collections.mp.microsoft.com/v9.0/collections/publisherQuery
 
 ## 即将入库列表
 
-统计页通过 `Coming to Game Pass` 目录获取完整预告列表，再以商品 ID 批量查询 Emerald；不限制为用户游戏库内的游戏。
+发现页和统计页通过 `Coming to Game Pass` 目录获取完整预告列表，再以商品 ID 批量查询 Emerald；不限制为用户游戏库内的游戏。
 
 ```http
 GET https://catalog.gamepass.com/sigls/v3?language=en-us&market=US&id=095bda36-f5cd-43f2-9ee1-0a72f371fb96&platformContext=ConsoleGen8%3BConsoleGen9&subscriptionContext=cfq7ttc0khs0

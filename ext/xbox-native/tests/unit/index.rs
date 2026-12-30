@@ -116,6 +116,28 @@ fn old_ports_with_matching_titles_keep_their_scores() {
 }
 
 #[test]
+fn perfect_filter_report_and_details_require_the_same_completion_evidence() {
+    let index = GameIndex::build(json!({"games":[
+        {"id":"rounded", "progress":100, "ach":{"cur":199,"total":200}},
+        {"id":"partial", "progress":100, "ach":{"cur":19,"total":0,"gs":950,"gsTotal":1000}},
+        {"id":"unknown", "progress":100, "ach":{"cur":19,"gs":0,"gsTotal":0}},
+        {"id":"score", "progress":100, "ach":{"cur":19,"gs":1000,"gsTotal":1000}},
+        {"id":"count", "ach":{"cur":10,"total":10}}, {"id":"legacy", "progress":100}
+    ]}));
+    assert_eq!(index.count(json!({"status":"perfect"}), String::new()), 3);
+    assert_eq!(index.summary(false)["completed"], 3);
+    let games = index.view()["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|game| game["completed"] == true)
+        .collect::<Vec<_>>();
+    assert_eq!(games, [false, false, false, true, true, true]);
+    assert!(!index.completed_with_total("score".into(), 20));
+    assert!(index.completed_with_total("partial".into(), 19));
+}
+
+#[test]
 fn manual_play_state_precedes_thresholds_and_history() {
     let game = json!({"id":"1","name":"Halo","played":true,"minutes":119});
     let mut settings = json!({"rule":true,"minHours":2,"minPct":1});
@@ -286,6 +308,95 @@ fn large_library_shares_unchanged_rows_and_combines_missed_revisions() {
 }
 
 #[test]
+fn skipped_revisions_keep_the_latest_settings_without_resending_them_on_game_edits() {
+    let first =
+        GameIndex::build(crate::model::open(json!({"games":[{"id":"a","name":"A"}]})).unwrap());
+    let mut patch = Patch::default();
+    let mut settings = first.meta["settings"].clone();
+    settings["hunter"] = json!({"xuid":"", "day":50, "month":500, "marks":{}});
+    patch.meta.insert("settings".into(), settings.clone());
+    let saved = first.updated(patch);
+    let edited = saved.updated(
+        saved
+            .edit("note", &json!({"id":"a","note":"track"}), 1)
+            .unwrap(),
+    );
+    assert_eq!(edited.delta(first.revision)["settings"], settings);
+    assert!(edited.delta(saved.revision).get("settings").is_none());
+    let mut data = edited.snapshot();
+    data["settings"]["hunter"]["day"] = json!(100);
+    let synced = GameIndex::reconcile(data, Some(&edited));
+    assert_eq!(
+        synced.delta(edited.revision)["settings"]["hunter"]["day"],
+        100
+    );
+}
+
+#[test]
+fn price_and_profile_patches_share_the_library_and_isolate_older_snapshots() {
+    let data = crate::model::open(json!({
+        "games":[{"id":"a","name":"A"}], "marks":{"a":{"rating":8},"hidden":{"note":"keep"}},
+        "stamps":{"hidden":{"later":42}},
+        "orders":[{"orderDate":"2024-06-08","orderLineItems":[{"productId":"A"}]},
+                  {"orderDate":"2024-06-08","orderLineItems":[{"productId":"B"}]}],
+        "_profiles":{"1":{"games":[]}, "2":{"games":[{"name":"private"}]}}
+    }))
+    .unwrap();
+    let first = GameIndex::build(data.clone());
+    let price = json!({"currency":"CNY","rates":{"USD":{"rate":0.125,"date":"2024-06-08"}},
+        "totalMinor":800,"lines":[800]});
+    let patch = crate::exchange::price_patch(&first.orders, "CNY", [(1, price.clone())]).unwrap();
+    let priced = first.updated(patch);
+    assert_eq!(priced.library_revision, first.library_revision);
+    assert_ne!(priced.orders_revision, first.orders_revision);
+    assert_eq!(priced.delta(first.revision)["changes"], json!([]));
+    assert_eq!(priced.orders[1]["localPrice"], price);
+    assert!(Arc::ptr_eq(&first.orders[0], &priced.orders[0]));
+    assert!(Arc::ptr_eq(&first.profiles, &priced.profiles));
+    let deleted = priced.updated(Patch {
+        delete_profile: Some("1".into()),
+        ..Default::default()
+    });
+    assert!(!deleted.has_profile("1") && priced.has_profile("1"));
+    assert!(Arc::ptr_eq(&priced.profiles["2"], &deleted.profiles["2"]));
+    assert!(Arc::ptr_eq(&priced.orders, &deleted.orders));
+    assert_eq!(deleted.orders_revision, priced.orders_revision);
+    assert_eq!(deleted.library_revision, first.library_revision);
+    assert!(Arc::ptr_eq(&first.records, &deleted.records));
+    assert!(Arc::ptr_eq(&first.rows, &deleted.rows));
+    assert!(Arc::ptr_eq(&first.positions, &deleted.positions));
+    assert!(Arc::ptr_eq(&first.rest, &deleted.rest));
+    assert_eq!(first.snapshot(), data);
+    assert_eq!(
+        crate::personal::export(&deleted.personal_data()),
+        crate::personal::export(&data)
+    );
+    assert!(deleted.backup_data().get("orders").is_none());
+    assert!(deleted.backup_data().get("_profiles").is_none());
+}
+
+#[test]
+fn order_revision_tracks_receipts_and_account_not_game_changes() {
+    let mut data = crate::model::open(json!({"account":{"xuid":"1"}})).unwrap();
+    let first = GameIndex::build(data.clone());
+    data["games"] = json!([{"id":"a","name":"A"}]);
+    data["settings"]["rule"] = json!(false);
+    let added = GameIndex::reconcile(data.clone(), Some(&first));
+    assert_eq!(added.orders_revision, first.orders_revision);
+    assert!(Arc::ptr_eq(&first.orders, &added.orders));
+    data["orders"] = json!([{"orderDate":1}]);
+    let purchase = GameIndex::reconcile(data.clone(), Some(&added));
+    assert_ne!(purchase.orders_revision, added.orders_revision);
+    data["account"]["xuid"] = json!("2");
+    let switched = GameIndex::reconcile(data.clone(), Some(&purchase));
+    assert_ne!(switched.orders_revision, purchase.orders_revision);
+    assert_ne!(
+        GameIndex::build(data).orders_revision,
+        switched.orders_revision
+    );
+}
+
+#[test]
 fn clearing_a_match_removes_only_its_genres_and_keeps_orphaned_marks() {
     let data = crate::model::open(json!({
         "games":[{"id":"a","name":"A","genres":["Strategy"]},{"id":"b","name":"B"}],
@@ -296,7 +407,7 @@ fn clearing_a_match_removes_only_its_genres_and_keeps_orphaned_marks() {
     let index = GameIndex::build(data.clone());
     assert_eq!(index.snapshot(), data);
     let next = index.updated(index.edit("match", &json!({"id":"a"}), 1).unwrap());
-    assert_eq!(next.controls()["genres"], json!(["Action", "Strategy"]));
+    assert_eq!(next.view()["genres"], json!(["Action", "Strategy"]));
     let saved = next.snapshot();
     assert!(saved["mc"].get("a").is_none() && saved["overrides"].get("a").is_none());
     assert_eq!(saved["marks"], data["marks"]);

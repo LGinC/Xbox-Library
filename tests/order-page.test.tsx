@@ -274,7 +274,7 @@ for (const platform of ["ios", "android"] as const) {
 }
 
 test("Windows orders keep reporting scroll offsets for the virtualized list", async () => {
-  const receipts = Array.from({ length: 20 }, (_, index) => ({
+  const receipts = Array.from({ length: 75 }, (_, index) => ({
     orderDate: new Date(Date.UTC(2025, 0, 30 - index)).toISOString(), orderState: "Purchased",
     currencyCode: "USD", totalAmount: 123.45 + index,
     orderLineItems: [{ ...line("9NBLGGH4R" + String(index).padStart(3, "0"),
@@ -287,9 +287,14 @@ test("Windows orders keep reporting scroll offsets for the virtualized list", as
   const row = app.layout("text:Order item 02")!.y;
   await app.scroll("id:order-list", 300);
   expect(app.layout("text:Order item 02")!.y < row).toBe(true);
-  await app.scroll("id:order-list", 5000);
-  expect(app.layout("text:Order item 19")!.clipped).toBe(false);
+  await app.wheel("id:order-list", { y: 20000 });
+  await app.waitUntil(() => app.layout("text:Order item 74")?.clipped === false);
   expect(app.layout("text:Order item 00")?.clipped ?? true).toBe(true);
+  await app.wheel("id:order-list", { y: -20000 });
+  await app.waitUntil(() => app.layout("text:Order item 00")?.clipped === false);
+  await app.type("id:order-search", "0074");
+  await app.waitFor("Order item 74");
+  expect(app.shows("Order item 00")).toBe(false);
 });
 
 test("restoring the same sync timestamp clears receipts from the open orders page", async () => {
@@ -311,7 +316,7 @@ test("the orders page is reachable with an empty library and mobile navigation s
   const width = 360, height = 740;
   const safeArea = { top: 35, bottom: 48 };
   const app = await open("../App.tsx", { platform: "android", width, height, safeArea, storage });
-  for (const id of ["library", "stats", "orders", "dice", "settings"]) {
+  for (const id of ["library", "discover", "stats", "orders", "dice", "settings"]) {
     const box = app.layout("id:" + id)!;
     expect(!!box && box.width > 0 && box.height > 0 && !box.hidden).toBe(true);
     expect(box.x >= 0 && box.x + box.width <= width + 1).toBe(true);

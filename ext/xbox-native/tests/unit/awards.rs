@@ -50,7 +50,7 @@ fn awards_require_four_and_ignore_rows_without_an_id() {
 fn awards_select_all_categories_in_reference_order() {
     let rows = vec![
         json!({"id": "devoted", "hasMin": true, "played": true,
-            "hrs": 200, "user": 6.5, "votes": 15, "full": 20, "prog": 100}),
+            "hrs": 200, "user": 6.5, "votes": 15, "full": 20, "prog": 100, "completed": true}),
         json!({"id": "gem", "user": 9.6, "votes": 20, "plus": 10, "year": 1990}),
         json!({"id": "controversial", "user": 9, "meta": 20, "votes": 1000,
             "touched": true, "played": true, "hasMin": true, "hrs": 1}),
@@ -58,7 +58,7 @@ fn awards_select_all_categories_in_reference_order() {
         json!({"id": "short", "user": 8.6, "votes": 60, "plus": 5}),
         json!({"id": "patient", "owned": true, "touched": false, "acq": 1000}),
         json!({"id": "personal", "played": true, "hasMin": true, "hrs": 30,
-            "prog": 100, "full": 40, "rating": 10}),
+            "prog": 100, "completed": true, "full": 40, "rating": 10}),
     ];
     assert_eq!(
         awards(&rows),
@@ -130,9 +130,9 @@ fn award_eligibility_enforces_time_and_match_conditions() {
 #[test]
 fn completion_award_falls_back_to_hours_when_full_time_is_zero() {
     let rows = vec![
-        json!({"id": "fallback", "prog": 100, "hrs": 45, "full": 0,
+        json!({"id": "fallback", "prog": 100, "completed": true, "hrs": 45, "full": 0,
             "rating": 1, "year": 2000, "votes": 30}),
-        json!({"id": "prefer-full", "prog": 100, "hrs": 1000, "full": 40}),
+        json!({"id": "prefer-full", "prog": 100, "completed": true, "hrs": 1000, "full": 40}),
         json!({"id": "almost", "prog": 99.99, "hrs": 9999, "full": 9999}),
     ];
     assert_eq!(award_id(&awards(&rows), "stats.bullseye"), Some("fallback"));

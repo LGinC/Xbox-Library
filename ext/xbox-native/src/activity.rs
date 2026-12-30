@@ -1,4 +1,77 @@
+use crate::index::GameIndex;
+use nsh_core::prelude::*;
 use serde_json::{Value, json};
+
+#[derive(JsObject)]
+pub struct ActivityPage {
+    total: usize,
+    entries: Vec<ActivityEntry>,
+}
+
+#[derive(JsObject)]
+pub struct ActivityEntry {
+    at: f64,
+    count: usize,
+}
+
+#[derive(JsObject)]
+pub struct ActivityChange {
+    name: String,
+    added: bool,
+    minutes: f64,
+    achievements: f64,
+    points: f64,
+}
+
+pub(crate) fn log(index: &GameIndex) -> &[Value] {
+    index.rest["activity"]["log"]
+        .as_array()
+        .map_or(&[], Vec::as_slice)
+}
+
+pub(crate) fn deltas(entry: &Value) -> &[Value] {
+    entry["changes"].as_array().map_or(&[], Vec::as_slice)
+}
+
+pub(crate) fn page(index: &GameIndex, offset: usize, limit: usize) -> ActivityPage {
+    let entries = log(index);
+    ActivityPage {
+        total: entries.len(),
+        entries: entries
+            .iter()
+            .rev()
+            .skip(offset)
+            .take(limit)
+            .map(|entry| ActivityEntry {
+                at: entry["at"].as_f64().unwrap_or_default(),
+                count: deltas(entry).len(),
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn changes(
+    index: &GameIndex,
+    entry: usize,
+    offset: usize,
+    limit: usize,
+) -> Vec<ActivityChange> {
+    let Some(item) = log(index).iter().rev().nth(entry) else {
+        return Vec::new();
+    };
+    deltas(item)
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|change| ActivityChange {
+            name: change["name"].as_str().unwrap_or_default().to_owned(),
+            added: change["added"] == true,
+            minutes: change["minutes"].as_f64().unwrap_or_default(),
+            achievements: change["achievements"].as_f64().unwrap_or_default(),
+            points: change["points"].as_f64().unwrap_or_default(),
+        })
+        .collect()
+}
 
 pub(crate) fn valid_time(value: &Value) -> bool {
     value.as_u64().is_some_and(|ms| ms <= 8_640_000_000_000_000)
@@ -71,6 +144,37 @@ pub(crate) fn record(snapshot: &Value, now: i64, changes: Vec<Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_are_newest_first_but_changes_keep_their_original_order() {
+        let index = GameIndex::build(json!({"activity":{"since":1,"log":[
+            {"at":1,"changes":[]},
+            {"at":2,"changes":[
+                {"name":"A","added":true},
+                {"name":"B","minutes":12,"achievements":1,"points":20},
+                {"name":"C"}
+            ]},
+            {"at":2,"changes":[]}
+        ]}}));
+        let first = page(&index, 0, 2);
+        assert_eq!(first.total, 3);
+        assert_eq!(first.entries.len(), 2);
+        assert_eq!((first.entries[0].count, first.entries[1].count), (0, 3));
+        assert_eq!(page(&index, 2, 2).entries[0].at, 1.0);
+        assert!(page(&index, 3, 1).entries.is_empty());
+        assert!(changes(&index, 0, 0, 1).is_empty());
+        assert!(changes(&index, 1, 0, 1)[0].added);
+        let details = changes(&index, 1, 1, 1);
+        assert_eq!(details.len(), 1);
+        let item = &details[0];
+        assert_eq!(item.name, "B");
+        assert_eq!(
+            (item.minutes, item.achievements, item.points),
+            (12.0, 1.0, 20.0)
+        );
+        assert!(changes(&index, 1, 3, 1).is_empty());
+        assert!(changes(&index, 3, 0, 1).is_empty());
+    }
 
     #[test]
     fn only_observed_increases_count_towards_recaps() {

@@ -200,6 +200,7 @@ pub(crate) fn summary(rows: &[impl std::borrow::Borrow<Value>], year: i32, month
     let (mut hours, mut minutes, mut unlocked, mut achievements) = (0.0, 0.0, 0.0, 0.0);
     let mut totals_known = true;
     let (mut gs, mut possible, mut half, mut completed) = (0.0, 0.0, 0_u64, 0_u64);
+    let mut play_counts = [0usize; crate::model::PLAY_STATUSES.len()];
 
     for row in rows {
         let row = row.borrow();
@@ -258,8 +259,15 @@ pub(crate) fn summary(rows: &[impl std::borrow::Borrow<Value>], year: i32, month
         if progress >= 50.0 {
             half += 1;
         }
-        if progress >= 100.0 {
+        if flag(row, "completed") {
             completed += 1;
+        }
+        if let Some(status) = row.get("status").and_then(Value::as_str)
+            && let Some(i) = crate::model::PLAY_STATUSES
+                .iter()
+                .position(|&s| s == status)
+        {
+            play_counts[i] += 1;
         }
         if let Some(items) = row.get("genres").and_then(Value::as_array) {
             for name in items.iter().filter_map(Value::as_str) {
@@ -389,7 +397,7 @@ pub(crate) fn summary(rows: &[impl std::borrow::Borrow<Value>], year: i32, month
         "minutes": minutes, "unlocked": unlocked, "achievements": totals_known.then_some(achievements),
         "genres": genres, "purchases": purchases, "time": time, "ratings": ratings,
         "devices": devices, "eras": eras, "months": months, "scores": scores, "lengths": lengths,
-        "gs": gs, "possible": possible, "half": half, "completed": completed,
+        "gs": gs, "possible": possible, "half": half, "completed": completed, "playCounts": play_counts,
     })
 }
 

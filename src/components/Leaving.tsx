@@ -1,9 +1,9 @@
 import { computed, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
-import { games, state } from "../core/state";
+import { byId, index, state } from "../core/state";
 import { dateS, fmtMin } from "../core/i18n.js";
-import { completionRemaining, departureDay, leavingCatalog, leavingExpiry, leavingMatches, leavingRemaining } from "../services/leaving";
+import { leavingCatalog, leavingRemaining } from "../services/leaving";
 import { catalogResource } from "../services/catalog-cache";
 import { details, previewProduct } from "../store";
 import { Action, Caption, Heading } from "../ui/controls";
@@ -21,8 +21,17 @@ function planText(platform: string, plans?: string[]) {
 
 export function Leaving() {
   const enabled = computed(() => state().settings.online !== false);
-  const { catalog, now, refresh } = catalogResource(enabled, leavingCatalog, leavingExpiry);
-  const matches = computed(() => catalog() ? leavingMatches(games(), catalog()!) : []);
+  const { catalog, now, refresh } = catalogResource(enabled, leavingCatalog);
+  const matches = computed(() => {
+    const games = catalog()?.games;
+    if (!games?.length) return [];
+    const links = index().leavingMatches(games.map(game => game.id));
+    return games.map((item, i) => {
+      const { gameId, base, remaining } = links[i];
+      const game = gameId ? byId().get(gameId) : undefined;
+      return { ...item, game, base, remaining, title: game?.title || item.title };
+    });
+  });
   return <View class="rounded-lg bg-card p-5 gap-3" testID="leaving-soon">
     <View class="flex-row flex-wrap items-center gap-2">
       <View class="flex-1"><Heading text={t("leaving.title")} /></View>
@@ -34,11 +43,11 @@ export function Leaving() {
       catalog.loading() ? <Caption text={t("leaving.loading")} /> :
       catalog.error() ? <Text role="alert" class="text-sm text-destructive">{t("leaving.failed")}</Text> : <>
         {catalog() && <Caption text={t("leaving.updated", { date: dateS(catalog()!.checkedAt, { dateStyle: "medium", timeStyle: "short" }) })} />}
-        {catalog() && (!catalog()!.console || !catalog()!.pc || catalog()!.detailsFailed) && <Caption text={t("leaving.partial")} />}
+        {catalog()?.partial && <Caption text={t("leaving.partial")} />}
         {matches().length ? matches().map(item => {
-          const left = item.exitAt != null ? leavingRemaining(item.exitAt, now()) : undefined;
+          const left = item.day != null ? leavingRemaining(item.day, now()) : undefined;
           const minutes = item.game?.minutes;
-          const remaining = completionRemaining(item.game);
+          const remaining = item.remaining;
           return <Button onPress={() => item.game ? details(item.game) : previewProduct({
               id: item.id, title: item.title, platforms: [...(item.console ? ["Xbox"] : []), ...(item.pc ? ["PC"] : [])],
             })} testID={"leaving-" + item.id}
@@ -50,7 +59,7 @@ export function Leaving() {
               </View>
             </View>
             <Caption text={t("leaving.departure", {
-              date: item.exitAt == null ? "-" : dateS(departureDay(item.exitAt), { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" }),
+              date: item.day == null ? "-" : dateS(item.day, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" }),
             })} />
             <View class="w-full flex-row flex-wrap gap-x-4 gap-y-1">
               <View class="max-w-full" testID={"leaving-playtime-" + item.id}><Caption text={t("leaving.playtime", {
@@ -73,7 +82,7 @@ export function Leaving() {
               <Caption text={planText("PC", item.plans?.pc)} />
             </View>}
           </Button>;
-        }) : catalog() && catalog()!.console && catalog()!.pc && !catalog()!.detailsFailed && <Caption text={t("leaving.none")} />}
+        }) : catalog() && !catalog()!.partial && <Caption text={t("leaving.none")} />}
       </>}
   </View>;
 }

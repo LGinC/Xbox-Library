@@ -25,7 +25,7 @@ tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx"] }
 
 [target.'cfg(not(windows))'.dependencies]
 nsh-secure-storage = "=0.4.1"

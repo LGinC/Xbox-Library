@@ -2,11 +2,11 @@ import { cleanup, Clipboard, computed, Image, inputModality, locale, openUrl, pl
 import { Button, createNavStack, Dialog, NavPage, NavStack, Slider } from "nsh/base";
 import { currentWindow, type WindowMode } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import { TrailerPlaylist, type StoreMedia as Media, type Trailer, type TrailerQuality, type TrailerRendition } from "xbox-native";
+import { TrailerPlaylist, Xbox, type StoreMedia as Media, type Trailer, type TrailerCue, type TrailerQuality, type TrailerRendition } from "xbox-native";
 import { StoreFacts } from "./StoreFacts";
 import { fmtPct, fmtRatio } from "../core/i18n.js";
 import { firstAvailableUrl, storeImage as sized } from "../core/urls";
-import { loadTrailerCaptions, trailerCaptionText, type TrailerCue } from "../services/trailer-captions";
+import { trailerCaptionText } from "../services/trailer-captions";
 import { attempt } from "../store";
 import { Action, Caption, Choice, compact, Heading, Icon, ink, StoreImage } from "../ui/controls";
 
@@ -362,26 +362,12 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
     if (id === "off") return;
     const controller = new AbortController();
     captionRequest = controller;
-    const rank = (track: TrailerRendition) => track.id === id ? -1 : track.priority ?? Infinity;
-    for (const track of captions().filter(track => Number.isFinite(rank(track))).sort((a, b) => rank(a) - rank(b))) {
-      if (controller.signal.aborted) return;
-      if (!track.url) continue;
-      try {
-        const loaded = await loadTrailerCaptions(track.url, controller.signal);
-        if (controller.signal.aborted) return;
-        if (!loaded.length) continue;
-        // shortcut: check the whole Chinese track for Han text; use language detection if other labels prove unreliable.
-        if (/^zh(?:-|$)/.test(track.language) && !loaded.some(cue => /\p{Script=Han}/u.test(cue.text))) {
-          invalidCaptionUrls.set([...invalidCaptionUrls(), track.url]);
-          continue;
-        }
-        cues = loaded;
-        captionTrack.set(track.id);
-        if (mounted()) updateCaptions(position);
-        return;
-      } catch { /* Try the next caption rendition. */ }
-    }
-    if (!controller.signal.aborted) captionTrack.set("off");
+    const result = await Xbox.trailerCaptions(captions(), id, controller.signal);
+    if (controller.signal.aborted) return;
+    if (result.invalid.length) invalidCaptionUrls.set([...invalidCaptionUrls(), ...result.invalid]);
+    cues = result.cues;
+    captionTrack.set(result.track ?? "off");
+    if (mounted()) updateCaptions(position);
   }
   function preferredCaption() {
     const tracks = captions();

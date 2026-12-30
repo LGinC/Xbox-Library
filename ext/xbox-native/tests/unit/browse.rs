@@ -28,6 +28,23 @@ fn rows() -> Vec<Value> {
 }
 
 #[test]
+fn company_includes_selected_game_but_only_lists_other_games_by_year_and_title() {
+    let index = crate::index::GameIndex::build(json!({"games":[
+        {"id":"a","name":"A","developer":"  Studio  ","publisher":"Label","minutes":60,"genres":["Action","RPG"],"releaseDate":"2018-01-01"},
+        {"id":"b","name":"Beta","developer":"studio","genres":["RPG"],"releaseDate":"2024-01-01"},
+        {"id":"c","name":"Alpha","developer":"STUDIO","genres":["Sport"],"releaseDate":"2024-01-01"},
+        {"id":"d","name":"D","developer":"Studio","type":"App","minutes":300},
+        {"id":"e","name":"E","publisher":"Label","developer":"Other"}
+    ]}));
+    let data = company(&index, "a", "developer", str::cmp);
+    assert_eq!((data.count, data.played, data.minutes), (3, 1, 60.0));
+    assert_eq!((data.first, data.last), (Some(2018), Some(2024)));
+    assert_eq!(data.genres, ["RPG", "Action", "Sport"]);
+    assert_eq!(data.others, [2, 1]);
+    assert_eq!(company(&index, "a", "publisher", str::cmp).others, [4]);
+}
+
+#[test]
 fn generic_xbox_filter_matches_unknown_generation() {
     let rows = vec![
         json!({"devices":["Xbox"]}),

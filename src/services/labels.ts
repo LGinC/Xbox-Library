@@ -22,7 +22,7 @@ export function gameTags(game: Game) {
     ...(game.mark?.tags ?? []),
     game.mark?.played ? t("app.played") : game.mark?.unplayed ? t("app.notPlayed") :
       game.touched && !game.played ? t("tag.brief") : "",
-    game.subscription === "GamesWithGold" ? "Games with Gold" : game.owned === false ? t("tag.history") : "",
+    game.subscription === "GamesWithGold" ? "Games with Gold" : game.owned === false && game.source !== "manual" ? t("tag.history") : "",
     game.gamePass ? t("device.gamePass") : "",
     ...new Set(game.devices?.map(deviceName)),
   ];
@@ -54,11 +54,12 @@ export function resultLabel(result: ScoreResult) {
     : result.errors ? t("sync.errors", { games: nGames(result.errors) }) : t("sync.saved");
 }
 
-export function syncLabel({ owned, gold, extras, added, hidden, history, timeUnavailable }: SyncResult) {
+export function syncLabel({ owned, gold, extras, added, hidden, history, timeUnavailable, extrasUnavailable }: SyncResult) {
   return [
     t("sync.refreshed", { owned, gold, extras }),
     history ? t("sync.historyOnly", { count: history }) : "",
     timeUnavailable ? t("sync.timeUnavailable") : "",
+    extrasUnavailable ? t("sync.igdbFailed") : "",
     added ? t("sync.newGames", { count: added }) : "",
     hidden ? t("sync.hidden", { count: hidden }) : "",
   ].filter(Boolean).join(" ");

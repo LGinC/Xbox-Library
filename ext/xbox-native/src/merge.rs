@@ -11,6 +11,8 @@ pub(crate) struct Inventory {
     pub(crate) extras: Vec<Value>,
     pub(crate) unknown: HashSet<String>,
     pub(crate) time_unavailable: bool,
+    pub(crate) extras_unavailable: bool,
+    pub(crate) editions: ProductLinks,
 }
 
 fn sku_ids(grant: Option<&Value>) -> Option<&Vec<Value>> {
@@ -121,57 +123,134 @@ fn store_game(id: &str, product: &Value, grant: &Value, gold: bool) -> Value {
     game
 }
 
-// Only explicit Store relationships establish equivalence, never similar names.
-pub(crate) fn deduplicate(games: &mut Vec<Value>) {
+// One explicit Store edge per endpoint. A second edition, chain or cycle is ambiguous.
+#[derive(Default, Debug)]
+pub(crate) struct ProductLinks(HashSet<(String, String)>);
+
+impl ProductLinks {
+    pub(crate) fn link(&mut self, from: &str, to: &str) {
+        self.0.insert((from.to_owned(), to.to_owned()));
+    }
+
+    pub(crate) fn titles<'a>(games: impl Iterator<Item = &'a Value>) -> Self {
+        let mut links = Self::default();
+        for game in games {
+            if game["source"] == "xbox"
+                && let Some(id) = game["id"].as_str().filter(|id| id.starts_with("p:"))
+                && game["baseProductIds"]
+                    .as_array()
+                    .is_none_or(|ids| ids.len() <= 1)
+                && let Some(title) = text(&game["titleId"])
+            {
+                links.0.insert((format!("t:{title}"), id.to_owned()));
+            }
+        }
+        links
+    }
+
+    pub(crate) fn include_editions<'a>(&mut self, games: impl Iterator<Item = &'a Value>) {
+        for game in games {
+            let Some(id) = store_id(game) else { continue };
+            match game["baseProductIds"].as_array().map(Vec::as_slice) {
+                Some([base]) => {
+                    if let Some(base) = text(base) {
+                        self.0.insert((id.to_owned(), format!("p:{base}")));
+                    }
+                }
+                // A multi-game pack cannot itself be a base for a personal-data move.
+                Some([_, _, ..]) => self.link(id, id),
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn unique(&self) -> impl Iterator<Item = (&str, &str)> {
+        let mut counts = HashMap::new();
+        for (edition, base) in &self.0 {
+            *counts.entry(edition).or_insert(0) += 1;
+            *counts.entry(base).or_insert(0) += 1;
+        }
+        self.0
+            .iter()
+            .filter(move |(edition, base)| counts[edition] == 1 && counts[base] == 1)
+            .map(|(edition, base)| (edition.as_str(), base.as_str()))
+    }
+
+    pub(crate) fn moves<'a>(
+        &'a self,
+        current: &HashSet<&str>,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.unique().filter_map(
+            move |(a, b)| match (current.contains(a), current.contains(b)) {
+                (true, false) => Some((b, a)),
+                (false, true) => Some((a, b)),
+                _ => None,
+            },
+        )
+    }
+}
+
+fn store_id(game: &Value) -> Option<&str> {
+    let id = game["id"].as_str()?;
+    let product = id.strip_prefix("p:")?;
+    (game["source"] == "xbox" && !product.is_empty() && game["productId"] == product).then_some(id)
+}
+
+pub(crate) fn permanent_game(game: &Value) -> bool {
+    game["source"] == "xbox" && game["owned"] == true && game["subscription"].is_null()
+}
+
+pub(crate) fn licence_products(game: &Value) -> impl Iterator<Item = &Value> {
+    std::iter::once(&game["productId"]).chain(crate::money::items(&game["baseProductIds"]))
+}
+
+pub(crate) fn library_games(data: &Value) -> impl Iterator<Item = &Value> {
+    data["games"].as_array().into_iter().flatten().chain(
+        data["hidden"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(_, entry)| &entry["game"]),
+    )
+}
+
+pub(crate) fn deduplicate(games: &mut Vec<Value>) -> ProductLinks {
+    let mut editions = ProductLinks::default();
+    editions.include_editions(games.iter());
+    if editions.0.is_empty() {
+        return editions;
+    }
     let products: HashMap<_, _> = games
         .iter()
         .enumerate()
-        // Linking play history to a Store page does not grant a license for a bundle's base game.
-        .filter(|(_, game)| {
-            game["source"] == "xbox"
-                && !game["id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("t:") || id.starts_with("n:"))
-        })
-        .filter_map(|(i, game)| Some((game["productId"].as_str()?.to_owned(), i)))
+        .filter_map(|(i, game)| Some((store_id(game)?, i)))
         .collect();
     let mut skip = HashSet::new();
     for &i in products.values() {
-        let Some(bases) = games[i]["baseProductIds"].as_array() else {
-            continue;
-        };
-        if bases.len() > 1 {
-            // Keep an older cached pack when its individual games are not yet available.
-            if bases
-                .iter()
-                .all(|base| base.as_str().is_some_and(|id| products.contains_key(id)))
-            {
-                skip.insert(i);
-            }
-            continue;
-        }
-        let Some(&j) = bases
-            .first()
-            .and_then(Value::as_str)
-            .and_then(|id| products.get(id))
-        else {
-            continue;
-        };
-        if games[j]["baseProductIds"]
-            .as_array()
-            .is_some_and(|ids| ids.contains(&games[i]["productId"]))
+        if let Some(bases) = games[i]["baseProductIds"].as_array()
+            && bases.len() > 1
+            && bases.iter().all(|base| {
+                base.as_str()
+                    .is_some_and(|id| products.contains_key(format!("p:{id}").as_str()))
+            })
         {
-            continue;
+            skip.insert(i);
         }
+    }
+    let pairs: Vec<_> = editions
+        .unique()
+        .filter_map(|(edition, base)| Some((*products.get(edition)?, *products.get(base)?)))
+        .collect();
+    for (i, j) in pairs {
         // A temporary edition must not displace a permanently owned base game.
         let (keep, remove) = if games[i]["owned"] == false && games[j]["owned"] == true {
             (j, i)
         } else {
             (i, j)
         };
-        let metadata = games[remove].clone();
-        copy_metadata(&mut games[keep], &metadata);
-        if games[remove]["played"] == true && games[keep]["played"] != true {
+        let [target, source] = games.get_disjoint_mut([keep, remove]).unwrap();
+        copy_metadata(target, source);
+        if source["played"] == true && target["played"] != true {
             for key in [
                 "titleId",
                 "played",
@@ -181,8 +260,8 @@ pub(crate) fn deduplicate(games: &mut Vec<Value>) {
                 "progress",
                 "gamePass",
             ] {
-                if let Some(value) = games[remove].get(key) {
-                    games[keep][key] = value.clone();
+                if let Some(value) = source.get(key) {
+                    target[key] = value.clone();
                 }
             }
         }
@@ -192,6 +271,7 @@ pub(crate) fn deduplicate(games: &mut Vec<Value>) {
         games[i] = Value::Null;
     }
     games.retain(|game| !game.is_null());
+    editions
 }
 
 pub(crate) fn inventory(
@@ -325,7 +405,7 @@ pub(crate) fn inventory(
         games.insert(id.clone(), game);
     }
     inventory.games = games.into_values().collect();
-    deduplicate(&mut inventory.games);
+    inventory.editions = deduplicate(&mut inventory.games);
     inventory.extras = extras.into_iter().map(|(_, extra)| extra).collect();
     Ok(inventory)
 }

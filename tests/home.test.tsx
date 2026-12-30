@@ -1,89 +1,43 @@
 import { expect, open, test } from "nsh/test";
-import { setLocale } from "nsh/i18n";
-import { anniversaries, challengeDone, dailyPick, monthKey, pickReason, quickFacts } from "../src/components/Home";
-import type { Game } from "../src/core/state";
+import english from "../locales/en.json";
 
-const now = new Date(2026, 11, 24, 12);
-const make = (id: string, extra: Partial<Game> & { owned?: boolean } = {}): Game => ({
-  id, name: id, title: id, played: false, sus: false, ...extra,
+const now = new Date(2026, 11, 24, 12).getTime();
+
+test("recommendations explain the later list and facts use the library data", async () => {
+  const app = await open("../App.tsx", {
+    width: 1220, height: 800, clock: { time: now },
+    storage: { testLibrary: JSON.stringify({
+      lang: "en", settings: { online: false },
+      games: [{ id: "later", name: "Later", source: "manual", acquired: "2024-12-24T12:00:00" }],
+      marks: { later: { later: 1 } }, mc: { later: { status: "ok", user: 8.5, userCount: 50 } },
+    }) },
+  });
+  await app.waitFor("It's already on your play-later list. Maybe “later” is today?");
+  expect(app.shows("You played 0 games and unlocked 0 achievements.")).toBe(true);
+  expect(app.shows(`2 years ago today you bought Later${english["home.unplayed"]}`)).toBe(true);
+  await app.press("id:home-fact-next");
+  expect(app.shows("50 Metacritic users have rated the games in your library.")).toBe(true);
 });
 
-test("daily suggestion prefers scored unplayed games and repeats the same draw", () => {
-  const all = [
-    make("unrated"),
-    make("low", { score: { status: "ok", user: 7.4 } }),
-    make("candidate", { score: { status: "ok", user: 8.2 } }),
-    make("old-favourite", { played: true, lastPlayed: "2026-01-01", mark: { rating: 9 } }),
-  ];
-  expect(dailyPick(all, now)?.game.id).toBe("candidate");
-  expect(dailyPick(all, now)?.replay).toBe(false);
-  expect(dailyPick(all, now, 2)?.game.id).toBe(dailyPick(all, now, 2)?.game.id);
-});
-
-test("daily suggestions vary across days and cycle through alternatives without repeats", () => {
-  for (const count of [1, 2, 3, 10]) {
-    const all = Array.from({ length: count }, (_, i) => make(`game-${i}`, { score: { status: "ok", user: 8.5 } }));
-    const alternatives = Array.from({ length: count }, (_, i) => dailyPick(all, now, i)!.game.id);
-    expect(new Set(alternatives).size).toBe(count);
-    expect(dailyPick(all, now, count)?.game.id).toBe(alternatives[0]);
-    let previous = "";
-    for (let day = 1; day <= 62; day++) {
-      const current = dailyPick(all, new Date(2026, 10, day, 12))!.game.id;
-      if (count > 1 && previous) expect(current === previous).toBe(false);
-      previous = current;
-    }
+test("backlog estimate follows the configured daily playtime", async () => {
+  const games = Array.from({ length: 5 }, (_, i) => ({ id: `game-${i}`, name: `Game ${i}`, source: "manual" }));
+  const hltb = Object.fromEntries(games.map(g => [g.id, { status: "ok", plus: 20 }]));
+  for (const [daily, date] of [[4, "January 2027"], [1, "April 2027"]] as const) {
+    const app = await open("../App.tsx", {
+      width: 1220, height: 800, clock: { time: now },
+      storage: { testLibrary: JSON.stringify({ lang: "en", settings: { online: false, daily }, games, hltb }) },
+    });
+    await app.waitFor("id:home-fact-next");
+    await app.press("id:home-fact-next");
+    await app.press("id:home-fact-next");
+    expect(app.shows(`At ${daily} h a day, your unplayed games with known lengths would last until ${date}.`)).toBe(true);
   }
-});
-
-test("replay suggestions need a high rating and must not be recent", () => {
-  const recent = make("recent", { played: true, lastPlayed: "2026-12-01", mark: { rating: 10 } });
-  const older = make("older", { played: true, lastPlayed: "2026-01-01", mark: { rating: 8 } });
-  const notGood = make("not-good", { played: true, lastPlayed: "2026-01-01", score: { status: "ok", user: 8.2 } });
-  expect(dailyPick([recent, notGood], now)).toBe(null);
-  expect(dailyPick([recent, older, notGood], now)?.game.id).toBe("older");
-  expect(dailyPick([older], now)?.replay).toBe(true);
-});
-
-test("anniversaries are ordered oldest first, capped at three and omit this year", () => {
-  const all = [
-    make("one", { acquired: "2025-12-24T12:00:00" }),
-    make("six", { acquired: "2020-12-24T12:00:00" }),
-    make("four", { acquired: "2022-12-24T12:00:00" }),
-    make("two", { acquired: "2024-12-24T12:00:00" }),
-    make("today", { acquired: "2026-12-24T12:00:00" }),
-    make("other", { acquired: "2022-12-23T12:00:00" }),
-  ];
-  expect(anniversaries(all, now).map(x => [x.game.id, x.years])).toEqual([["six", 6], ["four", 4], ["two", 2]]);
-  expect(monthKey(now)).toBe("2026-12");
-});
-
-test("monthly progress counts only games played after the baseline", () => {
-  const all = [make("already", { played: true }), make("new", { played: true }), make("untouched")];
-  expect(challengeDone(all, { month: "2026-12", base: ["already"] }).map(g => g.id)).toEqual(["new"]);
-  expect(challengeDone(all, { month: "2026-12", base: ["already", "new"] })).toEqual([]);
-});
-
-test("recommendations explain the later list and facts use the library data", () => {
-  setLocale("en");
-  const game = make("Later", { mark: { later: 1 }, score: { status: "ok", user: 8.5, userCount: 50 } });
-  expect(pickReason(game, false, now).includes("play-later")).toBe(true);
-  expect(quickFacts([game], now)[0]).toBe("You played 0 games and unlocked 0 achievements.");
-  expect(quickFacts([game], now).length > 1).toBe(true);
-  setLocale(null);
-});
-
-test("backlog estimate follows the configured daily playtime", () => {
-  setLocale("en");
-  const all = Array.from({ length: 5 }, (_, i) => make(`game-${i}`, { hours: 20 }));
-  expect(quickFacts(all, now, 4).some(text => text.includes("4") && text.includes("January 2027"))).toBe(true);
-  expect(quickFacts(all, now, 1).some(text => text.includes("1") && text.includes("April 2027"))).toBe(true);
-  setLocale(null);
 });
 
 test("home persists its baseline, goal changes and collapsed state", async () => {
   const data = {
     lang: "en", settings: { online: false, goal: 3 },
-    games: [make("first"), make("second")].map(g => ({ id: g.id, name: g.name, source: "manual" })),
+    games: ["first", "second"].map(id => ({ id, name: id, source: "manual" })),
     marks: { first: { played: 1 } },
     mc: { second: { status: "ok", user: 8.5, userCount: 50 } },
   };
@@ -161,6 +115,8 @@ test("mobile home opens one card at a time and keeps the game list usable", asyn
   await app.press("id:home-next");
   const third = current();
   expect(new Set([first, second, third]).size).toBe(3);
+  await app.press("id:home-next");
+  expect(current()).toBe(first);
   await app.press("id:home-tab-goal");
   expect(app.shows("id:home-goal")).toBe(true);
   expect(app.shows("id:home-pick")).toBe(false);

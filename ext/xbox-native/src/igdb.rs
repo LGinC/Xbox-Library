@@ -60,16 +60,34 @@ fn checkpoint_games(response: &Value) -> Result<Vec<Value>, String> {
         .collect())
 }
 
+pub(crate) fn credentials() -> Option<(String, String)> {
+    let client = std::env::var("IGDB_CLIENT_ID").ok()?;
+    let token = std::env::var("IGDB_ACCESS_TOKEN").ok()?;
+    (!client.trim().is_empty() && !token.trim().is_empty()).then_some((client, token))
+}
+
+pub(crate) async fn request(
+    endpoint: &str,
+    query: String,
+    client: &str,
+    token: &str,
+) -> Result<Value, String> {
+    let request = HttpRequest::post(
+        format!("https://api.igdb.com/v4/{endpoint}"),
+        query.into_bytes(),
+    )
+    .header("Client-ID", client)
+    .header("Authorization", format!("Bearer {token}"))
+    .header("Accept", "application/json");
+    http::json(request)
+        .await
+        .map_err(|_| "sync.igdbFailed".into())
+}
+
 pub(crate) async fn classify(extras: &mut [Value], resume: &SyncResume) -> Result<(), String> {
-    let (Ok(client), Ok(token)) = (
-        std::env::var("IGDB_CLIENT_ID"),
-        std::env::var("IGDB_ACCESS_TOKEN"),
-    ) else {
+    let Some((client, token)) = credentials() else {
         return Ok(());
     };
-    if client.trim().is_empty() || token.trim().is_empty() {
-        return Ok(());
-    }
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for extra in extras {
         if let Some(name) = extra["parentName"]
@@ -102,11 +120,7 @@ pub(crate) async fn classify(extras: &mut [Value], resume: &SyncResume) -> Resul
             let query = format!(
                 "fields name,dlcs.name,expansions.name; where name = ({names}); limit 500;"
             );
-            let request = HttpRequest::post("https://api.igdb.com/v4/games", query.into_bytes())
-                .header("Client-ID", &client)
-                .header("Authorization", format!("Bearer {token}"))
-                .header("Accept", "application/json");
-            let response = http::json(request).await.map_err(|_| "sync.igdbFailed")?;
+            let response = request("games", query, &client, &token).await?;
             let games = checkpoint_games(&response)?;
             resume.put(&checkpoint_key, json!(&games)).await?;
             requested = true;

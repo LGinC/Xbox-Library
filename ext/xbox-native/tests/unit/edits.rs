@@ -139,6 +139,23 @@ fn unhide_supports_legacy_manual_games_and_ignores_duplicate_visible_ids() {
 }
 
 #[test]
+fn unhiding_a_temporary_edition_attaches_its_edits_to_the_permanent_game() {
+    let mut data = json!({
+        "games":[{"id":"p:B","source":"xbox","productId":"B","name":"Base","owned":true}],
+        "hidden":{"p:E":{"name":"Trial","game":{
+            "id":"p:E","name":"Trial","source":"xbox","productId":"E","baseProductIds":["B"],"owned":false
+        }}},
+        "marks":{"p:E":{"note":"saved","rating":5},"p:B":{"rating":10}},
+        "stamps":{"p:E":{"rating":1},"p:B":{"rating":2}}
+    });
+    call(&mut data, "unhide", json!({"id":"p:E"})).unwrap();
+    assert_eq!(data["games"][0]["id"], "p:B");
+    assert_eq!(data["hidden"], json!({}));
+    assert_eq!(data["marks"], json!({"p:B":{"note":"saved","rating":10}}));
+    assert_eq!(data["stamps"], json!({"p:B":{"rating":2}}));
+}
+
+#[test]
 fn manual_lengths_accept_comma_and_decimals_then_restore_automatic() {
     let mut data = json!({"games": [{"id": "m:game", "name": "Game"}],
         "hltb": {"m:other": {"status": "ok", "main": 5}}});
@@ -285,9 +302,12 @@ fn mark_match_and_length_edits_require_an_existing_game() {
 
 #[test]
 fn add_appends_new_games_restores_hidden_and_resets_view_filters() {
+    let settings = json!({"rule":false,"goal":8,"localCurrency":"JPY","markets":["JP","US"],
+        "hunter":{"xuid":"","day":50,"month":1000,"marks":{}},
+        "series":[{"name":"Halo","story":true,"works":[{"title":"Halo","link":"g:x:1"}]}]});
     let mut data = json!({"games": [{"id": "x:1", "name": "Halo", "source": "xbox"}],
         "hidden": {"m:hades": {"name": "Hades"}, "m:other": {"name": "Other"}},
-        "settings": {"rule": false, "goal": 8, "localCurrency": "JPY"}, "view": "played", "filters": {"device": "PC"}, "marks": {"x:1": {"note": "keep"}}});
+        "settings": settings, "view": "played", "filters": {"device": "PC"}, "marks": {"x:1": {"note": "keep"}}});
     call(
         &mut data,
         "add",
@@ -302,13 +322,72 @@ fn add_appends_new_games_restores_hidden_and_resets_view_filters() {
         ])
     );
     assert_eq!(data["hidden"], json!({"m:other": {"name": "Other"}}));
-    assert_eq!(
-        data["settings"],
-        json!({"rule": false, "minHours": 2, "minPct": 1, "goal": 8, "daily": 2, "online": false, "localCurrency": "JPY"})
-    );
+    for (key, value) in settings.as_object().unwrap() {
+        assert_eq!(&data["settings"][key], value);
+    }
+    assert_eq!(data["settings"]["online"], false);
     assert_eq!(data["view"], "all");
     assert_eq!(data["filters"], json!({}));
     assert_eq!(data["marks"]["x:1"]["note"], "keep");
+}
+
+#[test]
+fn selected_editions_enrich_text_games_and_keep_notes_without_granting_ownership() {
+    let mut data = json!({
+        "games": [{"id":"m:forza","source":"manual","name":"Forza"}],
+        "marks":{"m:forza":{"note":"keep"}}
+    });
+    let item = json!({"id":"9NKX70BBCDRN","title":"Forza","platform":"PC",
+        "image":"//store-images.s-microsoft.com/cover", "owned":true});
+    let other = json!({"id":"9P1HX37NMJLT","title":"Forza","platform":"Xbox"});
+    call(
+        &mut data,
+        "add",
+        json!({"text":"Forza\nHades", "append":true, "online":false,
+        "products":[item, other, item]}),
+    )
+    .unwrap();
+    let games = data["games"].as_array().unwrap();
+    assert_eq!(games.len(), 3);
+    assert_eq!(games[0]["productId"], "9NKX70BBCDRN");
+    assert_eq!(
+        games[0]["img"],
+        "https://store-images.s-microsoft.com/cover"
+    );
+    assert_eq!(games[0]["devices"], json!(["PC"]));
+    assert_eq!(games[0]["owned"], false);
+    assert_eq!(
+        data["marks"][games[0]["id"].as_str().unwrap()]["note"],
+        "keep"
+    );
+    assert_eq!(games[1]["id"], "p:9P1HX37NMJLT");
+    assert_eq!(games[2]["id"], "m:hades");
+    assert_eq!(data["settings"]["online"], false);
+}
+
+#[test]
+fn direct_product_add_restores_hidden_history_and_rejects_forged_fields_atomically() {
+    let original = json!({"id":"t:71","source":"xbox","productId":"9NKX70BBCDRN",
+        "name":"Original","minutes":90,"devices":["XboxSeries"]});
+    let mut data = json!({"games":[],"hidden":{"t:71":{"game":original}},
+        "view":"discover","filters":{"device":"PC"}});
+    let item = json!({"id":"9NKX70BBCDRN","title":"Forza","platform":"Xbox"});
+    call(&mut data, "add", json!({"products":[item]})).unwrap();
+    assert_eq!(data["games"], json!([original]));
+    assert_eq!(data["hidden"], json!({}));
+    assert_eq!(data["view"], "discover");
+    assert_eq!(data["filters"]["device"], "PC");
+    let before = data.clone();
+    assert_eq!(
+        call(&mut data, "add", json!({"products":[item]})),
+        Err("duplicate".into())
+    );
+    let bad = json!({"id":"9P1HX37NMJLT","title":"Forza","platform":"PC","image":"file:///secret"});
+    assert_eq!(
+        call(&mut data, "add", json!({"products":[bad]})),
+        Err("backup.invalid".into())
+    );
+    assert_eq!(data, before);
 }
 
 #[test]
@@ -362,10 +441,7 @@ fn add_accepts_default_fields_and_empty_snapshots() {
             data["games"],
             json!([{"id": "m:new game", "name": "New Game", "type": "Game", "devices": [], "source": "manual"}])
         );
-        assert_eq!(
-            data["settings"],
-            json!({"rule": true, "minHours": 2, "minPct": 1, "goal": 3, "daily": 2, "online": true, "localCurrency": "auto"})
-        );
+        assert_eq!(data["settings"], crate::model::default_settings());
         if data.get("filters").is_some() {
             assert_eq!(data["filters"], json!({}));
         }

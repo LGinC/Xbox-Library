@@ -1,13 +1,14 @@
-import { cleanup, computed, Image, linkedSignal, List, locale, openUrl, signal, Text, View, type Resource } from "nsh";
+import { computed, effect, Image, linkedSignal, List, locale, openUrl, signal, Text, View, type Resource } from "nsh";
 import { Button, Progress } from "nsh/base";
 import { t } from "nsh/i18n";
 import { Xbox, type Achievement } from "xbox-native";
+import { entry, guideUrl, hunter, load, locked as writing, records, saveMark, scope, type Entry } from "../services/hunter";
 import { dateS, fmtPct, nf } from "../core/i18n.js";
-import { allAchievements, type Game } from "../core/state";
+import { index, type Game } from "../core/state";
 import { storeImage } from "../core/urls";
-import { achievementGuide } from "../services/achievementGuide";
-import { attempt, busy, connect } from "../store";
-import { Action, Caption, compact, Icon, primary, Sheet, StoreImage } from "../ui/controls";
+import { attempt, busy } from "../store";
+import { connect } from "../services/sync";
+import { Action, Caption, compact, Field, Icon, primary, Sheet, StoreImage } from "../ui/controls";
 import mythic from "../../assets/icons/mythic.svg";
 
 const mythicFrame = {
@@ -18,34 +19,149 @@ const mythicFrame = {
   boxShadow: "inset 0 0 12px #27db8544, 0 0 10px #13d87e44",
 };
 
-function AchievementIcon(p: { item: Achievement; index: number }) {
-  const pending = linkedSignal(() => p.item.icon);
+function AchievementIcon(p: { item: Achievement; index: number; revealed: boolean }) {
+  const icon = computed(() => p.revealed ? p.item.secretIcon : p.item.icon);
+  const pending = linkedSignal(() => icon());
   return <View class="items-center justify-center overflow-hidden rounded-md bg-secondary"
       style={{ width: compact() ? 48 : 56, height: compact() ? 48 : 56 }}>
-    {(!p.item.icon || pending()) &&
+    {(!icon() || pending()) &&
       <Icon name={p.item.name ? "medal" : "lock"} size={24} color={p.item.unlocked ? primary : undefined} />}
-    {p.item.icon && <StoreImage testID={"achievement-icon-" + p.index} src={storeImage(p.item.icon, 160)}
+    {icon() && <StoreImage testID={"achievement-icon-" + p.index} src={storeImage(icon()!, 160)}
       class="absolute inset-0 w-full h-full" onLoad={() => pending.set(null)}
       style={{ objectFit: "cover", filter: p.item.unlocked ? undefined : "grayscale(1)" }} />}
   </View>;
 }
 
-function AchievementList(p: { game: Game; items: Resource<Achievement[]> }) {
-  const items = p.items;
-  const opening = signal(-1);
-  const locked = signal(false);
-  const visible = computed(() => (items() ?? []).filter(item => !locked() || !item.unlocked));
-  const request = new AbortController();
-  cleanup(() => request.abort());
-  async function guide(item: Achievement, index: number) {
-    if (opening() !== -1) return;
+function Note(p: { row: Entry; close: () => void }) {
+  const key = p.row.key, current = hunter().marks[key];
+  const note = signal(current?.note ?? ""), link = signal(current?.link ?? "");
+  const url = computed(() => link().trim().replace(/^https:/i, "https:"));
+  const invalid = computed(() => !!url() && !guideUrl(url()));
+  function apply() {
+    if (invalid()) return;
+    const mark = { ...hunter().marks[key] };
+    if (note().trim()) mark.note = note().trim(); else delete mark.note;
+    if (url()) mark.link = url(); else delete mark.link;
+    return saveMark(key, mark, p.close);
+  }
+  return <Sheet open title={t("app.myNote")} close={p.close} closeId="hunter-note-close">
+    <Caption text={p.row.title + " · " + (p.row.item?.name ?? "#" + key.split(":")[2])} />
+    <Field id="hunter-note" label={t("app.myNote")} value={note()} edit={note.set} lines={100} max={2000} />
+    <Field id="hunter-link" label={t("hunter.link")} value={link()} edit={link.set} />
+    {!!current?.link && guideUrl(current.link) && url() === current.link && <View class="items-start">
+      <Action label={t("details.achievementGuide") + " ↗"} hint={current.link} tap={() => attempt(() => openUrl(current.link!))} />
+    </View>}
+    {invalid() && <Text role="alert" class="text-sm text-destructive">{t("hunter.invalid")}</Text>}
+    <View class="flex-row flex-wrap gap-2">
+      <Action id="hunter-note-save" primary label={t("common.save")} disabled={invalid() || writing()} tap={apply} />
+      <Action label={t("common.cancel")} tap={p.close} />
+    </View>
+  </Sheet>;
+}
+
+function AchievementRow(p: { row: Entry; index: number; cross?: boolean; opening: number; guide: () => void; edit: () => void }) {
+  const item = () => p.row.item;
+  // List cells can be recycled. A reveal is never inherited by a different achievement.
+  const revealed = linkedSignal(() => { item(); return false; });
+  const hidden = computed(() => !item() || (!!item()?.secret && !revealed()));
+  const name = computed(() => !item() ? "#" + p.row.key.split(":")[2] :
+    (revealed() ? item()!.secretName : item()!.name) ?? t("details.achievementSecret"));
+  const description = computed(() => revealed() ? item()?.secretDescription : item()?.description);
+  const mark = () => hunter().marks[p.row.key];
+  const link = () => mark()?.link;
+  const hint = (label: string) => label + " · " + p.row.title + " · " + name();
+  function toggle(field: "pinned" | "favorite") {
+    const next = { ...mark() };
+    if (next[field]) delete next[field]; else next[field] = true;
+    return saveMark(p.row.key, next);
+  }
+  function open() {
+    const url = link();
+    if (url && guideUrl(url)) return attempt(() => openUrl(url));
+  }
+  return <View class="flex-row items-start gap-3 py-3 border-t border-border">
+    {item() && <AchievementIcon item={item()!} index={p.index} revealed={revealed()} />}
+    <View class="flex-1 gap-1">
+      {p.cross && <Caption text={p.row.title} />}
+      <View class="flex-row items-center gap-3">
+        <Text class="flex-1 font-semibold text-base text-foreground">{name()}</Text>
+        {item()?.points != null && <Text class="font-semibold text-sm text-foreground">{nf(item()!.points)} G</Text>}
+      </View>
+      {!!description() && <Text class="text-sm text-secondary-foreground">{description()}</Text>}
+      {item() && <View class="flex-row items-center gap-1">
+        {item()!.unlocked && <Icon name="check" size={15} color={primary} />}
+        <Text class={item()!.unlocked ? "flex-1 text-xs text-primary" : "flex-1 text-xs text-muted-foreground"}>
+          {t(item()!.unlocked ? "details.achievementUnlocked" : "details.achievementLocked")}
+          {item()!.unlockedAt ? "  ·  " + dateS(item()!.unlockedAt, p.cross ? { dateStyle: "medium", timeStyle: "short" } : undefined) : ""}
+        </Text>
+        <Button testID={"achievement-guide-" + p.index} disabled={p.opening !== -1}
+            accessibilityLabel={t("details.achievementGuideLabel", { name: name() })}
+            class="h-8 px-2 rounded-md items-center justify-center bg-secondary hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+            onPress={p.guide}>
+          <Text class="text-xs font-semibold text-primary">{t("details.achievementGuide")}{p.opening === p.index ? " …" : " ↗"}</Text>
+        </Button>
+      </View>}
+      {item()?.rarity != null && <Caption text={t("hunter.rarity") + " · " + fmtPct(item()!.rarity)} />}
+      {item()?.unobtainable && <Text class="text-sm text-warning">{t("hunter.unobtainable")}</Text>}
+      {!!item()?.secret && !!(item()?.secretName || item()?.secretDescription || item()?.secretIcon) && <View class="items-start">
+        <Action id={"achievement-reveal-" + p.index} active={revealed()} label={t(revealed() ? "hunter.hide" : "hunter.reveal")}
+          tap={() => revealed.set(!revealed())} />
+      </View>}
+      {!!p.row.key && !!hunter().xuid && <>
+        {!hidden() && !!mark()?.note && <Text class="text-sm text-foreground">{mark()?.note}</Text>}
+        <View class="flex-row flex-wrap gap-1">
+          <Action iconOnly flat icon="heart" id={"achievement-favorite-" + p.index} active={!!mark()?.favorite}
+            disabled={writing()} label={hint(t("hunter.favorite"))} tap={() => toggle("favorite")} />
+          <Action iconOnly flat icon="flag" id={"achievement-pin-" + p.index} active={!!mark()?.pinned}
+            disabled={writing()} label={hint(t("hunter.pin"))} tap={() => toggle("pinned")} />
+          <Action flat id={"achievement-note-" + p.index} label={t("app.myNote")} hint={hint(t("app.myNote"))} tap={p.edit} />
+        </View>
+        {!hidden() && !!link() && guideUrl(link()!) && <Button testID={"achievement-link-" + p.index}
+          accessibilityLabel={t("hunter.link") + " · " + link()} onPress={open}
+          class="items-start py-2 rounded-md focus-visible:ring-2 focus-visible:ring-ring">
+          <Text class="text-sm text-primary" style={{ numberOfLines: 1, writingDirection: "ltr" }}>{link()} ↗</Text>
+        </Button>}
+      </>}
+    </View>
+  </View>;
+}
+
+export function AchievementRows(p: { rows: Entry[]; cross?: boolean }) {
+  const editing = linkedSignal<Entry | null>(() => { scope(); return null; });
+  const opening = linkedSignal(() => { scope(); return -1; });
+  let request: AbortController | undefined;
+  effect(() => { scope(); return () => request?.abort(); });
+  async function guide(row: Entry, index: number) {
+    if (opening() !== -1 || !row.item) return;
+    const owner = scope(), controller = request = new AbortController();
     opening.set(index);
     await attempt(async () => {
-      const url = await achievementGuide(p.game.name, item, locale(), request.signal);
-      if (!request.signal.aborted) await openUrl(url);
+      const url = await Xbox.achievementGuide(row.name, row.item!, locale(), controller.signal);
+      if (!controller.signal.aborted && scope() === owner) await openUrl(url);
     });
-    opening.set(-1);
+    if (!controller.signal.aborted && scope() === owner) opening.set(-1);
   }
+  return <>
+    <List viewport="parent" each={p.rows} estimatedItemSize={152}>
+      {(row, index) => <AchievementRow row={row()} index={index()} cross={p.cross} opening={opening()}
+        guide={() => guide(row(), index())} edit={() => editing.set(row())} />}
+    </List>
+    {editing() && <Note row={editing()!} close={() => editing.set(null)} />}
+  </>;
+}
+
+function AchievementList(p: { game: Game; items: Resource<Achievement[]> }) {
+  const items = p.items;
+  const locked = signal(false);
+  const visible = computed(() => {
+    const rows: Entry[] = [], onlyLocked = locked();
+    let count = 0;
+    for (const item of items() ?? []) {
+      if (!item.unlocked) count++;
+      if (!onlyLocked || !item.unlocked) rows.push(entry(p.game, item));
+    }
+    return { rows, count };
+  });
   const signedOut = () => {
     const error = items.error();
     return (error instanceof Error ? error.message : error) === "auth.expired";
@@ -61,35 +177,12 @@ function AchievementList(p: { game: Game; items: Resource<Achievement[]> }) {
         <Action id="achievements-retry" label={t("details.retry")} tap={() => items.refetch()} />
       </View> : items()?.length ? <>
         <View class="flex-row items-center">
-          <Action id="locked-only" active={locked()} label={t("play.locked") + " · " + (items() ?? []).filter(i => !i.unlocked).length}
+          <Action id="locked-only" active={locked()} label={t("play.locked") + " · " + visible().count}
             tap={() => locked.set(!locked())} />
         </View>
-        {!visible().length && <Caption text={t("details.achievementComplete")} />}
-        <List viewport="parent" each={visible()} estimatedItemSize={108}>
-        {(item, index) => <View class="flex-row items-center gap-3 py-3 border-t border-border">
-          <AchievementIcon item={item()} index={index()} />
-          <View class="flex-1 gap-1">
-            <View class="flex-row items-center gap-3">
-              <Text class="flex-1 font-semibold text-base text-foreground">{item().name ?? t("details.achievementSecret")}</Text>
-              {item().points != null && <Text class="font-semibold text-sm text-foreground">{nf(item().points)} G</Text>}
-            </View>
-            {!!item().description && <Text class="text-sm text-secondary-foreground">{item().description}</Text>}
-            <View class="flex-row items-center gap-1">
-              {item().unlocked && <Icon name="check" size={15} color={primary} />}
-              <Text class={item().unlocked ? "flex-1 text-xs text-primary" : "flex-1 text-xs text-muted-foreground"}>
-                {t(item().unlocked ? "details.achievementUnlocked" : "details.achievementLocked")}
-                {item().unlockedAt ? "  ·  " + dateS(item().unlockedAt) : ""}
-              </Text>
-              <Button testID={"achievement-guide-" + index()} disabled={opening() !== -1}
-                  accessibilityLabel={t("details.achievementGuideLabel", { name: item().name ?? t("details.achievementSecret") })}
-                  class="h-8 px-2 rounded-md items-center justify-center bg-secondary hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-                  onPress={() => guide(item(), index())}>
-                <Text class="text-xs font-semibold text-primary">{t("details.achievementGuide")}{opening() === index() ? " …" : " ↗"}</Text>
-              </Button>
-            </View>
-          </View>
-        </View>}
-      </List></> : <Caption text={t("details.achievementsEmpty")} />}
+        {!visible().rows.length && <Caption text={t("details.achievementComplete")} />}
+        <AchievementRows rows={visible().rows} />
+      </> : <Caption text={t("details.achievementsEmpty")} />}
   </View>;
 }
 
@@ -104,14 +197,18 @@ export function Achievements(p: { game: Game }) {
     const { ach, titleId } = p.game;
     return open() || (!syncedTotal() && (ach?.cur || ach?.gsTotal)) ? titleId : undefined;
   });
-  const items = computed(async () => requestId() ? Xbox.achievements(requestId()!, locale()) : []);
+  const items = computed(async ({ signal }) => {
+    const id = requestId();
+    return id ? scope().cache.get(id) ?? load(id, signal) : [];
+  });
   const summary = computed(() => {
-    const { ach } = p.game;
-    const list = !syncedTotal() && items.state() === "ready" ? items() : undefined;
+    const { ach, titleId } = p.game;
+    const list = requestId() && items.state() === "ready" ? items() : titleId ? records().get(titleId) : undefined;
     const earned = ach?.cur ?? 0;
-    const total = syncedTotal() ?? (list?.length && list.length >= earned ? list.length : undefined);
+    const total = list?.length && list.length >= (syncedTotal() ?? earned) ? list.length : syncedTotal();
     const progress = total && ach ? 100 * earned / total : p.game.progress;
-    const complete = allAchievements(p.game, total);
+    const complete = (total && total !== syncedTotal() ? index().completedWithTotal(p.game.id, total) : p.game.completed)
+      && !list?.some(item => !item.unlocked);
     const title = t("app.achievements") + (progress != null ? "  " + fmtPct(progress) : "");
     const stats = ach ? t(total ? "details.achievementStats" : "details.achievementsEarned", {
       earned, total: total ?? "—", points: ach.gs ?? "—", possible: ach.gsTotal || "—",

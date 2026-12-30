@@ -315,10 +315,22 @@ pub(crate) fn supported_language<'a>(languages: &Value, locale: &'a str) -> Opti
     alternative
 }
 
-fn sku_languages(sku: &Value) -> BTreeSet<String> {
-    let declared = array(&sku["MarketProperties"])
+pub(crate) fn sku_languages(sku: &Value, region: Option<&str>) -> BTreeSet<String> {
+    let properties = array(&sku["MarketProperties"]);
+    let mut applicable = properties
         .iter()
-        .flat_map(|market| array(&market["SupportedLanguages"]));
+        .filter(|entry| {
+            region.is_none_or(|region| {
+                entry["Markets"]
+                    .as_array()
+                    .is_none_or(|markets| markets.iter().any(|v| v == region))
+            })
+        })
+        .peekable();
+    if !properties.is_empty() && applicable.peek().is_none() {
+        return BTreeSet::new();
+    }
+    let declared = applicable.flat_map(|market| array(&market["SupportedLanguages"]));
     let packaged = array(&sku["Properties"]["Packages"])
         .iter()
         .flat_map(|package| array(&package["Languages"]));
@@ -711,7 +723,7 @@ pub(crate) fn parse_catalog(
             if sku["Properties"]["IsTrial"] == true {
                 continue;
             }
-            let supported = sku_languages(sku);
+            let supported = sku_languages(sku, None);
             if let Some(id) = &sku_id {
                 by_sku.insert(id.clone(), json!(supported));
             }
@@ -798,6 +810,24 @@ pub(crate) fn game_skus(game: &Value) -> &[Value] {
 }
 
 // A short SKU identifies an edition within one product. Store IDs can also be ProductId/SkuId.
+pub(crate) fn has_sku(game: &Value, sku: &str) -> bool {
+    !sku.is_empty()
+        && game_skus(game).iter().filter_map(Value::as_str).any(|raw| {
+            let id = match raw.split_once('/') {
+                Some((product, id))
+                    if game["productId"]
+                        .as_str()
+                        .is_some_and(|p| p.eq_ignore_ascii_case(product)) =>
+                {
+                    id
+                }
+                Some(_) => return false,
+                None => raw,
+            };
+            id.eq_ignore_ascii_case(sku)
+        })
+}
+
 fn refresh_ids(game: &Value) -> Result<(Option<String>, BTreeSet<String>), String> {
     let mut product = game["productId"]
         .as_str()
@@ -974,7 +1004,9 @@ async fn catalog_page(
     let request = crate::media::generation();
     let products = catalog_products(ids, locale).await?;
     let catalog = parse_catalog(&products, locale)?;
-    crate::media::remember(&products, locale, request).await?;
+    if let Err(error) = crate::media::remember(&products, locale, request).await {
+        eprintln!("Xbox Library media cache: {error}");
+    }
     if let Some(resume) = resume
         && (ids.len() > 1 || !catalog.is_empty())
     {
@@ -1186,8 +1218,9 @@ pub(crate) async fn owned(
         }
     }
     report(progress, "extras", 0, 0);
-    crate::igdb::classify(&mut inventory.extras, resume).await?;
-    merge::filter_consumables(&mut inventory);
+    inventory.extras_unavailable = crate::igdb::classify(&mut inventory.extras, resume)
+        .await
+        .is_err();
     crate::history::merge(&mut inventory.games, played, &products, &grants);
     inventory.time_unavailable =
         crate::history::playtime(session, &mut inventory.games, progress, resume)

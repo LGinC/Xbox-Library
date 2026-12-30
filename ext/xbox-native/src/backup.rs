@@ -4,6 +4,20 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+pub(crate) const TRANSFER_LIMIT: usize = 32 * 1024 * 1024;
+
+pub(crate) fn check_size(text: &str) -> Result<(), String> {
+    if text.len() > TRANSFER_LIMIT {
+        return Err("backup.tooLarge".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn checked_export(text: String) -> Result<String, String> {
+    check_size(&text)?;
+    Ok(text)
+}
+
 const FIELDS: &[&str] = &[
     "account",
     "games",
@@ -18,6 +32,9 @@ const FIELDS: &[&str] = &[
     "sort",
     "filters",
     "lists",
+    "wishlist",
+    "wishLists",
+    "wishStamps",
     "activity",
     "view",
     "libraryView",
@@ -133,6 +150,7 @@ fn filtered(data: &Value) -> Map<String, Value> {
 }
 
 pub(crate) fn parse(text: &str) -> Result<Value, String> {
+    check_size(text)?;
     let invalid = || "backup.invalid".to_string();
     let backup: Value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
         .map_err(|_| invalid())?;

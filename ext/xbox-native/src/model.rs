@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use crate::{ratings, truthy};
@@ -6,8 +8,10 @@ fn one_of(v: &Value, options: &[&str]) -> bool {
     v.as_str().is_some_and(|s| options.contains(&s))
 }
 
+pub(crate) const PLAY_STATUSES: [&str; 4] = ["playing", "finished", "paused", "dropped"];
+
 pub(crate) fn valid_status(v: &Value) -> bool {
-    one_of(v, &["playing", "finished", "paused", "dropped"])
+    one_of(v, &PLAY_STATUSES)
 }
 
 pub(crate) fn valid_tags(v: &Value) -> bool {
@@ -82,6 +86,10 @@ const SETTINGS: &[&str] = &[
     "daily",
     "goal",
     "localCurrency",
+    "markets",
+    "passBudget",
+    "hunter",
+    "series",
 ];
 
 pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<(), String> {
@@ -89,7 +97,9 @@ pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<()
         "layout" => one_of(&value, &["list", "grid"]),
         "view" => one_of(
             &value,
-            &["all", "played", "unplayed", "later", "stats", "orders"],
+            &[
+                "all", "played", "unplayed", "later", "discover", "stats", "orders",
+            ],
         ),
         "lang" => value
             .as_str()
@@ -130,9 +140,16 @@ pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<()
             .get(value.as_str().unwrap_or_default())
             .is_some(),
         "rule" | "online" => value.is_boolean(),
-        "localCurrency" => value.as_str().is_some_and(|v| {
-            v == "auto" || (v.len() == 3 && v.bytes().all(|byte| byte.is_ascii_uppercase()))
-        }),
+        "markets" => crate::markets::valid(&value),
+        "passBudget" => crate::pass_value::valid(&value),
+        "hunter" => {
+            crate::hunter::valid(&value)
+                && value["xuid"] == data["account"]["xuid"].as_str().unwrap_or_default()
+        }
+        "series" => crate::series::valid(&value),
+        "localCurrency" => value
+            .as_str()
+            .is_some_and(|v| v == "auto" || crate::exchange::currency(v)),
         "minPct" => value.as_f64().is_some_and(|v| (0.0..=100.0).contains(&v)),
         "minHours" => value.as_f64().is_some_and(|v| v >= 0.0),
         "daily" => value.as_f64().is_some_and(|v| v > 0.0 && v <= 24.0),
@@ -153,7 +170,7 @@ pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<()
         "statsScope" => data["statsPrefs"]["scope"] = value,
         "backlogList" => data["statsPrefs"]["list"] = value,
         "view" => {
-            if value != "stats" && value != "orders" {
+            if !one_of(&value, &["discover", "stats", "orders"]) {
                 data["libraryView"] = value.clone();
             }
             data["view"] = value;
@@ -165,14 +182,62 @@ pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<()
 }
 
 pub(crate) fn default_settings() -> Value {
-    json!({"rule":true, "online":true, "minHours":2, "minPct":1, "goal":3, "daily":2, "localCurrency":"auto"})
+    json!({"rule":true, "online":true, "minHours":2, "minPct":1, "goal":3, "daily":2, "localCurrency":"auto", "markets":["US"]})
+}
+
+// Hidden products participate in edition selection, but never become visible on reopen.
+pub(crate) fn resolve_games(data: &mut Value, mut games: Vec<Value>) {
+    if let Some(hidden) = data["hidden"].as_object_mut() {
+        for (id, entry) in hidden {
+            if id.starts_with("p:")
+                && entry["game"]["id"] == *id
+                && entry["game"]["source"] == "xbox"
+                && !entry["game"]["baseProductIds"]
+                    .as_array()
+                    .is_some_and(|ids| ids.len() > 1)
+            {
+                games.push(entry["game"].take());
+            }
+        }
+    }
+    let editions = crate::merge::deduplicate(&mut games);
+    let current = games
+        .iter()
+        .filter_map(|game| game["id"].as_str())
+        .collect();
+    let moved: HashMap<_, _> = editions.moves(&current).collect();
+    if !moved.is_empty() {
+        let mut patch = json!({});
+        for (from, to) in &moved {
+            crate::sync::move_personal_data(data, &mut patch, from, to);
+        }
+        data.as_object_mut()
+            .unwrap()
+            .append(patch.as_object_mut().unwrap());
+        crate::sync::remap_history(data, &moved);
+    }
+    games.retain_mut(|game| {
+        let id = game["id"].as_str().unwrap();
+        if !truthy(&data["hidden"][id]) {
+            return true;
+        }
+        if game["source"] == "xbox"
+            && let Some(entry) = data["hidden"].get_mut(id).filter(|entry| entry.is_object())
+        {
+            entry["name"] = game["name"].clone();
+            entry["game"] = game.take();
+        }
+        false
+    });
+    data["games"] = Value::Array(games);
 }
 
 /// Local storage and extension backups pass through the same migrations.
 pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
     let mut data = json!({
         "games":[], "extras":[], "orders":[], "account":null, "marks":{}, "hidden":{}, "overrides":{}, "mc":{}, "hltb":{}, "sync":{},
-        "settings":default_settings(), "lists":{}, "activity":{}, "_profiles":{}, "stamps":{},
+        "settings":default_settings(), "lists":{}, "wishlist":{}, "wishLists":{}, "wishStamps":{},
+        "activity":{}, "_profiles":{}, "stamps":{},
         "view":"all", "libraryView":"all", "layout":"list", "sort":{"key":"user","dir":"desc"}, "filters":{},
         "home":{}, "statsPrefs":{"scope":"all","list":"backlog"}, "pickScope":"all", "pickMood":"any", "lang":"zh-CN"
     });
@@ -182,6 +247,9 @@ pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
     for key in [
         "marks",
         "activity",
+        "wishlist",
+        "wishLists",
+        "wishStamps",
         "_profiles",
         "stamps",
         "hidden",
@@ -198,6 +266,7 @@ pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
         }
     }
     if !crate::activity::valid(&data["activity"])
+        || !crate::wishlist::restore(&mut data)
         || !data["stamps"]
             .as_object()
             .unwrap()
@@ -242,8 +311,13 @@ pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
     }
     let _ = preference(&mut data, "statsScope", raw["statsPrefs"]["scope"].clone());
     let _ = preference(&mut data, "backlogList", raw["statsPrefs"]["list"].clone());
-    for key in SETTINGS {
-        let _ = preference(&mut data, key, raw["settings"][*key].clone());
+    for &key in SETTINGS {
+        if let Some(value) = raw["settings"].get_mut(key)
+            && let Err(error) = preference(&mut data, key, value.take())
+            && matches!(key, "markets" | "passBudget" | "hunter" | "series")
+        {
+            return Err(error);
+        }
     }
     if let Some(orders) = raw["orders"].as_array() {
         data["orders"] = Value::Array(
@@ -260,7 +334,7 @@ pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
         data["extras"] = raw["extras"].take();
     }
     if !raw["games"].is_null() {
-        let Value::Array(mut games) = raw["games"].take() else {
+        let Value::Array(games) = raw["games"].take() else {
             return Err("backup.invalid".into());
         };
         if games
@@ -269,9 +343,16 @@ pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
         {
             return Err("backup.invalid".into());
         }
-        crate::merge::deduplicate(&mut games);
-        games.retain(|g| !truthy(&data["hidden"][g["id"].as_str().unwrap()]));
-        data["games"] = Value::Array(games);
+        resolve_games(&mut data, games);
+    } else if data["hidden"]
+        .as_object()
+        .is_some_and(|hidden| !hidden.is_empty())
+    {
+        resolve_games(&mut data, Vec::new());
+    }
+    if crate::activity::valid_time(&data["sync"]["libAt"]) {
+        let at = data["sync"]["libAt"].as_i64().unwrap();
+        crate::wishlist::archive_owned(&mut data, at);
     }
     let year = time::OffsetDateTime::now_utc().year() as i64;
     data["mc"].as_object_mut().unwrap().retain(|_, entry| {

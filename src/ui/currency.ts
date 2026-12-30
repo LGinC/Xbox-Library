@@ -1,14 +1,10 @@
 import { computed, locale } from "nsh";
+import { Library } from "xbox-native";
 import { flags, names } from "../core/recapCurrencies.generated";
 import { state } from "../core/state";
 
-const languageCurrencies: Record<string, string> = {
-  ar: "SAR", de: "EUR", en: "USD", es: "EUR", fr: "EUR", it: "EUR", ja: "JPY", ko: "KRW",
-  pt: "BRL", ru: "RUB", th: "THB", tr: "TRY", vi: "VND", "zh-CN": "CNY", "zh-TW": "TWD",
-};
-
 export function currencyForLanguage(lang: string) {
-  return languageCurrencies[lang] ?? "CNY";
+  return Library.currencyForLanguage(lang);
 }
 
 export const localCurrency = computed(() => {

@@ -75,6 +75,32 @@ test("refresh replaces cached store information and keeps personal data through 
   expect(saved().marks[id]).toEqual({ note: "保留我的笔记", rating: 9, played: 1 });
 });
 
+test("a background order conversion does not invalidate a Store refresh in flight", async () => {
+  const day = "2024-06-07";
+  let requests = 0;
+  const app = await open("../App.tsx", {
+    width: 1220, height: 800, clock: {}, reducedMotion: true,
+    storage: { testLibrary: JSON.stringify({
+      lang: "zh-CN", settings: { online: true, localCurrency: "CNY" },
+      games: [{ id, productId, name: "Racing", source: "xbox", localized: { "zh-CN": { name: "赛车" } } }],
+      orders: [{ orderDate: Date.parse(day), orderState: "Purchased", currencyCode: "USD", totalAmount: 5,
+        orderLineItems: [{ productId, currencyCode: "USD", totalAmount: 5, billingState: "Charged" }] }],
+    }) },
+    network: {
+      [catalog]: () => ({ delay: ++requests === 1 ? 0 : 4000, body: { Products: [product("赛车", requests === 1 ? "旧资料" : "新资料")] } }),
+      "GET https://api.frankfurter.dev/v2/rates*": { delay: 2000, body: [{ base: "CNY", quote: "USD", date: day, rate: 0.125 }] },
+    },
+  });
+  await app.press("id:game-" + id);
+  await app.waitFor("旧资料");
+  await app.press("id:details-refresh-store");
+  await app.waitUntil(() => requests === 2);
+  expect(JSON.parse(app.storage().testLibrary).orders[0].localPrice).toBe(undefined);
+  await app.waitUntil(() => JSON.parse(app.storage().testLibrary).orders[0].localPrice?.totalMinor === 4000);
+  await app.waitFor("商店信息已更新");
+  expect(app.shows("新资料")).toBe(true);
+});
+
 test("sync saves a history-only game's product ID for direct Store refresh", async () => {
   const historyId = "t:42";
   let calls = 0;

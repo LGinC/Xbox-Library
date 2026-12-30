@@ -5,6 +5,17 @@ fn backup(data: Value) -> String {
 }
 
 #[test]
+fn large_utf8_backup_round_trips_at_the_byte_limit_and_rejects_one_more_byte() {
+    let mut text = create(&json!({"games":[], "marks":{"a":{"note":"游戏"}}}));
+    text.extend(std::iter::repeat_n(' ', TRANSFER_LIMIT - text.len()));
+    let mut text = checked_export(text).unwrap();
+    assert_eq!(parse(&text).unwrap()["marks"]["a"]["note"], "游戏");
+    text.push(' ');
+    assert_eq!(parse(&text).unwrap_err(), "backup.tooLarge");
+    assert_eq!(checked_export(text).unwrap_err(), "backup.tooLarge");
+}
+
+#[test]
 fn extras_survive_backup_and_are_validated_separately_from_games() {
     let data = json!({"games":[{"id":"p:G","name":"Race","supportedLanguages":["zh-hans","en-us"]}], "extras":[{"productId":"D","parentProductId":"G","parentName":"Race","devices":["PC"],"name":"Track","igdbId":12,"supportedLanguages":["ja"]}]});
     let restored = crate::model::open(parse(&create(&data)).unwrap()).unwrap();

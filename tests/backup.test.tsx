@@ -27,6 +27,39 @@ test("a malformed backup cannot reach the overwrite prompt", async () => {
   expect(app.storage().testLibrary).toBe(library);
 });
 
+test("a failed startup supports retry and confirmed recovery without discarding an invalid file", async () => {
+  const app = await open("../App.tsx", { width: 360, height: 740, storage: { testLibrary: "broken", "xbox.xbl": "stale" } });
+  await app.waitFor("id:retry-open");
+  await app.press("id:retry-open");
+  await app.waitFor("id:recover-backup");
+  app.onPick(() => [{ name: "invalid.json", data: new TextEncoder().encode("{}") }]);
+  await app.press("id:recover-backup");
+  await app.waitUntil(() => app.enabled("id:rebuild"));
+  expect(app.dialogs().length).toBe(0);
+  expect(app.storage().testLibrary).toBe("broken");
+  app.onDialog(d => d.buttons[0]);
+  await app.press("id:rebuild");
+  await app.waitUntil(() => app.dialogs().length === 1 && app.enabled("id:recover-backup"));
+  expect(app.storage().testLibrary).toBe("broken");
+  app.onPick(() => [{ name: "backup.json", data: new TextEncoder().encode(JSON.stringify({
+    app: "xbox-metacritic", data: { settings: { online: false }, games: [{ id: "a", name: "Recovered" }] },
+  })) }]);
+  app.onDialog(d => d.buttons[1]);
+  await app.press("id:recover-backup");
+  await app.waitFor("id:game-a");
+  expect(app.storage()["xbox.xbl"]).toBe(undefined);
+  expect(JSON.parse(app.storage().testLibrary).games[0].name).toBe("Recovered");
+});
+
+test("confirmed recovery can start with an empty library", async () => {
+  const app = await open("../App.tsx", { storage: { testLibrary: '{"games":false}' } });
+  await app.waitFor("id:rebuild");
+  app.onDialog(d => d.buttons[1]);
+  await app.press("id:rebuild");
+  await app.waitFor("id:titles");
+  expect(JSON.parse(app.storage().testLibrary).games).toEqual([]);
+});
+
 test("reopening finishes an interrupted restore before exposing the new library", async () => {
   const app = await open("../App.tsx", {
     width: 1000, height: 740,
@@ -54,7 +87,7 @@ test("restoring a library larger than NSH Storage's quota succeeds and signs out
   await app.waitFor("退出登录");
   expect(!!app.storage()["xbox.xbl"]).toBe(true);
 
-  const note = "x".repeat(5 * 1024 * 1024);
+  const note = "x".repeat(17 * 1024 * 1024);
   app.onPick(() => [{ name: "library.json", data: new TextEncoder().encode(JSON.stringify({
     app: "xbox-metacritic", data: {
       games: [{ id: "m:hades", name: "Hades", source: "manual" }],

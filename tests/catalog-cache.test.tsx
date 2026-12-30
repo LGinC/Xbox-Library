@@ -76,6 +76,30 @@ test("expired or invalid upcoming caches are fetched again", async () => {
   }
 });
 
+test("clearing caches while a store lookup is pending prevents late repopulation", async () => {
+  const app = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start },
+    storage: { testLibrary: library(), [leavingKey]: emptyLeaving(start) }, network: {
+      [catalogUrl]: { body: [{ siglId: feed }, { id }] },
+      [productUrl]: { delay: 4_000, body: products },
+    } });
+  app.clock!.pause();
+  await app.press("id:stats");
+  await app.waitUntil(() => app.requests().some(request => request.url.includes("emerald.xboxservices.com")));
+  await app.press("id:settings");
+  await app.waitUntil(() => app.enabled("id:clear-cache"));
+  app.onDialog(dialog => dialog.buttons[1]);
+  await app.press("id:clear-cache");
+  await app.waitFor(english["cache.size"].replace("%{size}", "0 B"));
+  await app.clock!.runFor(4_001);
+  await app.press("id:close");
+  await app.waitFor("id:arrival-" + id);
+  expect(app.storage()[arrivalsKey]).toBe(undefined);
+  expect(app.storage()[leavingKey]).toBe(undefined);
+  await app.press("id:library");
+  await app.press("id:stats");
+  await app.waitUntil(() => app.requests().filter(request => request.url.includes(feed)).length === 4);
+});
+
 test("settings counts and clears Game Pass list caches without clearing the library", async () => {
   const leaving = JSON.stringify({ console: [id], pc: [], exitDates: {}, plans: {}, titles: { [id]: "Game" },
     detailsFailed: false, checkedAt: start });

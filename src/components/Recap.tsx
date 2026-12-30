@@ -1,43 +1,57 @@
-import { Canvas, computed, Image, locale, OffscreenCanvas, signal, Text, untracked, View, type CanvasRenderingContext2D } from "nsh";
+import { Canvas, computed, Image, locale, OffscreenCanvas, signal, Text, untracked, View, type CanvasRenderingContext2D, type ImageAsset } from "nsh";
 import { t } from "nsh/i18n";
 import { dateS, fmtMin, fmtPct, nf } from "../core/i18n.js";
-import { games, index, libraryRevision, orders, state } from "../core/state";
-import { formatMinor, spendingSummary, spendingTotals, type SpendingTotal } from "../services/money";
-import { recap, recapRows, type History } from "../services/recap";
-import { attempt, saveFile } from "../store";
+import { index, libraryRevision, state } from "../core/state";
+import { formatMinor } from "../services/money";
+import { recapBounds, recapRows } from "../services/recap";
+import { attempt } from "../store";
+import { saveFile } from "../services/backup";
 import { Action, Caption, Choice, Heading, Toggle } from "../ui/controls";
 import { currencyInfo } from "../ui/currency";
 import { Bars } from "./Reports";
 
-const history = computed<History>(() => libraryRevision() ? untracked(() => index().activity() as History) : {});
 const stamp = (at: number) => dateS(at, { dateStyle: "medium", timeStyle: "short" });
 
+function pages<T>(first: T[], load: (offset: number) => T[]) {
+  const items = signal(first);
+  return { items, more: () => items.set(items().concat(load(items().length))) };
+}
+
 export function SyncHistory() {
-  const limit = signal(8);
-  const log = computed(() => [...(history()?.log ?? [])].reverse());
   const entry = signal(0);
+  const log = computed(() => {
+    libraryRevision();
+    const load = (offset: number) => untracked(index).activityPage(offset, 8);
+    const { entries, total } = load(0);
+    return { total, ...pages(entries, offset => load(offset).entries) };
+  });
+  const details = computed(() => {
+    libraryRevision();
+    const selected = entry();
+    const load = (offset: number) => untracked(index).activityChanges(selected, offset, 32);
+    return pages(selected < 0 ? [] : load(0), load);
+  });
   return <View class="gap-3 rounded-lg bg-card p-4">
     <Heading text={t("activity.title")} />
     <Caption text={t("activity.baseline")} />
-    {log().slice(0,limit()).map((item,i) => <View class="gap-2 border-t border-border pt-2">
-      <Action id={"sync-entry-" + i} label={stamp(item.at) + " · " + item.changes.length}
+    {log().items().map((item,i) => <View class="gap-2 border-t border-border pt-2">
+      <Action id={"sync-entry-" + i} label={stamp(item.at) + " · " + item.count}
         active={entry() === i} tap={() => entry.set(entry() === i ? -1 : i)} />
       {entry() === i && <View class="gap-2">
-        {!item.changes.length && <Caption text={t("activity.noChange")} />}
-        {item.changes.map(c => <View class="flex-row items-center gap-3">
+        {!item.count && <Caption text={t("activity.noChange")} />}
+        {details().items().map(c => <View class="flex-row items-center gap-3">
           <Text class="text-sm text-foreground flex-1 line-clamp-2">{c.name}</Text>
           <Caption text={[c.added && t("activity.added"), c.minutes && "+" + fmtMin(c.minutes),
             c.achievements && "+" + c.achievements + " " + t("app.achievements"), c.points && "+" + c.points + " G"].filter(Boolean).join(" · ")} />
         </View>)}
+        {details().items().length < item.count && <Action id="sync-more-changes" label={t("activity.more")} tap={details().more} />}
       </View>}
     </View>)}
-    {limit() < log().length && <Action label={t("activity.more")} tap={() => limit.set(limit()+8)} />}
+    {log().items().length < log().total && <Action id="sync-more" label={t("activity.more")} tap={log().more} />}
   </View>;
 }
 
-function spendingRow({ currency, minor }: SpendingTotal) {
-  return { ...currencyInfo(currency), amount: formatMinor(minor, currency) };
-}
+type SpendingRow = { code: string; flag: ImageAsset | undefined; region: string; unit: string; amount: string };
 
 const rowsTop = (name: string) => name ? 216 : 178;
 const spendingHeader = 48, currencyHeight = 74;
@@ -45,7 +59,7 @@ const posterHeight = (name: string, count: number, currencies: number) =>
   rowsTop(name) + 52 + count * 83 + (currencies ? spendingHeader + currencies * currencyHeight : 0);
 
 function poster(ctx: CanvasRenderingContext2D, period: string, name: string, rows: [string,string][],
-  spending: ReturnType<typeof spendingRow>[], note: string) {
+  spending: SpendingRow[], note: string) {
   const width = 640;
   const height = posterHeight(name, rows.length, spending.length);
   const rtl = locale() === "ar";
@@ -123,30 +137,21 @@ export function Recap() {
   const withMoney = signal(false);
   const withName = signal(false);
   const exporting = signal(false);
-  const years = computed(() => {
-    const values = new Set([new Date().getFullYear()]);
-    for (const {at} of history()?.log ?? []) values.add(new Date(at).getFullYear());
-    for (const g of games()) {
-      for (const at of [g.mark?.statusAt, g.lastPlayed, g.acquired]) if (at) values.add(new Date(at).getFullYear());
-    }
-    for (const order of orders()) if (order.orderDate) values.add(new Date(order.orderDate).getUTCFullYear());
-    return Object.fromEntries([...values].filter(Number.isFinite).map(y => [y, String(y)]));
-  });
+  const years = computed(() => Object.fromEntries(index().recapYears(new Date().getFullYear(), at => new Date(at).getFullYear())
+    .map(y => [y, String(y)])));
   const months = () => Object.fromEntries([["0", t("activity.year")], ...Array.from({length:12}, (_,i) =>
     [String(i+1),dateS(new Date(year(),i,1),{month:"long"})])]);
-  const report = computed(() => recap(history(), games(), year(), month(), state().statsScope === "owned"));
+  const bounds = computed(() => recapBounds(year(), month()));
+  const report = computed(() => index().recap(bounds()));
   const lastPlayed = computed(() => (report().library?.byMonth ?? []).flatMap((value, i) =>
     value ? [{ label: dateS(new Date(year(), i, 1), { month: "short" }), value }] : []));
-  const period = () => month() ? dateS(report().start,{month:"long",year:"numeric"}) : String(year());
-  const summary = computed(() => withMoney() ? spendingSummary(orders(), []) : null);
-  const spending = computed(() => {
-    const totals = summary();
-    return totals ? spendingTotals(totals, year(), month() || undefined).map(spendingRow) : [];
-  });
+  const period = () => month() ? dateS(bounds()[0],{month:"long",year:"numeric"}) : String(year());
+  const spending = computed(() => withMoney() && state().orderCount ? index().spending(year(), month(), "").totals
+    .map(({ currency, minor }) => ({ ...currencyInfo(currency), amount: formatMinor(minor, currency) })) : []);
   const data = computed(() => recapRows(report()));
   const name = () => withName() ? state().gamertag ?? "" : "";
   const note = () => report().library ? t("activity.libraryTotals") : !report().observed ? t("activity.noTracking") :
-    history()?.since ? t("activity.since",{ date: dateS(history().since!) }) : t("activity.hint");
+    report().since ? t("activity.since",{ date: dateS(report().since!) }) : t("activity.hint");
   const height = () => posterHeight(name(), data().length, spending().length);
   const render = (ctx: CanvasRenderingContext2D) => poster(ctx,period(),name(),data(),spending(),note());
   const label = () => [period(),name(),...data().flat(),spending().length ? t("activity.spent") : "",
@@ -169,7 +174,7 @@ export function Recap() {
     <Caption text={t(report().library ? "activity.libraryTotals" : "activity.hint")} />
     <View class="gap-2 items-start">
       {!!state().gamertag && <Toggle label={t("activity.name")} checked={withName()} tap={() => withName.set(!withName())} />}
-      {!!orders().length && <Toggle label={t("activity.money")} checked={withMoney()} tap={() => withMoney.set(!withMoney())} />}
+      {!!state().orderCount && <Toggle label={t("activity.money")} checked={withMoney()} tap={() => withMoney.set(!withMoney())} />}
     </View>
     <View class="items-center gap-3">
       <Canvas testID="recap-poster" style={{ width:"100%", maxWidth:420, aspectRatio:640/height() }}
@@ -183,12 +188,10 @@ export function Recap() {
   </View>;
 }
 
-export function PlayStats() {
-  const all = () => games().filter(g => state().statsScope !== "owned" || g.owned !== false);
-  const played = () => all().filter(g => g.played).length;
-  return <Bars title={t("play.status")} max={Math.max(1,played())} data={([ "playing","finished","paused","dropped" ] as const).map(status => {
-    const value = all().filter(g => g.mark?.status === status).length;
+export function PlayStats(p: { played: number; counts: number[] }) {
+  return <Bars title={t("play.status")} max={Math.max(1,p.played)} data={([ "playing","finished","paused","dropped" ] as const).map((status, i) => {
+    const value = p.counts[i];
     const rate = status === "finished" ? t("play.completion") : status === "dropped" ? t("play.abandon") : "";
-    return {label:t(`play.${status}`), value, text:nf(value) + (rate && played() ? " · " + rate + " " + fmtPct(100*value/played()) : "")};
+    return {label:t(`play.${status}`), value, text:nf(value) + (rate && p.played ? " · " + rate + " " + fmtPct(100*value/p.played) : "")};
   })} />;
 }

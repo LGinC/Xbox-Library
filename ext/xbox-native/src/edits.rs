@@ -204,12 +204,13 @@ fn hide(data: &Object, args: &Object, now: i64) -> Result<Object, String> {
     Ok(patch)
 }
 
-fn unhide(data: &Object, args: &Object) -> Result<Object, String> {
+fn unhide(data: &mut Value, args: &Object) -> Result<(), String> {
+    let root = data.as_object().ok_or_else(invalid)?;
     let selected = match args.get("id") {
         None => None,
         Some(_) => Some(id_arg(args)?.to_owned()),
     };
-    let mut games = games_field(data)?;
+    let mut games = games_field(root)?;
     let mut ids = HashSet::new();
     for game in &games {
         let id = game
@@ -219,7 +220,7 @@ fn unhide(data: &Object, args: &Object) -> Result<Object, String> {
             .ok_or_else(invalid)?;
         ids.insert(id.to_owned());
     }
-    let mut hidden = object_field(data, "hidden")?;
+    let mut hidden = object_field(root, "hidden")?;
     let keys: Vec<_> = selected.map_or_else(|| hidden.keys().cloned().collect(), |id| vec![id]);
     for id in keys {
         let Some(entry) = hidden.remove(&id) else {
@@ -257,11 +258,9 @@ fn unhide(data: &Object, args: &Object) -> Result<Object, String> {
             games.push(game);
         }
     }
-    crate::merge::deduplicate(&mut games);
-    let mut patch = Object::new();
-    record_change(data, &mut patch, "games", Value::Array(games));
-    record_change(data, &mut patch, "hidden", Value::Object(hidden));
-    Ok(patch)
+    data["hidden"] = Value::Object(hidden);
+    crate::model::resolve_games(data, games);
+    Ok(())
 }
 
 fn parse_hours(text: &str) -> Result<Option<f64>, String> {
@@ -385,24 +384,80 @@ fn manual(text: &str, existing: &[&str]) -> Vec<Value> {
     }).collect()
 }
 
+fn add_product(games: &mut Vec<Value>, hidden: &mut Object, mut game: Value) -> bool {
+    let product = game["productId"].as_str().unwrap();
+    let matches = |g: &Value| {
+        g["productId"]
+            .as_str()
+            .is_some_and(|id| id.eq_ignore_ascii_case(product))
+    };
+    if games.iter().any(|g| g["id"] == game["id"] || matches(g)) {
+        return false;
+    }
+    // Restore the full record, including any Xbox license and play history.
+    if let Some((_, entry)) = hidden
+        .iter_mut()
+        .find(|(id, entry)| entry["game"]["id"] == **id && matches(&entry["game"]))
+    {
+        let mut restored = entry["game"].take();
+        if restored["img"].is_null() && game["img"].is_string() {
+            restored["img"] = game["img"].take();
+        }
+        if restored["devices"].as_array().is_none_or(Vec::is_empty) {
+            restored["devices"] = game["devices"].take();
+        }
+        game = restored;
+    } else {
+        // Enrich a text-only game in place so its marks, notes and score match survive.
+        let key = format!("m:{}", matching::normalize(game["name"].as_str().unwrap()));
+        if let Some(old) = games
+            .iter_mut()
+            .find(|g| g["id"] == key && g["source"] == "manual" && g["productId"].is_null())
+        {
+            game["id"] = old["id"].take();
+            *old = game;
+            return true;
+        }
+    }
+    hidden.remove(game["id"].as_str().unwrap());
+    games.push(game);
+    true
+}
+
 fn add(data: &Object, args: &Object) -> Result<Object, String> {
-    let text = args
-        .get("text")
-        .and_then(Value::as_str)
-        .ok_or_else(invalid)?;
-    let append = args
-        .get("append")
-        .and_then(Value::as_bool)
-        .ok_or_else(invalid)?;
-    let online = args
-        .get("online")
-        .and_then(Value::as_bool)
-        .ok_or_else(invalid)?;
-    let games = games_field(data)?;
-    let mut existing: Vec<Value> = games
-        .into_iter()
-        .filter(|game| append || game.get("source").and_then(Value::as_str) == Some("xbox"))
-        .collect();
+    let products = match args.get("products") {
+        Some(Value::Array(items)) => items.as_slice(),
+        None => &[],
+        _ => return Err(invalid()),
+    };
+    // Direct adds from Discover append without changing the active view or settings.
+    let (text, append, online) = if !args.contains_key("text") && products.len() == 1 {
+        ("", true, None)
+    } else {
+        (
+            args.get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid)?,
+            args.get("append")
+                .and_then(Value::as_bool)
+                .ok_or_else(invalid)?,
+            Some(
+                args.get("online")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(invalid)?,
+            ),
+        )
+    };
+    let mut existing = games_field(data)?;
+    if !append {
+        existing.retain(|game| game["source"] == "xbox");
+    }
+    let mut hidden = object_field(data, "hidden")?;
+    let mut selected = false;
+    for item in products {
+        let game = crate::search::manual_game(item).ok_or_else(invalid)?;
+        selected |= add_product(&mut existing, &mut hidden, game);
+    }
     let mut ids = HashSet::new();
     let mut names = Vec::new();
     for game in &existing {
@@ -421,11 +476,14 @@ fn add(data: &Object, args: &Object) -> Result<Object, String> {
         }
         names.push(name);
     }
-    let added = manual(text, &names);
-    if added.is_empty() {
+    let added = if text.is_empty() {
+        Vec::new()
+    } else {
+        manual(text, &names)
+    };
+    if !selected && added.is_empty() {
         return Err("duplicate".to_owned());
     }
-    let mut hidden = object_field(data, "hidden")?;
     for game in &added {
         let id = game
             .get("id")
@@ -438,7 +496,12 @@ fn add(data: &Object, args: &Object) -> Result<Object, String> {
         hidden.remove(id);
     }
     existing.extend(added);
-
+    let mut patch = Object::new();
+    record_change(data, &mut patch, "games", Value::Array(existing));
+    record_change(data, &mut patch, "hidden", Value::Object(hidden));
+    let Some(online) = online else {
+        return Ok(patch);
+    };
     let mut settings = crate::model::default_settings()
         .as_object()
         .unwrap()
@@ -446,9 +509,6 @@ fn add(data: &Object, args: &Object) -> Result<Object, String> {
     settings.extend(object_field(data, "settings")?);
     settings.insert("online".to_owned(), json!(online));
 
-    let mut patch = Object::new();
-    record_change(data, &mut patch, "games", Value::Array(existing));
-    record_change(data, &mut patch, "hidden", Value::Object(hidden));
     record_change(data, &mut patch, "settings", Value::Object(settings));
     patch.insert("libraryView".into(), json!("all"));
     if data
@@ -478,7 +538,7 @@ pub(crate) fn edit(data: &mut Value, action: &str, args: &Value, now: i64) -> Re
     let patch = match action {
         "toggle" | "rate" | "note" | "status" | "tags" => update_mark(root, action, args, now)?,
         "hide" => hide(root, args, now)?,
-        "unhide" => unhide(root, args)?,
+        "unhide" => return unhide(data, args),
         "lengths" => lengths(root, args, now)?,
         "match" => change_match(root, args)?,
         "add" => add(root, args)?,

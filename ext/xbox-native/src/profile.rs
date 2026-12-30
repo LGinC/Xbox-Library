@@ -197,10 +197,7 @@ pub(crate) fn profile(rows: &[Value], year: i32) -> Value {
         .filter_map(|row| row.get("ach"))
         .map(|ach| number(ach, "gs").unwrap_or(0.0))
         .sum::<f64>();
-    let completion_count = all
-        .iter()
-        .filter(|row| number(row, "prog").is_some_and(|value| value >= 100.0))
-        .count();
+    let completion_count = all.iter().filter(|row| flag(row, "completed")).count();
     let rated_count = all.iter().filter(|row| flag(row, "rating")).count();
     let achievement_xp = if gamerscore != 0.0 {
         gamerscore / 5.0

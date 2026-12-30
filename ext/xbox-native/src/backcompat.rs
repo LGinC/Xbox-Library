@@ -338,7 +338,7 @@ fn continuation(response: &Value) -> Result<Option<&str>, String> {
     Ok(next)
 }
 
-fn next_page(
+pub(crate) fn next_page(
     response: &Value,
     tokens: &mut HashSet<String>,
     count: usize,

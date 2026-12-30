@@ -24,6 +24,43 @@ fn cached_bundles_and_editions_resolve_only_when_their_games_are_present() {
 }
 
 #[test]
+fn reopening_migrates_hidden_and_orphaned_base_edits_without_reviving_deleted_groups() {
+    let base = json!({"id":"p:B","productId":"B","name":"Base","source":"xbox","owned":true});
+    let edition =
+        json!({"id":"p:E","productId":"E","name":"Edition","source":"xbox","baseProductIds":["B"]});
+    let mut data = open(json!({
+        "games":[edition],"hidden":{"p:B":{"game":base,"name":"Base"}},
+        "marks":{"p:B":{"note":"saved"},"p:E":{"rating":8}},
+        "stamps":{"p:B":{"rating":20},"p:E":{"rating":10}}
+    }))
+    .unwrap();
+    assert_eq!(data["games"], json!([]));
+    assert_eq!(data["marks"], json!({"p:E":{"note":"saved"}}));
+    assert_eq!(data["hidden"]["p:E"]["game"]["id"], "p:E");
+    let backup = crate::backup::create(&data);
+    data = open(crate::backup::parse(&backup).unwrap()).unwrap();
+    crate::edits::edit(&mut data, "unhide", &json!({}), 1).unwrap();
+    assert_eq!(data["games"], json!([edition]));
+    assert_eq!(data["stamps"], json!({"p:E":{"rating":20}}));
+
+    let orphan = open(json!({"games":[edition],"marks":{"p:B":{"tags":["rpg"]}}})).unwrap();
+    assert_eq!(orphan["marks"], json!({"p:E":{"tags":["rpg"]}}));
+    assert_eq!(open(orphan.clone()).unwrap(), orphan);
+}
+
+#[test]
+fn ambiguous_relationships_never_choose_a_winner_by_product_order() {
+    let games = json!([
+        {"id":"p:B","productId":"B","source":"xbox","name":"Game"},
+        {"id":"p:E","productId":"E","source":"xbox","name":"Game","baseProductIds":["B"]},
+        {"id":"p:F","productId":"F","source":"xbox","name":"Game","baseProductIds":["B"]}
+    ]);
+    let data = open(json!({"games":games,"marks":{"p:B":{"rating":8}}})).unwrap();
+    assert_eq!(data["games"], games);
+    assert_eq!(data["marks"], json!({"p:B":{"rating":8}}));
+}
+
+#[test]
 fn local_orders_are_separate_from_library_tabs_and_portable_backups() {
     let data = open(json!({"view":"orders","libraryView":"later","orders":[{
         "orderId":"private-order", "orderDate":"2025-01-01", "orderState":"Purchased",

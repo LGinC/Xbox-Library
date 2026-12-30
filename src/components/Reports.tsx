@@ -5,7 +5,8 @@ import { nf, fmtH, fmtRatio, HU } from "../core/i18n.js";
 import { sameData, type Game } from "../core/state";
 import { deviceName } from "../services/labels";
 import type { Report } from "../services/report";
-import { details, toggle } from "../store";
+import { details } from "../store";
+import { toggle } from "../core/edits";
 import { Action, Caption, Heading, Meter, wide } from "../ui/controls";
 import { Cover, hours, Score } from "./Game";
 

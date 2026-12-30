@@ -8,6 +8,7 @@ use tokio::{
 };
 use url::Url;
 
+pub(crate) mod captions;
 mod dash;
 
 use crate::{localize, xbox};

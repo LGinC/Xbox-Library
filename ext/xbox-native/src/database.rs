@@ -15,6 +15,8 @@ const FIELDS: TableDefinition<(&str, &str), &[u8]> = TableDefinition::new("field
 const LISTS: TableDefinition<(&str, u64), &[u8]> = TableDefinition::new("lists");
 const MEDIA: TableDefinition<(&str, &str), &[u8]> = TableDefinition::new("media");
 const MEDIA_USED: TableDefinition<(&str, &str), i64> = TableDefinition::new("media_used");
+const CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("gamepass");
+const CATALOG_LIMIT: usize = 1_000_000;
 const SYNC_PAGES: TableDefinition<&str, &[u8]> = TableDefinition::new("sync_pages");
 const SYNC_VERSION: u32 = 1;
 const SYNC_MAX_AGE: u64 = 86_400_000;
@@ -32,6 +34,8 @@ const MAPS: &[&str] = &[
 #[derive(Default)]
 pub(crate) struct Patch {
     pub translations: BTreeMap<usize, Value>,
+    pub orders: Vec<(usize, Value)>,
+    pub delete_profile: Option<String>,
     pub media: Option<(String, String, Vec<u8>, i64)>,
     pub fields: BTreeMap<(&'static str, String), Option<Value>>,
     pub meta: serde_json::Map<String, Value>,
@@ -62,10 +66,23 @@ fn apply(db: &Database, patch: &Patch) -> Result<()> {
                 fields.remove(key)?;
             }
         }
-        if !patch.translations.is_empty() {
+        if let Some(id) = &patch.delete_profile
+            && fields.remove(("_profiles", id.as_str()))?.is_none()
+        {
+            return Err("missing profile".into());
+        }
+        if !patch.translations.is_empty() || !patch.orders.is_empty() {
             let mut lists = tx.open_table(LISTS)?;
             for (&i, game) in &patch.translations {
                 lists.insert(("games", i as u64), serde_json::to_vec(game)?.as_slice())?;
+            }
+            for (i, order) in &patch.orders {
+                if lists
+                    .insert(("orders", *i as u64), serde_json::to_vec(order)?.as_slice())?
+                    .is_none()
+                {
+                    return Err("missing order".into());
+                }
             }
         }
         if let Some((id, locale, bytes, now)) = &patch.media {
@@ -94,6 +111,31 @@ fn open(dir: &Path) -> Result<Database> {
     Ok(Database::builder()
         .set_cache_size(16 * 1024 * 1024)
         .create(dir.join("library.redb"))?)
+}
+
+// Build the replacement off to the side. Never rename a database held by another
+// instance or overwrite the only copy, even if the replacement fails to open.
+fn install_recovery(dir: &Path, data: &Value) -> Result<Database> {
+    use std::fs;
+    let original = dir.join("library.redb");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&original)?;
+    file.try_lock()?;
+    let recovery = dir.join(format!("recovery-{:016x}", getrandom::u64()?));
+    fs::create_dir(&recovery)?;
+    let staged = recovery.join("library.redb");
+    let preserved = recovery.join("original.redb");
+    let db = open(&recovery)?;
+    save(&db, None, data, true)?;
+    drop(db);
+    fs::rename(&original, &preserved)?;
+    if let Err(error) = fs::rename(&staged, &original) {
+        fs::rename(&preserved, &original)?;
+        return Err(error.into());
+    }
+    open(dir)
 }
 
 fn load(db: &Database) -> Result<Option<Value>> {
@@ -395,15 +437,24 @@ impl Store {
 
     pub(crate) async fn init(
         sys: System,
+        mut recovery: Option<Value>,
     ) -> std::result::Result<(Self, Value, bool, bool), String> {
         // NSH's test driver injects an isolated Storage snapshot and blocks live sockets.
         let fixture = sys.refuse_connections.is_some()
             || (sys.data_dir.is_none() && Storage::get_item("test.redb").is_some());
+        if let Some(data) = &mut recovery {
+            // Resume sign-out on the next launch if recovery is interrupted.
+            data[crate::library::PENDING_LOGOUT] = Value::Bool(true);
+        }
         let db = if let Some(dir) = sys.data_dir {
-            blocking(move || open(&dir))
-                .await
-                .map_err(failure)?
-                .map_err(failure)?
+            let replacement = recovery.take();
+            blocking(move || match replacement {
+                Some(data) => install_recovery(&dir, &data),
+                None => open(&dir),
+            })
+            .await
+            .map_err(failure)?
+            .map_err(failure)?
         } else if fixture {
             Database::builder()
                 .create_with_backend(redb::backends::InMemoryBackend::new())
@@ -415,6 +466,19 @@ impl Store {
             db: Arc::new(db),
             fixture,
         };
+        // Import the previous Storage cache once. The test driver reopens from a
+        // Storage snapshot, so retain its mirror just like testLibrary.
+        for key in crate::gamepass::CACHE_KEYS {
+            if let Some(raw) = Storage::get_item(key) {
+                if raw.len() <= CATALOG_LIMIT && store.write_catalog(key, raw, true).await.is_err()
+                {
+                    continue;
+                }
+                if !fixture {
+                    Storage::remove_item(key);
+                }
+            }
+        }
         let now = nsh_core::time::unix_ms() as i64;
         let saved = store
             .run(move |db| {
@@ -424,7 +488,7 @@ impl Store {
                 load(db)
             })
             .await?;
-        let mut raw = saved.as_ref();
+        let mut raw = recovery.as_ref().or(saved.as_ref());
         let seed;
         if fixture
             && raw.is_none()
@@ -526,10 +590,72 @@ impl Store {
         nsh_core::cache_dir().map(|dir| dir.join("images"))
     }
 
+    pub(crate) async fn catalog<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        key: &'static str,
+    ) -> Option<T> {
+        self.run(move |db| {
+            let read = db.begin_read()?;
+            let table = match read.open_table(CATALOG) {
+                Ok(table) => table,
+                Err(TableError::TableDoesNotExist(_)) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            Ok(table.get(key)?.and_then(|v| {
+                let bytes = v.value();
+                if bytes.len() > CATALOG_LIMIT {
+                    return None;
+                }
+                serde_json::from_slice(bytes).ok()
+            }))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    pub(crate) async fn write_catalog(
+        &self,
+        key: &'static str,
+        raw: String,
+        migrate: bool,
+    ) -> std::result::Result<(), String> {
+        if raw.len() > CATALOG_LIMIT {
+            return Ok(());
+        }
+        let raw = self
+            .run(move |db| {
+                let tx = db.begin_write()?;
+                {
+                    let mut table = tx.open_table(CATALOG)?;
+                    if migrate && table.get(key)?.is_some() {
+                        return Ok(raw);
+                    }
+                    table.insert(key, raw.as_bytes())?;
+                }
+                tx.commit()?;
+                Ok(raw)
+            })
+            .await?;
+        if self.fixture && !migrate {
+            let _ = Storage::set_item(key, raw);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn cache_size(&self) -> std::result::Result<u64, String> {
         let dir = self.images();
         self.run(move |db| {
             let mut bytes = media_size(db)?;
+            match db.begin_read()?.open_table(CATALOG) {
+                Ok(table) => {
+                    for row in table.iter()? {
+                        bytes += row?.1.value().len() as u64;
+                    }
+                }
+                Err(TableError::TableDoesNotExist(_)) => {}
+                Err(e) => return Err(e.into()),
+            }
             if let Some(dir) = dir {
                 bytes += crate::image_cache::size(&dir)?;
             }
@@ -543,6 +669,7 @@ impl Store {
         self.run(move |db| {
             let tx = db.begin_write()?;
             clear_media(&tx)?;
+            tx.delete_table(CATALOG)?;
             tx.commit()?;
             if let Some(dir) = dir {
                 crate::image_cache::clear(&dir)?;

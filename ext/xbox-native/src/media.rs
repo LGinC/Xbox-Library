@@ -78,7 +78,7 @@ fn items(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
 
-fn website(value: &Value) -> Option<String> {
+pub(crate) fn website(value: &Value) -> Option<String> {
     let raw = value.as_str()?.trim();
     if raw.contains('\\') || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return None;
@@ -381,16 +381,14 @@ fn keep_localized_media(media: &mut StoreMedia, previous: StoreMedia) {
     media.trailers = previous.trailers;
 }
 
-async fn cached(
-    store: &Store,
-    id: &str,
-    locale: &str,
-    viewed: Option<i64>,
-) -> Result<Option<CachedMedia>, String> {
-    Ok(store
-        .media(id.to_owned(), locale.to_owned(), viewed)
-        .await?
-        .and_then(|bytes| decode(&bytes)))
+async fn cached(store: &Store, id: &str, locale: &str, viewed: Option<i64>) -> Option<CachedMedia> {
+    match store.media(id.to_owned(), locale.to_owned(), viewed).await {
+        Ok(bytes) => bytes.and_then(|bytes| decode(&bytes)),
+        Err(error) => {
+            eprintln!("Xbox Library media cache: {error}");
+            None
+        }
+    }
 }
 
 pub(crate) async fn remember(products: &[Value], locale: &str, request: u64) -> Result<(), String> {
@@ -405,7 +403,7 @@ pub(crate) async fn remember(products: &[Value], locale: &str, request: u64) -> 
         // A rating or platform list alone must not evict a cached description and trailers.
         if without_localized_media(&media)
             && let Some(CachedMedia(_, previous, _)) =
-                cached(&Store::current()?, &id, locale, None).await?
+                cached(&Store::current()?, &id, locale, None).await
         {
             keep_localized_media(&mut media, previous);
         }
@@ -463,7 +461,7 @@ pub(crate) async fn refresh(id: &str) -> Result<StoreMedia, String> {
     .ok_or("sync.stopped")?;
     if without_localized_media(&media)
         && let Some(CachedMedia(_, previous, _)) =
-            cached(&Store::current()?, &product_id, locale, None).await?
+            cached(&Store::current()?, &product_id, locale, None).await
     {
         if empty(&media) {
             media = previous;
@@ -492,7 +490,7 @@ pub(crate) async fn load(id: String, locale: &str) -> Result<StoreMedia, String>
     let now = nsh_core::time::unix_ms() as i64;
     let entry = {
         let _write = library::lock().await;
-        cached(&store, &id, locale, Some(now)).await?
+        cached(&store, &id, locale, Some(now)).await
     };
     let stale = match entry {
         Some(CachedMedia(saved, media, MEDIA_VERSION))
@@ -519,10 +517,13 @@ pub(crate) async fn load(id: String, locale: &str) -> Result<StoreMedia, String>
         }
     }
     let _write = library::lock().await;
-    if generation() == request && library::read(|index| index.library_revision) == revision {
-        store
+    if generation() == request
+        && library::read(|index| index.library_revision) == revision
+        && let Err(error) = store
             .cache(vec![(id, locale.to_owned(), encode(now, &media)?)], now)
-            .await?;
+            .await
+    {
+        eprintln!("Xbox Library media cache: {error}");
     }
     Ok(media)
 }

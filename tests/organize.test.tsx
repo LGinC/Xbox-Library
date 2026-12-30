@@ -1,8 +1,7 @@
 import { beforeEach, expect, open, test } from "nsh/test";
 import { Storage } from "nsh";
 import { Library } from "xbox-native";
-import { recap, recapRows, type History } from "../src/services/recap";
-import type { Game } from "../src/core/state";
+import { recapBounds, recapRows } from "../src/services/recap";
 
 const data = {
   lang: "zh-CN", settings: { online: false }, home: { collapsed:true },
@@ -79,6 +78,20 @@ test("switching accounts isolates private data and restores it after restart", a
   expect(JSON.parse(fresh.storage().testLibrary).marks.a.note).toBe("personal");
 });
 
+test("device preview, export and commit resolve a single replacement edition consistently", async () => {
+  const standard = { id: "p:A", productId: "A", name: "Base", source: "xbox" };
+  const deluxe = { id: "p:B", productId: "B", name: "Deluxe", source: "xbox", baseProductIds: ["A"] };
+  for (const [source, target] of [[standard, deluxe], [deluxe, standard]]) {
+    await Library.restore(backup({ games: [source], marks: { [source.id]: { note: "incoming" } } }));
+    const incoming = await Library.personalData();
+    await Library.restore(backup({ games: [target], marks: { [target.id]: { note: "local" } } }));
+    expect(await Library.mergePersonal(incoming, "preview")).toEqual({ count: 1, conflicts: 1 });
+    expect(JSON.parse(await Library.backup()).data.marks[target.id].note).toBe("local");
+    await Library.mergePersonal(incoming, "remote");
+    expect(JSON.parse(await Library.backup()).data.marks).toEqual({ [target.id]: { note: "incoming" } });
+  }
+});
+
 test("device merge preserves edits on both sides and propagates removal",async()=>{
   await Library.restore(backup(data));
   await Library.edit("rate",{id:"a",rating:8});
@@ -90,58 +103,22 @@ test("device merge preserves edits on both sides and propagates removal",async()
   await Library.mergePersonal(incoming,"remote");
   const result=JSON.parse(await Library.backup()).data;
   expect(result.marks.a).toEqual({rating:8,tags:["RPG"],note:"personal"});
-  expect((await Library.mergePersonal(incoming,"preview") as {count:number}).count).toBe(0);
+  expect((await Library.mergePersonal(incoming,"preview")).count).toBe(0);
 });
 
 const day = (m:number) => new Date(2026,m-1,4).getTime();
-const game:Game = {id:"a",name:"Apex",title:"Apex",played:true,sus:false,mark:{status:"finished",statusAt:day(3),rating:9},score:{genres:["Racing"]}};
-const history:History = {since:day(1),log:[2,3].map(m=>({at:day(m),changes:[{id:"a",name:"Apex",minutes:10*m,achievements:1,points:10,added:false}]}))};
-test("recaps count active games once and omit playtime and time-based rankings",()=>{
-  const year=recap(history,[game],2026,0);
-  expect(year.played).toBe(1);
-  expect(year.achievements).toBe(2);
-  expect(year.finished).toBe(1);
-  expect(year.favorite).toBe("Apex");
-  expect(recap(history,[game],2026,2).finished).toBe(0);
-  expect(recap(history,[game],2026,3).points).toBe(10);
-  expect(recap(history,[game],2025,0).played).toBe(0);
-  expect(recapRows(year).length).toBe(5);
-});
-
-test("playtime increases count as activity without breaking ties between personal ratings", () => {
-  const games = [game, { ...game, id:"b", title:"Berry" }];
-  const changes = games.map(({id, title}, i) => ({ id, name:title, minutes:i+1, achievements:0, points:0, added:false }));
-  const report = recap({ since:day(1), log:[{at:day(2), changes}] }, games, 2026, 2);
-  expect(report.played).toBe(2);
-  expect(report.favorite).toBe("Apex");
-});
-
-const older = { ...game, lastPlayed:"2025-10-12T08:15:00.1234567Z", acquired:"2024-04-13T04:00:00Z",
+const history = {since:day(1),log:[2,3].map(m=>({at:day(m),changes:[{id:"a",name:"Apex",minutes:10*m,achievements:1,points:10,added:false}]}))};
+const older = { id:"a", name:"Apex", lastPlayed:"2025-10-12T08:15:00.1234567Z", acquired:"2024-04-13T04:00:00Z",
   minutes:180, ach:{cur:3,gs:50,total:20,gsTotal:1000} };
-test("annual recaps before the first sync separate last played dates from acquisition dates", () => {
-  const games = [older, { ...older, id:"b", lastPlayed:"2024-10-01", acquired:"2025-02-05" },
-    { ...older, id:"c", owned:false }, { ...older, id:"d", lastPlayed:"invalid" }];
-  const year = recap(history, games, 2025, 0, true);
-  expect(year.played).toBe(1);
-  expect(year.added).toBe(1);
-  expect(year.finished).toBe(0);
-  expect(year.achievements).toBe(3);
-  expect(year.library?.byMonth[9]).toBe(1);
-  expect(recap(history, games, 2025, 0).played).toBe(2);
-  expect(recap(history, [older], 2025, 10).achievements).toBe(0);
-  const recent = { ...older, lastPlayed:"2026-02-13", acquired:"2026-02-13" };
-  const tracked = recap(history, [recent], 2026, 0);
-  expect([tracked.achievements, tracked.added]).toEqual([2, 0]);
-});
 
-test("a baseline allows library totals, a zero delta stays zero and missing counters stay unknown", () => {
-  const at = day(4);
-  const baseline = { since:at, log:[{at, changes:[]}] };
-  const recent = { ...older, lastPlayed:"2026-02-13" };
-  expect(recap(baseline, [recent], 2026, 0).achievements).toBe(3);
-  const unchanged = recap({ since:at, log:[...baseline.log, {at:at+1, changes:[]}] }, [recent], 2026, 0);
-  expect([unchanged.observed, unchanged.achievements]).toEqual([true, 0]);
-  const missing = recapRows(recap({}, [{ ...game, lastPlayed:older.lastPlayed }], 2025, 0));
+test("recap rows show the favorite but leave missing achievement counters unknown", async () => {
+  await Library.restore(backup({ games:[{...data.games[0],lastPlayed:older.lastPlayed}], activity:history,
+    marks:{a:{status:"finished",statusAt:day(3),rating:9}} }));
+  const snapshot = (await Library.observe())()!;
+  const annual = recapRows(snapshot.recap(recapBounds(2026, 0)));
+  expect(annual.length).toBe(5);
+  expect(annual[4][1]).toBe("Apex");
+  const missing = recapRows(snapshot.recap(recapBounds(2025, 0)));
   expect([missing[0][1], missing[3][1]]).toEqual(["1", "—"]);
 });
 
@@ -179,6 +156,29 @@ test("the full-year poster shows library totals when the selected year predates 
   expect(poster()).toContain("新增成就 1  ·  10 G");
   await app.press("id:report-history");
   expect(app.texts().join(" ")).toContain("+30 分钟");
+});
+
+test("history loads additional entries and changes independently and clears details on selection", async () => {
+  const change = history.log[0].changes[0];
+  const log = Array.from({length:9}, (_, i) => ({ at:day(i+1), changes:i === 8
+    ? Array.from({length:33}, (_, j) => ({ ...change, id:`m:${j}`, name:`Title ${j}` }))
+    : i === 0 ? [change] : [] }));
+  const app = await open("../App.tsx", { ...options, height:2500, storage:{testLibrary:JSON.stringify({
+    ...data, activity:{since:day(1),log},
+  })} });
+  await app.press("id:stats");
+  await app.press("id:report-history");
+  expect(app.shows("Title 0")).toBe(true);
+  expect(app.shows("Title 32")).toBe(false);
+  expect(app.shows("id:sync-entry-8")).toBe(false);
+  await app.press("id:sync-more-changes");
+  expect(app.shows("Title 32")).toBe(true);
+  await app.press("id:sync-entry-1");
+  expect(app.shows("Title 0")).toBe(false);
+  await app.press("id:sync-more");
+  await app.press("id:sync-entry-8");
+  expect(app.shows("Apex")).toBe(true);
+  expect(app.shows("id:sync-more")).toBe(false);
 });
 
 test("open the recap, changes and spending on a phone",async()=>{

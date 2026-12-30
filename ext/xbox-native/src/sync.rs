@@ -6,13 +6,22 @@ use std::{
 };
 
 use futures_channel::oneshot;
-use futures_util::future::{Either, select};
+use futures_util::future::{AbortHandle, AbortRegistration, Abortable, Either, select};
 use futures_util::lock::Mutex;
-use nsh_core::prelude::*;
+use nsh_core::{
+    element::{JsHost, JsIn, JsOwned, JsValue, PropError, TsTypes},
+    prelude::*,
+};
 use serde_json::{Value, json};
 
 use crate::{
-    achievements, auth, database::Store, library, localize, merge::Inventory, oauth, vault, xbox,
+    achievements, auth,
+    database::Store,
+    library, localize,
+    merge::Inventory,
+    oauth,
+    playlist::{TrailerRendition, captions},
+    vault, xbox,
 };
 
 #[derive(JsObject)]
@@ -36,6 +45,7 @@ pub struct SyncResult {
     gold: usize,
     history: usize,
     time_unavailable: bool,
+    extras_unavailable: bool,
     extras: usize,
     added: usize,
     hidden: usize,
@@ -62,6 +72,7 @@ pub(crate) fn live_ticket(xuid: &str) -> Option<String> {
 
 fn cancel_pending() -> u64 {
     localize::cancel();
+    crate::enrich::clear();
     global::<LiveTicket>().set(None);
     global::<Login>().with(|login| {
         login.pending.take();
@@ -174,7 +185,7 @@ async fn authorize(
     Ok(session)
 }
 
-async fn with_live_ticket<T>(
+pub(crate) async fn with_live_ticket<T>(
     load: impl AsyncFn(&str, &str) -> Result<T, String>,
 ) -> Result<T, String> {
     let xuid = library::read(|index| auth::text(&index.meta["account"]["xuid"]).map(str::to_owned))
@@ -196,6 +207,43 @@ async fn with_live_ticket<T>(
     check_login(generation)?;
     global::<LiveTicket>().set(Some((session.xuid, session.xbl.clone())));
     request(generation, load(&xuid, &session.xbl)).await
+}
+
+// Listen on the caller's own signal so closing a player or sheet cancels only its requests.
+pub struct AbortSignal(pub(crate) AbortRegistration);
+
+impl AbortSignal {
+    pub(crate) fn is_aborted(&self) -> bool {
+        self.0.handle().is_aborted()
+    }
+}
+
+impl JsValue for AbortSignal {
+    fn ts_type(_: &mut TsTypes) -> String {
+        "AbortSignal".into()
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        let (handle, registration) = AbortHandle::new_pair();
+        if bool::from_js(value.field("aborted")?.get())? {
+            handle.abort();
+        } else {
+            let host = value.host();
+            let event = JsOwned::new(host, host.new_string("abort")?);
+            let listener = JsOwned::new(host, host.new_function(Box::new(move || handle.abort()))?);
+            let options = JsOwned::new(host, host.new_object()?);
+            host.set_field(options.get().raw(), "once", host.new_bool(true))?;
+            value.invoke(
+                "addEventListener",
+                &[event.get(), listener.get(), options.get()],
+            )?;
+        }
+        Ok(Self(registration))
+    }
+
+    fn to_js<'a>(&self, _: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        Err(PropError("AbortSignal is input-only".into()))
+    }
 }
 
 /// Microsoft device sign-in and Store inventory sync.
@@ -224,18 +272,18 @@ impl Xbox {
         check_account(&snapshot, &session.xuid)?;
         check_catalog(&snapshot, &inventory)?;
         let account = json!({"xuid":session.xuid, "gamertag":session.gamertag});
-        let (patch, summary) = combine(
-            &snapshot,
-            account,
-            inventory,
-            nsh_core::time::unix_ms() as i64,
-        );
+        let next_sync_time = nsh_core::time::unix_ms() as i64;
+        let (patch, summary) = combine(&snapshot, account, inventory, next_sync_time);
         localize::cancel();
         let mut next = snapshot.clone();
         let Value::Object(fields) = patch else {
             return Err("backup.invalid".into());
         };
         next.as_object_mut().ok_or("backup.invalid")?.extend(fields);
+        if next["settings"]["hunter"]["xuid"] == "" {
+            next["settings"]["hunter"]["xuid"] = next["account"]["xuid"].clone();
+        }
+        crate::wishlist::archive_owned(&mut next, next_sync_time);
         library::commit(write, snapshot, next).await?;
         check_login(generation)?;
         global::<LiveTicket>().set(Some((session.xuid, session.xbl)));
@@ -278,10 +326,25 @@ impl Xbox {
         with_live_ticket(async |xuid, xbl| achievements::load(xuid, xbl, title, locale).await).await
     }
 
-    /// Resolve the English name only when the user opens a guide, including for secrets.
-    pub async fn achievement_guide_name(scid: String, id: String) -> Result<String, String> {
-        with_live_ticket(async |xuid, xbl| achievements::guide_name(xuid, xbl, &scid, &id).await)
+    /// Resolve a public guide without returning a secret's English name to the list.
+    pub async fn achievement_guide(
+        game: String,
+        item: achievements::Achievement,
+        lang: String,
+        signal: AbortSignal,
+    ) -> String {
+        achievements::guide(&game, item, &lang, signal.0).await
+    }
+
+    /// Load the preferred caption track or the nearest usable language.
+    pub async fn trailer_captions(
+        tracks: Vec<TrailerRendition>,
+        selected: String,
+        signal: AbortSignal,
+    ) -> captions::TrailerCaptions {
+        Abortable::new(captions::load(tracks, &selected), signal.0)
             .await
+            .unwrap_or_default()
     }
 
     /// Public Store details for the selected game. No account ticket is sent.
@@ -347,11 +410,14 @@ fn merge_marks(target: &mut Value, source: Value) {
     }
 }
 
-fn move_personal_data(snapshot: &Value, patch: &mut Value, from: &str, to: &str) {
+pub(crate) fn move_personal_data(snapshot: &Value, patch: &mut Value, from: &str, to: &str) {
     for key in ["marks", "stamps", "overrides", "mc", "hltb", "hidden"] {
         // The cache belongs to the chosen Metacritic match, even when it is still empty.
         let move_match = key == "mc" && snapshot["overrides"].get(from).is_some();
-        if snapshot[key].get(from).is_none() && !(move_match && snapshot[key].get(to).is_some()) {
+        let deletion = key == "marks" && snapshot["stamps"].get(from).is_some();
+        if snapshot[key].get(from).is_none()
+            && !((move_match || deletion) && snapshot[key].get(to).is_some())
+        {
             continue;
         }
         if patch.get(key).is_none() {
@@ -362,6 +428,35 @@ fn move_personal_data(snapshot: &Value, patch: &mut Value, from: &str, to: &str)
         };
         if move_match {
             entries.remove(to);
+        }
+        if key == "marks" {
+            let mut source = entries.remove(from).unwrap_or_else(|| json!({}));
+            let mut target = entries.remove(to).unwrap_or_else(|| json!({}));
+            // A stamped empty group is a deletion, not a missing edit.
+            for (group, fields) in crate::personal::GROUPS {
+                let incoming = snapshot["stamps"][from][*group]
+                    .as_u64()
+                    .unwrap_or_default();
+                let local = snapshot["stamps"][to][*group].as_u64().unwrap_or_default();
+                if *group == "note" && target["note"].is_string() && source["note"].is_string() {
+                    continue;
+                }
+                let older = if local > incoming {
+                    &mut source
+                } else if incoming > 0 {
+                    &mut target
+                } else {
+                    continue;
+                };
+                if let Some(mark) = older.as_object_mut() {
+                    mark.retain(|key, _| !fields.contains(&key.as_str()));
+                }
+            }
+            merge_marks(&mut target, source);
+            if target.as_object().is_some_and(|mark| !mark.is_empty()) {
+                entries.insert(to.to_owned(), target);
+            }
+            continue;
         }
         let Some(source) = entries.remove(from) else {
             continue;
@@ -375,10 +470,13 @@ fn move_personal_data(snapshot: &Value, patch: &mut Value, from: &str, to: &str)
         };
         // The source is the active game. Its edits take precedence over an inactive ID.
         match key {
-            "marks" => merge_marks(target, source),
             "stamps" => {
                 if let (Some(old), Value::Object(incoming)) = (target.as_object_mut(), source) {
-                    old.extend(incoming);
+                    for (key, value) in incoming {
+                        if old.get(&key).and_then(Value::as_u64) < value.as_u64() {
+                            old.insert(key, value);
+                        }
+                    }
                 }
             }
             "overrides" => *target = source,
@@ -392,31 +490,78 @@ fn move_personal_data(snapshot: &Value, patch: &mut Value, from: &str, to: &str)
             _ => {}
         }
     }
-    if snapshot["home"]["challenge"]["base"].is_array() {
-        if patch.get("home").is_none() {
-            patch["home"] = snapshot["home"].clone();
+}
+
+pub(crate) fn remap_history(data: &mut Value, moved: &HashMap<&str, &str>) {
+    if moved.is_empty() {
+        return;
+    }
+    let remap = |id: &mut Value| {
+        if let Some(to) = id.as_str().and_then(|id| moved.get(id)) {
+            *id = json!(to);
         }
-        for id in patch["home"]["challenge"]["base"].as_array_mut().unwrap() {
-            if id == from {
-                *id = json!(to);
+    };
+    if let Some(series) = data.pointer_mut("/settings/series") {
+        crate::series::remap(series, moved);
+    }
+    for path in ["/home/challenge/base", "/settings/passBudget/confirmed"] {
+        let Some(ids) = data.pointer_mut(path).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        ids.retain_mut(|id| {
+            remap(id);
+            seen.insert(id.clone())
+        });
+    }
+    if data["activity"]["log"].is_array() {
+        for log in data["activity"]["log"].as_array_mut().unwrap() {
+            for change in log["changes"].as_array_mut().into_iter().flatten() {
+                remap(&mut change["id"]);
             }
         }
     }
 }
 
+fn extra_key(extra: &Value) -> Option<(&str, &str)> {
+    Some((
+        extra["productId"].as_str()?,
+        extra["parentProductId"].as_str()?,
+    ))
+}
+
 fn combine(
     snapshot: &Value,
     account: Value,
-    inventory: Inventory,
+    mut inventory: Inventory,
     now: i64,
 ) -> (Value, SyncResult) {
+    if inventory.extras_unavailable {
+        let known: HashMap<_, _> = snapshot["extras"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|extra| Some((extra_key(extra)?, extra["igdbId"].as_u64()?)))
+            .collect();
+        for extra in &mut inventory.extras {
+            if extra["igdbId"].is_null()
+                && let Some(id) = extra_key(extra).and_then(|key| known.get(&key))
+            {
+                extra["igdbId"] = json!(id);
+            }
+        }
+    }
+    crate::merge::filter_consumables(&mut inventory);
     let Inventory {
         mut games,
         mut orders,
         extras,
         time_unavailable,
+        extras_unavailable,
+        mut editions,
         ..
     } = inventory;
+    crate::enrich::retain(snapshot, &mut games);
     let previous = snapshot["games"]
         .as_array()
         .map(Vec::as_slice)
@@ -433,57 +578,81 @@ fn combine(
     }
     let mut added = 0;
     let mut changes = Vec::new();
-    let mut moved = HashMap::new();
     let before_hidden = games.len();
-    let old: HashMap<_, _> = previous
-        .iter()
+    let old: HashMap<_, _> = crate::merge::library_games(snapshot)
         .filter_map(|game| Some((game["id"].as_str()?, game)))
         .collect();
-    // A played title can gain or lose a Store license. Only match a unique Xbox title ID.
     let current: HashSet<_> = games
         .iter()
-        .filter_map(|game| game["id"].as_str().map(str::to_owned))
+        .filter_map(|game| game["id"].as_str())
         .collect();
-    let mut by_title = HashMap::new();
-    let hidden = snapshot["hidden"].as_object().into_iter().flatten();
-    for game in previous
+    let identities = old.values().copied().chain(games.iter());
+    editions.include_editions(identities.clone());
+    let mut moved: HashMap<_, _> = editions.moves(&current).collect();
+    let prior = |id: &str| {
+        old.get(id)
+            .copied()
+            .or_else(|| snapshot["hidden"].get(id).map(|entry| &entry["game"]))
+    };
+    // A product may also be known by a history ID, but only one previous game can win.
+    let mut by_target: HashMap<_, _> = moved
         .iter()
-        .chain(hidden.clone().map(|(_, entry)| &entry["game"]))
-    {
-        if game["source"] == "xbox"
-            && let Some(title) = game["titleId"].as_str()
-            && let Some(id) = game["id"].as_str()
-        {
-            by_title
-                .entry(title)
-                .and_modify(|value| *value = None)
-                .or_insert(Some((id, game)));
+        .filter_map(|(&from, &to)| Some((to, prior(from)?)))
+        .collect();
+    let titles = crate::merge::ProductLinks::titles(identities);
+    let mut selected = crate::merge::ProductLinks::default();
+    // A manual Store selection may later arrive as an owned product or just a
+    // history title. Only an exact product match may carry its personal data.
+    let manual_products: HashMap<_, _> = old
+        .iter()
+        .filter(|(_, game)| game["source"] == "manual")
+        .filter_map(|(&id, game)| Some((game["productId"].as_str()?, id)))
+        .collect();
+    if !manual_products.is_empty() {
+        for game in &games {
+            if let Some(from) = game["productId"]
+                .as_str()
+                .and_then(|id| manual_products.get(id))
+                && let Some(to) = game["id"].as_str()
+                && *from != to
+            {
+                selected.link(from, to);
+            }
         }
     }
-    for (id, entry) in hidden {
-        if entry["game"].is_null()
-            && let Some(title) = id.strip_prefix("t:")
+    for (from, to) in selected.moves(&current).chain(titles.moves(&current)) {
+        if !moved.contains_key(from)
+            && !by_target.contains_key(to)
+            && !old.contains_key(to)
+            && let Some(previous) = prior(from)
         {
-            by_title.entry(title).or_insert(Some((id, &Value::Null)));
+            by_target.insert(to, previous);
+            moved.insert(from, to);
         }
     }
+    moved.retain(|from, to| !by_target.contains_key(*to) || prior(from).is_some());
+    for (from, to) in &moved {
+        move_personal_data(snapshot, &mut patch, from, to);
+    }
+    let manual = previous
+        .iter()
+        .filter(|game| {
+            game["source"] == "manual"
+                && game["id"]
+                    .as_str()
+                    .is_some_and(|id| !current.contains(id) && !moved.contains_key(id))
+        })
+        .collect::<Vec<_>>();
     games.retain_mut(|game| {
         let id = game["id"].as_str().unwrap();
-        let previous = old
-            .get(id)
-            .copied()
-            .or_else(|| snapshot["hidden"][id].get("game").filter(|g| g.is_object()))
-            .or_else(|| {
-                let (from, prior) = by_title.get(game["titleId"].as_str()?).copied().flatten()?;
-                if current.contains(from) || from.starts_with("t:") == id.starts_with("t:") {
-                    return None;
-                }
-                move_personal_data(snapshot, &mut patch, from, id);
-                moved.insert(from, id.to_owned());
-                Some(prior)
-            });
+        let previous = old.get(id).copied().or_else(|| by_target.get(id).copied());
         let hidden = patch["hidden"].get_mut(id);
         if let Some(previous) = previous {
+            let same_page = previous["id"] == id
+                || id.starts_with("t:")
+                || previous["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("t:"));
             if game["productId"].is_null()
                 && id.starts_with("t:")
                 && previous["id"] == id
@@ -491,8 +660,16 @@ fn combine(
             {
                 game["productId"] = previous["productId"].clone();
             }
-            if let Some(localized) = previous.get("localized") {
+            if same_page && let Some(localized) = previous.get("localized") {
                 game["localized"] = localized.clone();
+            }
+            if previous["source"] == "manual" && game["productId"] == previous["productId"] {
+                if game["img"].is_null() && previous["img"].is_string() {
+                    game["img"] = previous["img"].clone();
+                }
+                if game["devices"].as_array().is_none_or(Vec::is_empty) {
+                    game["devices"] = previous["devices"].clone();
+                }
             }
             crate::merge::copy_metadata(game, previous);
             if time_unavailable
@@ -503,6 +680,7 @@ fn combine(
             }
         }
         if let Some(entry) = hidden.and_then(Value::as_object_mut) {
+            entry.insert("name".into(), game["name"].clone());
             entry.insert("game".into(), game.take());
             return false;
         }
@@ -526,31 +704,28 @@ fn combine(
         gold,
         history: games.len() - owned - gold,
         time_unavailable,
+        extras_unavailable,
         extras: extras.len(),
         added,
         hidden: before_hidden - games.len(),
     };
-    games.extend(
-        previous
-            .iter()
-            .filter(|game| game["source"] == "manual")
-            .cloned(),
-    );
+    games.extend(manual.into_iter().cloned());
     patch["games"] = Value::Array(games);
     crate::exchange::retain_prices(&snapshot["orders"], &mut orders);
     patch["orders"] = Value::Array(orders);
     patch["extras"] = Value::Array(extras);
     patch["sync"]["libAt"] = json!(now);
     patch["activity"] = crate::activity::record(snapshot, now, changes);
-    if !moved.is_empty() {
-        for log in patch["activity"]["log"].as_array_mut().unwrap() {
-            for change in log["changes"].as_array_mut().unwrap() {
-                if let Some(id) = change["id"].as_str().and_then(|id| moved.get(id)) {
-                    change["id"] = json!(id);
-                }
-            }
-        }
+    if !moved.is_empty() && snapshot["home"]["challenge"]["base"].is_array() {
+        patch["home"] = snapshot["home"].clone();
     }
+    if !moved.is_empty()
+        && (snapshot["settings"]["series"].is_array()
+            || snapshot["settings"]["passBudget"]["confirmed"].is_array())
+    {
+        patch["settings"] = snapshot["settings"].clone();
+    }
+    remap_history(&mut patch, &moved);
     (patch, summary)
 }
 

@@ -29,6 +29,7 @@ fn keeps_manual_games_user_edits_and_hidden_products_but_drops_play_data() {
             gold: 1,
             history: 0,
             time_unavailable: false,
+            extras_unavailable: false,
             extras: 1,
             added: 1,
             hidden: 1
@@ -42,6 +43,142 @@ fn keeps_manual_games_user_edits_and_hidden_products_but_drops_play_data() {
     assert_eq!(patch["hidden"]["p:P3"]["game"]["owned"], true);
     assert!(patch["hidden"]["p:OLD"]["game"].is_null());
     assert_eq!(patch["sync"], json!({"fetchAt":8,"libAt":50}));
+}
+
+#[test]
+fn sync_replaces_manual_store_selections_only_for_the_same_product() {
+    let snapshot = json!({"games":[
+        {"id":"p:A","source":"manual","productId":"A","name":"Game"},
+        {"id":"m:game","source":"manual","productId":"B","name":"Game","devices":["PC"],"img":"cover"},
+        {"id":"p:C","source":"manual","productId":"C","name":"Game"}
+    ],"marks":{"m:game":{"note":"keep"}}});
+    let inventory = Inventory {
+        games: vec![
+            json!({"id":"p:A","source":"xbox","productId":"A","owned":true,"name":"Game"}),
+            json!({"id":"t:7","source":"xbox","productId":"B","owned":false,"name":"Game"}),
+        ],
+        ..Default::default()
+    };
+    let (patch, summary) = combine(&snapshot, json!({}), inventory, 50);
+    assert_eq!(summary.owned, 1);
+    assert_eq!(summary.history, 1);
+    assert_eq!(patch["games"].as_array().unwrap().len(), 3);
+    assert_eq!(patch["games"][0]["owned"], true);
+    assert_eq!(patch["games"][1]["devices"], json!(["PC"]));
+    assert_eq!(patch["games"][1]["img"], "cover");
+    assert_eq!(patch["games"][2]["id"], "p:C");
+    assert_eq!(patch["marks"]["t:7"]["note"], "keep");
+}
+
+#[test]
+fn edition_round_trip_keeps_personal_data_and_activity_even_when_hidden() {
+    let base = json!({"id":"p:B","source":"xbox","name":"Standard","productId":"B","owned":true,"minutes":100});
+    let edition = json!({"id":"p:E","source":"xbox","name":"Deluxe","productId":"E","owned":true,"baseProductIds":["B"],"minutes":120});
+    let mut data = crate::model::open(json!({
+        "games":[base],"sync":{"libAt":1},
+        "marks":{"p:B":{"rating":9,"note":"saved","tags":["rpg"]},"p:E":{"later":3}},
+        "stamps":{"p:B":{"rating":6,"later":5},"p:E":{"rating":2,"later":4}},
+        "overrides":{"p:B":"chosen"},"mc":{"p:B":{"slug":"chosen"}},
+        "hltb":{"p:B":{"manual":true,"main":12}},
+        "home":{"challenge":{"month":"2026-12","base":["p:B","p:E"]}},
+        "activity":{"since":1,"log":[{"at":2,"changes":[{"id":"p:B","name":"Standard","added":false,"minutes":10,"achievements":0,"points":0}]}]}
+    })).unwrap();
+    let sync = |data: &mut Value, game, now| {
+        let inventory = Inventory {
+            games: vec![game],
+            ..Default::default()
+        };
+        let (mut patch, result) = combine(data, json!({}), inventory, now);
+        data.as_object_mut()
+            .unwrap()
+            .append(patch.as_object_mut().unwrap());
+        assert_eq!(result.added, 0);
+        result.hidden
+    };
+    assert_eq!(sync(&mut data, edition, 10), 0);
+    assert_eq!(
+        data["marks"],
+        json!({"p:E":{"rating":9,"note":"saved","tags":["rpg"]}})
+    );
+    assert_eq!(data["stamps"], json!({"p:E":{"rating":6,"later":5}}));
+    assert_eq!(data["home"]["challenge"]["base"], json!(["p:E"]));
+    assert_eq!(data["activity"]["log"][0]["changes"][0]["id"], "p:E");
+    assert_eq!(data["activity"]["log"][1]["changes"][0]["minutes"], 20);
+    assert_eq!(data["activity"]["log"][1]["changes"][0]["added"], false);
+    crate::edits::edit(&mut data, "hide", &json!({"id":"p:E"}), 11).unwrap();
+    assert_eq!(sync(&mut data, base, 12), 1);
+    assert_eq!(data["hidden"]["p:B"]["game"]["name"], "Standard");
+    assert!(data["hidden"].get("p:E").is_none());
+    crate::edits::edit(&mut data, "unhide", &json!({"id":"p:B"}), 13).unwrap();
+    assert_eq!(data["games"][0]["id"], "p:B");
+    assert_eq!(data["marks"]["p:B"]["note"], "saved");
+    assert_eq!(data["stamps"]["p:B"]["later"], 5);
+    assert_eq!(data["overrides"]["p:B"], "chosen");
+    assert_eq!(data["mc"]["p:B"]["slug"], "chosen");
+    assert_eq!(data["hltb"]["p:B"]["main"], 12);
+    assert_eq!(data["activity"]["log"][1]["changes"][0]["id"], "p:B");
+    assert!(crate::backup::parse(&crate::backup::create(&data)).is_ok());
+}
+
+#[test]
+fn ambiguous_editions_retained_products_and_packs_do_not_redirect_edits() {
+    let base = json!({"id":"p:B","source":"xbox","productId":"B","name":"Game","titleId":"7"});
+    let edition = json!({"id":"p:E","source":"xbox","productId":"E","name":"Game","titleId":"7","baseProductIds":["B"]});
+    let mut other = edition.clone();
+    other["id"] = json!("p:F");
+    other["productId"] = json!("F");
+    let mut pack = edition.clone();
+    pack["baseProductIds"] = json!(["B", "C"]);
+    let snapshot = json!({"games":[base],"marks":{"p:B":{"note":"separate"}}});
+    for games in [
+        vec![edition.clone(), other],
+        vec![edition, base],
+        vec![pack],
+    ] {
+        let (patch, _) = combine(
+            &snapshot,
+            json!({}),
+            Inventory {
+                games,
+                ..Default::default()
+            },
+            1,
+        );
+        assert!(patch.get("marks").is_none());
+    }
+}
+
+#[test]
+fn igdb_outage_preserves_only_matching_current_extras_before_filtering_consumables() {
+    let snapshot = json!({"extras":[
+        {"productId":"A","parentProductId":"G","igdbId":11},
+        {"productId":"B","parentProductId":"G","igdbId":22},
+        {"productId":"C","parentProductId":"G","igdbId":33},
+        {"productId":"D","parentProductId":"G","igdbId":44}
+    ]});
+    for extras_unavailable in [false, true] {
+        let inventory = Inventory {
+            extras_unavailable,
+            extras: vec![
+                json!({"productId":"A","parentProductId":"G","consumable":true,"name":"New"}),
+                json!({"productId":"B","parentProductId":"H","consumable":true}),
+                json!({"productId":"C","parentProductId":"G","consumable":false,"igdbId":55}),
+                json!({"productId":"E","parentProductId":"G","consumable":true}),
+            ],
+            ..Default::default()
+        };
+        let (patch, result) = combine(&snapshot, json!({}), inventory, 1);
+        assert_eq!(result.extras_unavailable, extras_unavailable);
+        let mut expected = vec![json!({"productId":"C","parentProductId":"G","igdbId":55})];
+        if extras_unavailable {
+            expected.insert(
+                0,
+                json!({"productId":"A","parentProductId":"G","name":"New","igdbId":11}),
+            );
+        }
+        assert_eq!(result.extras, expected.len());
+        assert_eq!(patch["extras"], Value::Array(expected));
+    }
 }
 
 #[test]
@@ -76,6 +213,7 @@ fn a_store_license_change_keeps_edits_hidden_games_and_the_monthly_baseline() {
         "hidden":{"p:B":{"game":{"id":"p:B","source":"xbox","titleId":"22","name":"Hidden"}}},
         "marks":{"t:21":{"note":"Keep this","rating":9},"p:B":{"later":1}},
         "stamps":{"t:21":{"rating":33}},
+        "settings":{"markets":["JP"],"passBudget":{"renewals":[],"confirmed":["t:21","p:A","p:B"]}},
         "activity":{"since":1,"log":[{"at":2,"changes":[{"id":"t:21","name":"Pass game","minutes":40,"achievements":1,"points":5,"added":false}]}]},
         "hltb":{"t:21":{"manual":true,"main":7}},
         "overrides":{"t:21":"game"}, "mc":{"t:21":{"status":"ok","user":9}},
@@ -100,6 +238,11 @@ fn a_store_license_change_keeps_edits_hidden_games_and_the_monthly_baseline() {
     assert_eq!(snapshot["games"][0]["minutes"], 180);
     assert_eq!(snapshot["activity"]["log"][0]["changes"][0]["id"], "p:A");
     assert_eq!(snapshot["stamps"]["p:A"]["rating"], 33);
+    assert_eq!(
+        snapshot["settings"]["passBudget"]["confirmed"],
+        json!(["p:A", "t:22"])
+    );
+    assert_eq!(snapshot["settings"]["markets"], json!(["JP"]));
     assert_eq!(
         snapshot["marks"]["p:A"],
         json!({"note":"Keep this","rating":9})

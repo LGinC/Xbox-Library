@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import chinese from "../locales/zh-CN.json";
 
 import { auth, deviceCode } from "./fixtures/xbox";
 
@@ -24,7 +25,7 @@ for (const platform of ["ios", "android"] as const) {
     visible("open-microsoft");
     await app.press("id:close");
     expect(app.storage()["xbox.xbl"]).toBe(undefined);
-    await app.press("查询 Metacritic 评分和 HowLongToBeat 时长");
+    await app.press(chinese.source);
     await app.type("id:titles", "Hades");
     await app.press("id:submit");
     await app.waitFor("id:game-m:hades");

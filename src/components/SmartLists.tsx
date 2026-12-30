@@ -1,9 +1,10 @@
 import { computed, List, Scroll, signal, Text, View } from "nsh";
 import { t, type TranslationKey } from "nsh/i18n";
 import { genreName } from "../core/i18n.js";
-import { activeFilters, filters, games, index, query, state } from "../core/state";
+import { activeFilters, filters, index, query, state } from "../core/state";
 import { deviceName } from "../services/labels";
-import { close, preference, unhide } from "../store";
+import { close } from "../store";
+import { preference, unhide } from "../core/edits";
 import { Action, Caption, Choice, compact, Field } from "../ui/controls";
 
 export const statusOptions = () => ({
@@ -47,7 +48,7 @@ export function FilterChips() {
 type Filters = Record<string, string | boolean>;
 export function SmartLists(p: { draft: Filters; change: (f: Filters) => void; invalid: boolean }) {
   const name = signal("");
-  const tags = computed(() => [...new Set(games().flatMap(g => g.mark?.tags ?? []))].sort());
+  const tags = computed(() => index().tags());
   const saved = () => state().lists;
   const keys = () => Object.keys(saved());
   const choices = (key: keyof typeof labels) => ({
@@ -88,7 +89,7 @@ export function SmartLists(p: { draft: Filters; change: (f: Filters) => void; in
 
 export function HiddenGames() {
   const open = signal(false);
-  const hidden = computed(() => open() ? index().hiddenGames() as { id: string; name: string }[] : []);
+  const hidden = computed(() => open() ? index().hiddenGames() : []);
   return <View class="gap-2">
     <Action id="hidden-list" label={t("lists.hidden") + " · " + state().hiddenCount} active={open()} tap={() => open.set(!open())} />
     {open() && <List viewport="parent" each={hidden()} estimatedItemSize={48}>

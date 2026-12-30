@@ -1,9 +1,12 @@
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::backup::safe_key;
+use crate::{
+    backup::safe_key,
+    merge::{ProductLinks, library_games},
+};
 
-const GROUPS: &[(&str, &[&str])] = &[
+pub(crate) const GROUPS: &[(&str, &[&str])] = &[
     ("play", &["status", "statusAt", "played", "unplayed"]),
     ("rating", &["rating"]),
     ("later", &["later"]),
@@ -45,8 +48,27 @@ pub(crate) fn export(data: &Value) -> String {
             }
         }
     }
-    json!({"format":"xbox-personal-1","account":data["account"]["xuid"],"entries":entries})
-        .to_string()
+    let mut editions = ProductLinks::default();
+    editions.include_editions(library_games(data));
+    let titles = ProductLinks::titles(library_games(data));
+    let mut file = json!({"format":"xbox-personal-1","account":data["account"]["xuid"]});
+    for (edition, base) in editions.unique() {
+        if entries.get(edition).is_some() && entries.get(base).is_none() {
+            file["aliases"][edition] = json!(base);
+        }
+    }
+    for (title, product) in titles.unique() {
+        if entries.get(product).is_some() && entries.get(title).is_none() {
+            file["aliases"][title] = json!(product);
+        }
+    }
+    file["entries"] = entries;
+    for key in ["wishlist", "wishLists", "wishStamps"] {
+        if data[key].as_object().is_some_and(|obj| !obj.is_empty()) {
+            file[key] = data[key].clone();
+        }
+    }
+    file.to_string()
 }
 
 fn valid(k: &str, v: &Value) -> bool {
@@ -64,7 +86,7 @@ fn valid(k: &str, v: &Value) -> bool {
 
 pub(crate) fn merge(data: &mut Value, text: &str, choice: &str, now: i64) -> Result<Value, String> {
     let invalid = "backup.invalid";
-    let incoming: Value = serde_json::from_str(text).map_err(|_| invalid)?;
+    let mut incoming: Value = serde_json::from_str(text).map_err(|_| invalid)?;
     if incoming["format"] != "xbox-personal-1" || !matches!(choice, "preview" | "local" | "remote")
     {
         return Err(invalid.into());
@@ -72,12 +94,52 @@ pub(crate) fn merge(data: &mut Value, text: &str, choice: &str, now: i64) -> Res
     if incoming["account"] != data["account"]["xuid"] {
         return Err("devices.mismatch".into());
     }
+    crate::wish_sync::validate(&mut incoming, now)?;
+    let entries = incoming["entries"].as_object().ok_or(invalid)?;
+    let mut editions = ProductLinks::default();
+    editions.include_editions(library_games(data));
+    let mut titles = ProductLinks::titles(library_games(data));
+    if let Some(aliases) = incoming.get("aliases") {
+        let product = |id: &str| id.strip_prefix("p:").is_some_and(|s| !s.trim().is_empty());
+        for (edition, base) in aliases.as_object().ok_or(invalid)? {
+            let base = base.as_str().ok_or(invalid)?;
+            if !product(base) || edition == base {
+                return Err(invalid.into());
+            }
+            if product(edition) && entries.contains_key(edition) {
+                editions.link(edition, base);
+            } else if edition
+                .strip_prefix("t:")
+                .is_some_and(|id| !id.trim().is_empty())
+                && entries.contains_key(base)
+            {
+                titles.link(edition, base);
+            } else {
+                return Err(invalid.into());
+            }
+        }
+    }
+    let current = library_games(data)
+        .filter(|game| game["source"] == "xbox")
+        .filter_map(|game| game["id"].as_str())
+        .collect();
+    // Two explicit entries are independent. Never merge them in JSON iteration order.
+    let eligible =
+        |(from, to): &(&str, &str)| entries.contains_key(*from) && !entries.contains_key(*to);
+    let mut moved: HashMap<_, _> = editions.moves(&current).filter(eligible).collect();
+    let products: HashSet<_> = moved.values().copied().collect();
+    for (from, to) in titles.moves(&current).filter(eligible) {
+        if !products.contains(to) {
+            moved.entry(from).or_insert(to);
+        }
+    }
     let mut count = 0;
     let mut conflicts = 0;
-    for (id, groups) in incoming["entries"].as_object().ok_or(invalid)? {
+    for (id, groups) in entries {
         if !safe_key(id) {
             return Err(invalid.into());
         }
+        let id = moved.get(id.as_str()).copied().unwrap_or(id);
         for (name, item) in groups.as_object().ok_or(invalid)? {
             let (_, keys) = GROUPS.iter().find(|(n, _)| n == name).ok_or(invalid)?;
             let at = item["at"]
@@ -100,7 +162,7 @@ pub(crate) fn merge(data: &mut Value, text: &str, choice: &str, now: i64) -> Res
                 continue;
             }
             if local == item["values"] {
-                if at > old {
+                if at > old && choice != "preview" {
                     data["stamps"][id][name] = json!(at);
                 }
                 continue;
@@ -128,7 +190,13 @@ pub(crate) fn merge(data: &mut Value, text: &str, choice: &str, now: i64) -> Res
             data["stamps"][id][name] = json!(if conflict { now.max(at + 1) } else { at });
         }
     }
-    Ok(json!({"count":count,"conflicts":conflicts}))
+    let (changes, clashes) = if choice == "preview" {
+        let mut preview = json!({"wishlist":data["wishlist"],"wishLists":data["wishLists"],"wishStamps":data["wishStamps"]});
+        crate::wish_sync::merge(&mut preview, &incoming, choice, now)?
+    } else {
+        crate::wish_sync::merge(data, &incoming, choice, now)?
+    };
+    Ok(json!({"count":count + changes,"conflicts":conflicts + clashes}))
 }
 
 pub(crate) fn switch(mut active: Value, id: &str, now: i64) -> Result<Value, String> {
@@ -141,12 +209,28 @@ pub(crate) fn switch(mut active: Value, id: &str, now: i64) -> Result<Value, Str
         saved.remove(id).ok_or("backup.invalid")?
     };
     if active["account"]["xuid"].is_string()
-        || ["games", "marks", "hidden", "lists", "orders", "activity"]
+        || ["passBudget", "series", "hunter"]
             .iter()
-            .any(|k| {
-                active[*k].as_array().is_some_and(|v| !v.is_empty())
-                    || active[*k].as_object().is_some_and(|v| !v.is_empty())
-            })
+            .any(|key| !active["settings"][*key].is_null())
+        || active["settings"]["markets"]
+            .as_array()
+            .is_some_and(|list| list.len() > 1 || list.first().is_some_and(|market| market != "US"))
+        || [
+            "games",
+            "marks",
+            "hidden",
+            "lists",
+            "orders",
+            "activity",
+            "wishlist",
+            "wishLists",
+            "wishStamps",
+        ]
+        .iter()
+        .any(|k| {
+            active[*k].as_array().is_some_and(|v| !v.is_empty())
+                || active[*k].as_object().is_some_and(|v| !v.is_empty())
+        })
     {
         let key = active["account"]["xuid"]
             .as_str()
@@ -176,6 +260,86 @@ mod tests {
         assert_eq!(a["_profiles"]["2"]["account"]["xuid"], "2");
         assert!(a["_profiles"]["2"].get("_profiles").is_none());
     }
+    #[test]
+    fn device_preview_and_merge_resolve_editions_both_ways_including_deletions() {
+        let mut base = open(json!({
+            "games":[{"id":"p:B","name":"Base","source":"xbox","productId":"B"}],
+            "marks":{"p:B":{"note":"local","rating":8}},"stamps":{"p:B":{"rating":2}}
+        }))
+        .unwrap();
+        let mut edition = open(json!({
+            "games":[],"hidden":{"p:E":{"game":{"id":"p:E","name":"Deluxe","source":"xbox","productId":"E","baseProductIds":["B"]}}},
+            "marks":{"p:E":{"note":"remote"}},"stamps":{"p:E":{"rating":3,"note":3}}
+        })).unwrap();
+        let file = export(&edition);
+        let before = base.clone();
+        let preview = merge(&mut base, &file, "preview", 10).unwrap();
+        assert_eq!(preview, json!({"count":2,"conflicts":1}));
+        assert_eq!(base, before);
+        assert_eq!(merge(&mut base, &file, "remote", 10).unwrap(), preview);
+        assert_eq!(base["marks"], json!({"p:B":{"note":"remote"}}));
+        assert_eq!(base["stamps"]["p:B"]["rating"], 3);
+        base["marks"]["p:B"]["tags"] = json!(["rpg"]);
+        let legacy = export(&base);
+        assert!(!legacy.contains("aliases"));
+        assert_eq!(
+            merge(&mut edition, &legacy, "preview", 11).unwrap()["count"],
+            1
+        );
+        merge(&mut edition, &legacy, "remote", 11).unwrap();
+        assert_eq!(
+            edition["marks"],
+            json!({"p:E":{"note":"remote","tags":["rpg"]}})
+        );
+    }
+
+    #[test]
+    fn shares_unique_title_links_but_not_between_different_products_with_the_same_title() {
+        let mut history = open(json!({
+            "games":[{"id":"t:42","name":"Game","source":"xbox","titleId":"42"}],
+            "marks":{"t:42":{"rating":7}}
+        }))
+        .unwrap();
+        let mut product = open(json!({
+            "games":[{"id":"p:A","name":"Game","source":"xbox","titleId":"42","productId":"A"}],
+            "marks":{"p:A":{"note":"local"}}
+        }))
+        .unwrap();
+        merge(&mut product, &export(&history), "remote", 10).unwrap();
+        assert_eq!(product["marks"], json!({"p:A":{"rating":7,"note":"local"}}));
+        let file = export(&product);
+        merge(&mut history, &file, "remote", 11).unwrap();
+        assert_eq!(
+            history["marks"],
+            json!({"t:42":{"rating":7,"note":"local"}})
+        );
+        let mut other = open(json!({
+            "games":[{"id":"p:B","name":"Game","source":"xbox","titleId":"42","productId":"B"}]
+        }))
+        .unwrap();
+        merge(&mut other, &file, "remote", 12).unwrap();
+        assert!(other["marks"].get("p:B").is_none());
+        assert_eq!(other["marks"]["p:A"]["rating"], 7);
+    }
+
+    #[test]
+    fn aliases_cannot_target_manual_games_or_collapse_ambiguous_editions() {
+        let mut data = open(json!({"games":[
+            {"id":"p:B","name":"Base","source":"xbox","productId":"B"}
+        ]}))
+        .unwrap();
+        let mut file = json!({"format":"xbox-personal-1","account":null,
+            "aliases":{"p:E":"p:B","p:F":"p:B"},
+            "entries":{"p:E":{"note":{"at":1,"values":{"note":"E"}}},"p:F":{"note":{"at":1,"values":{"note":"F"}}}}});
+        merge(&mut data, &file.to_string(), "remote", 2).unwrap();
+        assert_eq!(
+            data["marks"],
+            json!({"p:E":{"note":"E"},"p:F":{"note":"F"}})
+        );
+        file["aliases"]["p:E"] = json!("m:local");
+        assert!(merge(&mut data, &file.to_string(), "preview", 3).is_err());
+    }
+
     #[test]
     fn merges_fields_including_deletions_and_rejects_bad_input() {
         let mut a = open(

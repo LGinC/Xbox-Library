@@ -2,10 +2,10 @@ import { beforeEach, expect, test } from "nsh/test";
 import { Storage } from "nsh";
 import { availableLocales, t } from "nsh/i18n";
 import { Library } from "xbox-native";
-import { subscribe, state, positions, index, games, query } from "../src/core/state";
+import { subscribe, state, positions, index, games, query, results, stats } from "../src/core/state";
 import { csvLabels } from "../src/services/labels";
 import type { Summary } from "../src/services/report";
-import { edit, preference } from "../src/store";
+import { edit, preference } from "../src/core/edits";
 import { settingsDraft } from "../src/pages/Panels";
 
 beforeEach(async () => { await Storage.setItem("test.redb", "memory"); });
@@ -91,6 +91,7 @@ test("single-game edits preserve other game references and update filtered sorti
   const first = index();
   const before = games();
   expect(positions()).toEqual([0]);
+  expect([stats().later, stats().minutes, results().scores, results().minutes]).toEqual([1, 120, 1, 0]);
 
   await Library.edit("toggle", { id: "b", key: "later" });
   const toggled = games();
@@ -101,6 +102,7 @@ test("single-game edits preserve other game references and update filtered sorti
   expect(before[1].mark?.later).toBe(undefined);
   expect(positions()).toEqual([0, 1]);
   expect((first.summary(false) as Summary).later).toBe(1);
+  expect([stats().later, results().later, results().minutes]).toEqual([2, 2, 120]);
 
   await Library.edit("rate", { id: "b", rating: 9 });
   const rated = games();
@@ -122,6 +124,11 @@ test("single-game edits preserve other game references and update filtered sorti
   expect(rated[1].mark?.note).toBe(undefined);
   expect(positions()).toEqual([1, 0]);
   expect((first.summary(false) as Summary).later).toBe(1);
+  await Library.edit("tags", { id: "a", tags: ["z", "a"] });
+  await Library.edit("tags", { id: "b", tags: ["a"] });
+  expect(index().tags()).toEqual(["a", "z"]);
+  await Library.edit("tags", { id: "a", tags: [] });
+  expect(index().tags()).toEqual(["a"]);
 });
 
 test("a second toggle uses the pending choice before the first write can run", async () => {

@@ -2,6 +2,7 @@ import { Clipboard, token, computed, locale, signal, Scroll, Text, View } from "
 import { Bars, Collection, Personal, Ratings } from "../components/Reports";
 import { PlayStats, Recap, SyncHistory } from "../components/Recap";
 import { Spending } from "../components/Spending";
+import { PassValue } from "../components/PassValue";
 import { Leaving } from "../components/Leaving";
 import { Arrivals } from "../components/Arrivals";
 import { analyze, summaryText, type BacklogKey, type Summary } from "../services/report";
@@ -9,7 +10,8 @@ import { t } from "nsh/i18n";
 import { HU, dateS, fmtMin, fmtRatio, genreName, nf } from "../core/i18n.js";
 import { byId, index, state } from "../core/state";
 import { Action, Caption, Choice, Heading, Meter, pad, wide } from "../ui/controls";
-import { busy, preference } from "../store";
+import { busy } from "../store";
+import { preference } from "../core/edits";
 
 function Overview(p: { stats: () => Summary }) {
   const stats = p.stats;
@@ -49,7 +51,7 @@ function Overview(p: { stats: () => Summary }) {
         <Meter fraction={backlog().known / Math.max(1, backlog().count)} />
       </View>
       <Bars title={t("popular")} data={top()} />
-      <PlayStats />
+      <PlayStats played={stats().played} counts={stats().playCounts} />
       <Bars title={t("timeDist")} data={playtime()} color={token("info")} />
       <Bars title={t("byYear")} data={purchases()} />
     </View>
@@ -80,14 +82,14 @@ export function Stats() {
   return <Scroll class="flex-1" testID="stats-page" contentStyle={{ paddingHorizontal: pad(), paddingVertical: 26, gap: 18 }}>
     <View class="flex-row flex-wrap items-center justify-between gap-3">
       <Text role="header" class="text-2xl font-bold text-foreground">{t("views.stats")}</Text>
-      <View class="flex-row flex-wrap items-center gap-2" style={{ maxWidth: "100%", flexShrink: 1 }}>
+      {tab() !== "pass" && <View class="flex-row flex-wrap items-center gap-2" style={{ maxWidth: "100%", flexShrink: 1 }}>
         <Action id="copy-summary" label={t(copied() === "copied" ? "stats.copiedSummary" : "stats.copySummary")} tap={copy} />
         <Choice label={t("ownership")} value={state().statsScope} options={{ all: t("views.all"), owned: t("filters.owned") }}
           change={value => preference("statsScope", value)} />
-      </View>
+      </View>}
     </View>
-    {copied() === "failed" && <Caption text={t("stats.copySummaryFailed")} />}
-    <View class="flex-row flex-wrap justify-between gap-4 border-y border-border py-5">
+    {tab() !== "pass" && copied() === "failed" && <Caption text={t("stats.copySummaryFailed")} />}
+    {tab() !== "pass" && <View class="flex-row flex-wrap justify-between gap-4 border-y border-border py-5">
       {(["overview.games", "overview.played", "overview.unplayed", "overview.playtime", "app.achievements"] as const).map((label, i) =>
         (label !== "overview.playtime" || tab() !== "recap") && <View class="gap-1">
           <Caption text={t(label)} />
@@ -96,16 +98,16 @@ export function Stats() {
               stats().achievements ? fmtRatio(stats().unlocked, stats().achievements) : stats().unlocked][i]}
           </Text>
         </View>)}
-    </View>
+    </View>}
     <View class="flex-row flex-wrap gap-2">
       {(["overview", "personal", "collection", "ratings"] as const).map(name => <Action label={t(`report.${name}`)} id={"report-" + name}
         active={tab() === name} flat tap={() => tab.set(name)} />)}
-      {([["recap", "activity.recap"], ["history", "activity.title"], ["spending", "spending.title"]] as const).map(([name,key]) =>
+      {([["recap", "activity.recap"], ["history", "activity.title"], ["spending", "spending.title"], ["pass", "device.gamePass"]] as const).map(([name,key]) =>
         <Action label={t(key)} id={"report-" + name} active={tab() === name} flat tap={() => tab.set(name)} />)}
     </View>
-    {tab() === "recap" ? <Recap /> : tab() === "history" ? <SyncHistory /> : tab() === "spending" ? <Spending /> :
+    {tab() === "pass" ? <PassValue /> : tab() === "recap" ? <Recap /> : tab() === "history" ? <SyncHistory /> : tab() === "spending" ? <Spending /> :
       tab() === "personal" ? <Personal data={data()} /> : tab() === "collection" ? <Collection data={data()} /> :
       tab() === "ratings" ? <Ratings data={data()} /> : <Overview stats={stats} />}
-    {stats().count > 0 && missing().length > 0 && <Caption text={t("stats.missingData", { details: missing().join(" · ") })} />}
+    {tab() !== "pass" && stats().count > 0 && missing().length > 0 && <Caption text={t("stats.missingData", { details: missing().join(" · ") })} />}
   </Scroll>;
 }
