@@ -17,6 +17,8 @@ const MEDIA: TableDefinition<(&str, &str), &[u8]> = TableDefinition::new("media"
 const MEDIA_USED: TableDefinition<(&str, &str), i64> = TableDefinition::new("media_used");
 const CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("gamepass");
 const CATALOG_LIMIT: usize = 1_000_000;
+// shortcut: NSH Storage holds 5 MiB, use the redb snapshot for larger fixture data.
+const STORAGE_LIMIT: usize = 5 * 1024 * 1024;
 const SYNC_PAGES: TableDefinition<&str, &[u8]> = TableDefinition::new("sync_pages");
 const SYNC_VERSION: u32 = 1;
 const SYNC_MAX_AGE: u64 = 86_400_000;
@@ -540,7 +542,7 @@ impl Store {
             })
             .await?;
         if let Some(text) = mirror {
-            let _ = Storage::set_item("testLibrary", text);
+            Self::mirror_text(text);
         }
         Ok(patch)
     }
@@ -579,7 +581,13 @@ impl Store {
     fn mirror(&self, data: &Value) {
         if self.fixture {
             // app.storage() can inspect only small fixtures. A larger redb write is still valid.
-            let _ = Storage::set_item("testLibrary", data.to_string());
+            Self::mirror_text(data.to_string());
+        }
+    }
+
+    fn mirror_text(text: String) {
+        if text.len() <= STORAGE_LIMIT {
+            let _ = Storage::set_item("testLibrary", text);
         }
     }
 
