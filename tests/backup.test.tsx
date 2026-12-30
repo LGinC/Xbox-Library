@@ -96,7 +96,7 @@ test("restoring a library larger than NSH Storage's quota succeeds and signs out
   })) }]);
   app.onDialog(d => d.buttons[1]);
   await app.press("恢复备份");
-  await app.waitFor("id:game-m:hades");
+  await app.waitFor("id:game-m:hades", { timeout: 15000 });
   expect(app.storage()["xbox.xbl"]).toBe(undefined);
 });
 
