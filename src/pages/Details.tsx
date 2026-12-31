@@ -15,11 +15,12 @@ import { Purchase } from "../components/Purchase";
 import { CurrentStore } from "../components/CurrentStore";
 import { WishButton } from "../components/Wishlist";
 import { StoreExtras } from "../components/StoreExtras";
+import { StoreSearch } from "../components/StoreSearch";
 import { GameSocial } from "../components/Social";
 import { catalogRequest } from "../services/products";
 import { Cover, Extras, hours, LanguageBadge, languageName, Score } from "../components/Game";
 import { attempt, busy, close, details, fixing, lengthDraft, selected, show, type PreviewGame } from "../store";
-import { edit, hide, toggle } from "../core/edits";
+import { edit, hide, toggle, unsaved } from "../core/edits";
 import { updateScores } from "../services/sync";
 
 function RelatedGame(p: { game: Game; closeCompany?: () => void }) {
@@ -149,6 +150,20 @@ function releaseDate(raw?: string | null) {
 export function CatalogDetails(p: { game: PreviewGame }) {
   const lang = computed(() => state().lang);
   const online = computed(() => state().settings.online);
+  const saving = signal(false);
+  const choosing = signal(false);
+  const matched = computed(() => {
+    const match = index().leavingMatches([p.game.id])[0];
+    return match?.gameId && !match.base ? byId().get(match.gameId) : undefined;
+  });
+  const product = computed(async ({ signal }) => online() && p.game.store ?
+    (await catalogRequest(signal, token => Catalog.product(token, p.game.id, primaryMarket()))) ?? undefined : undefined);
+  async function add() {
+    if (!p.game.suggestion || !online() || busy() || saving() || unsaved() || matched()) return;
+    saving.set(true);
+    try { await edit("add", { products: [p.game.suggestion] }); }
+    finally { saving.set(false); }
+  }
   const media = computed(async () => online() && p.game.id ? Xbox.media(p.game.id, lang()) : undefined);
   const platforms = computed(() => [...new Set(p.game.platforms)].join(" · "));
   const released = computed(() => {
@@ -161,12 +176,21 @@ export function CatalogDetails(p: { game: PreviewGame }) {
       {!!platforms() && <Caption text={t("arrivals.platforms", { platforms: platforms() })} />}
       {!!released() && <Caption text={t("app.released") + "  " + released()} />}
     </View>
-    <StoreMedia media={media} />
     <View class="flex-row flex-wrap gap-2">
-      <Action label={t("app.xboxStore")} tap={() => attempt(() => openUrl(storeUrl(p.game.id)))} />
       <WishButton id={p.game.id} title={p.game.title} />
+      <Action label={t("app.xboxStore")} tap={() => attempt(() => openUrl(storeUrl(p.game.id)))} />
+      {p.game.store && (matched() ? <>
+        <Action id="preview-library" label={t("storeSearch.inLibrary")} tap={() => details(matched()!)} />
+        <Action id="preview-later" label={t(matched()!.mark?.later ? "later.remove" : "later.add")}
+          active={!!matched()!.mark?.later} tap={() => toggle(matched()!, "later")} />
+      </> : <Action id="preview-add" label={t("storeSearch.add")} icon="plus"
+        disabled={!online() || !!busy() || saving() || unsaved()} tap={() => p.game.suggestion ? add() : choosing.set(!choosing())} />)}
     </View>
-    {online() && <StoreExtras id={p.game.id} />}
+    {choosing() && !matched() && <StoreSearch query={p.game.title} />}
+    {p.game.store && online() && <CurrentStore product={product} />}
+    <StoreMedia media={media} />
+    {online() && <StoreExtras id={p.game.id}
+      website={media.state() === "ready" && !media.loading() && !media.error() ? media()?.website : undefined} />}
   </View>;
 }
 
@@ -202,7 +226,10 @@ export function Details() {
   const productId = computed(() => g().productId);
   const lang = computed(() => state().lang);
   const online = computed(() => state().settings.online !== false);
-  const media = computed(async () => productId() ? Xbox.media(productId()!, lang()) : undefined);
+  const media = computed(async () => {
+    online();
+    return productId() ? Xbox.media(productId()!, lang()) : undefined;
+  });
   const product = computed(async ({ signal: abort }) => {
     const id = productId();
     if (!id || !online()) return;
@@ -312,7 +339,8 @@ export function Details() {
     {productId() && online() && <CurrentStore product={product} />}
     {(g().titleId || g().ach || g().progress != null) && <Achievements game={g()} />}
     {productId() && <StoreMedia media={media} />}
-    {productId() && online() && <StoreExtras id={productId()!} />}
+    {productId() && online() && <StoreExtras id={productId()!} developer={g().developer} publisher={g().publisher}
+      website={media.state() === "ready" && !media.loading() && !media.error() ? media()?.website : undefined} />}
     {g().titleId && online() && <GameSocial game={g()} />}
     <PlayInfo game={g()} />
     <View class="gap-2">

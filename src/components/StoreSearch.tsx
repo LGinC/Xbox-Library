@@ -1,4 +1,4 @@
-import { computed, linkedSignal, signal, Text, View } from "nsh";
+import { computed, linkedSignal, openUrl, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { Search, type StoreSuggestion } from "xbox-native";
@@ -6,19 +6,19 @@ import { edit, unsaved } from "../core/edits";
 import { byId, index, state } from "../core/state";
 import { storeImage } from "../core/urls";
 import { catalogRequest } from "../services/products";
-import { primaryMarket } from "../services/markets";
-import { busy, details, previewProduct, undo } from "../store";
+import { primaryMarket, regions } from "../services/markets";
+import { attempt, busy, details, previewProduct, undo } from "../store";
 import { Action, Caption, Choice, Field, Heading, StoreImage } from "../ui/controls";
 import { WishButton } from "./Wishlist";
 
-type Props = { online?: boolean; selected?: StoreSuggestion[]; choose?: (game: StoreSuggestion) => void };
+type Props = { online?: boolean; selected?: StoreSuggestion[]; choose?: (game: StoreSuggestion) => void; query?: string };
 
 export function StoreSearch(p: Props) {
   const enabled = computed(() => state().settings.online !== false && p.online !== false);
   const account = computed(() => state().accountId);
   const language = computed(() => state().lang);
   const platform = signal("Xbox");
-  const text = linkedSignal(() => { account(); return ""; });
+  const text = linkedSignal(() => { account(); return p.query?.slice(0, 100) ?? ""; });
   const submitted = linkedSignal(() => { account(); language(); enabled(); platform(); primaryMarket(); return ""; });
   const results = computed(async ({ signal }) => {
     const query = submitted();
@@ -57,14 +57,17 @@ export function StoreSearch(p: Props) {
   }
   return <View class="rounded-lg bg-card p-4 gap-3" testID="store-search">
     <Heading text={t("storeSearch.title") + " · " + primaryMarket()} />
+    <Caption text={t("storeSearch.scope")} />
     {!enabled() ? <Caption text={t("leaving.offline")} /> : <>
       <Field id="store-query" label={t("filters.search")} value={text()} max={100}
-        edit={value => { text.set(value); if (value.trim() !== submitted()) submitted.set(""); }} />
+        edit={value => { text.set(value); if (value.trim() !== submitted()) submitted.set(""); }} submit={search} />
       <View class="flex-row flex-wrap gap-2 items-center">
         <Choice id="store-platform" width={120} label={t("filters.device")} value={platform()}
           options={{ Xbox: "Xbox", PC: "PC" }} change={platform.set} />
         <Action id="store-find" label={t(results.error() ? "details.retry" : "storeSearch.find")} primary
           disabled={!text().trim() || results.loading()} tap={search} />
+        <Action id="store-search-web" label={t("storeSearch.continue")} disabled={!text().trim()}
+          tap={() => attempt(() => openUrl(`https://www.microsoft.com/${regions().get(primaryMarket())!.locale.toLowerCase()}/store/search?query=${encodeURIComponent(text().trim())}`))} />
       </View>
       {!!submitted() && (results.loading() ? <Caption text={t("storeSearch.loading")} /> : results.error() ?
         <Text role="alert" class="text-sm text-destructive">{t("store.failed")}</Text> : results() && <>
@@ -80,7 +83,7 @@ export function StoreSearch(p: Props) {
             return <View class="border-t border-border py-2 gap-2" testID={"store-result-" + game.id}>
               {p.choose ? name : <Button class="w-full focus-visible:ring-2 focus-visible:ring-ring" testID={"store-preview-" + game.id}
                 accessibilityLabel={t("app.details") + " · " + game.title} onPress={() => {
-                  if (enabled()) previewProduct({ id: game.id, title: game.title, platforms: [game.platform] });
+                  if (enabled()) previewProduct({ id: game.id, title: game.title, platforms: [game.platform], store: true, suggestion: game });
                 }}>{name}</Button>}
               <View class="flex-row flex-wrap items-center gap-2">
                 {existing ? <Action label={t("storeSearch.inLibrary")} icon="check" disabled={!!p.choose}

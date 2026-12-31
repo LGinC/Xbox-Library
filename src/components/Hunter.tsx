@@ -69,14 +69,14 @@ export function Hunter() {
     });
   });
   const failed = linkedSignal<string[]>(() => { scope(); return []; });
-  const pending = computed(() => {
+  const remaining = computed(() => {
     const list: string[] = [], cache = records(), titles = library().titles, skipped = new Set(failed());
     for (const { game: { titleId } } of visible()) {
       if (titleId && titles.has(titleId) && !cache.has(titleId) && !skipped.has(titleId)) list.push(titleId);
-      if (list.length === 5) break;
     }
     return list;
   });
+  const pending = computed(() => remaining().slice(0, 5));
   const rows = computed(() => {
     if (mode() === "timeline") return report().rows;
     const marks = hunter().marks, onlyFavorites = favorites();
@@ -130,6 +130,7 @@ export function Hunter() {
       </View>)}
     </View>
     <Caption text={t("hunter.scope", { loaded: report().loaded, total: library().titles.size, incomplete: report().incomplete })} />
+    <Text testID="hunter-queue" class="text-sm text-muted-foreground">{t("hunter.queue", { remaining: remaining().length, failed: failed().length })}</Text>
     {signedOut() ? <View class="items-start gap-2">
       <Caption text={t("details.achievementsSignIn")} />
       <Action id="hunter-connect" label={t("setup.connect")} disabled={!!busy()} tap={connect} />

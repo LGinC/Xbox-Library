@@ -8,8 +8,8 @@ import { ready, state, wishLists, type MarketHistory, type PriceGoal, type Wish 
 import { favorites, primaryMarket, regions } from "../services/markets";
 import { formatMoney, minorDigits, minorMoney, parseMinor } from "../services/money";
 import { catalogRequest } from "../services/products";
-import { busy, confirmAction, previewProduct, sessionEpoch } from "../store";
-import { Action, Caption, Field, Heading } from "../ui/controls";
+import { busy, confirmAction, discoverySection, previewProduct, sessionEpoch } from "../store";
+import { Action, Caption, Field, Heading, Icon } from "../ui/controls";
 import { ListPicker, Membership, ShoppingTotal } from "./WishLists";
 
 const wishes = computed<Record<string, Wish>>(() => ready() ? state().wishlist : {});
@@ -155,7 +155,7 @@ function PriceChart(p: { prices: MarketHistory["prices"]; id: string; label: (n:
   </View>;
 }
 
-function RegionWatch(p: WatchProps & { archived: boolean }) {
+function RegionWatch(p: WatchProps & { archived: boolean; details: boolean }) {
   const key = computed(() => p.id + "-" + p.market);
   const expanded = linkedSignal(() => { sessionEpoch(); key(); return false; });
   const editing = linkedSignal(() => { sessionEpoch(); key(); return false; });
@@ -180,11 +180,11 @@ function RegionWatch(p: WatchProps & { archived: boolean }) {
         </Text>
         {p.entry?.original != null && <Caption text={fmtPct((current()![1] / p.entry.original - 1) * 100)} />}
       </> : <Caption text="—" />}
-      {current() && <Action id={"history-" + p.id + (p.market === primaryMarket() ? "" : "-" + p.market)} flat active={expanded()}
+      {p.details && current() && <Action id={"history-" + p.id + (p.market === primaryMarket() ? "" : "-" + p.market)} flat active={expanded()}
         label={t("wish.history")} tap={() => expanded.set(!expanded())} />}
-      {!p.archived && <Action id={"goal-" + key()} flat active={editing() || !!targets()} label={t("market.goal")} tap={() => editing.set(!editing())} />}
+      {p.details && !p.archived && <Action id={"goal-" + key()} flat active={editing() || !!targets()} label={t("market.goal")} tap={() => editing.set(!editing())} />}
     </View>
-    {!!low() && <Caption text={t("wish.low", { price: label(low()![1]), date: dateS(low()![0]), days: nf(days()) })} />}
+    {p.details && !!low() && <Caption text={t("wish.low", { price: label(low()![1]), date: dateS(low()![0]), days: nf(days()) })} />}
     {!p.archived && p.entry?.pass && <View class="flex-row flex-wrap gap-2 items-center">
       <Text class={p.entry?.passAlert ? "text-sm font-bold text-primary" : "text-sm text-secondary-foreground"}>
         {t(p.entry?.passAlert ? "wish.newPass" : "wish.pass")}
@@ -192,31 +192,38 @@ function RegionWatch(p: WatchProps & { archived: boolean }) {
       {p.entry?.passAlert && <Action flat icon="check" id={"pass-read-" + key()} label={t("wish.read")}
         tap={() => edit("wish", { id: p.id, market: p.market, dismissPass: true })} />}
     </View>}
-    {!p.archived && !!targets() && <Text class={alerts(p.entry) ? "text-sm text-primary" : "text-sm text-secondary-foreground"}>
+    {!p.archived && (p.details || alerts(p.entry)) && !!targets() && <Text class={alerts(p.entry) ? "text-sm text-primary" : "text-sm text-secondary-foreground"}>
       {(alerts(p.entry) ? t("market.reached") + " · " : "") + targets()}
     </Text>}
     {!!p.entry?.checked && <Caption text={t("store.updated", { date: dateS(p.entry.checked, { dateStyle: "medium", timeStyle: "short" }) })} />}
-    {editing() && !p.archived && <GoalForm id={p.id} market={p.market} entry={p.entry} done={() => editing.set(false)} />}
-    {expanded() && current() && <PriceChart id={key()} prices={prices()!} label={label} />}
+    {p.details && editing() && !p.archived && <GoalForm id={p.id} market={p.market} entry={p.entry} done={() => editing.set(false)} />}
+    {p.details && expanded() && current() && <PriceChart id={key()} prices={prices()!} label={label} />}
   </View>;
 }
 
 function WishRow(p: { id: string; item: Wish }) {
   const id = computed(() => p.id);
   const archived = computed(() => !!p.item.archived);
+  const expanded = linkedSignal(() => { sessionEpoch(); id(); return false; });
   return <View class="gap-2 py-3 border-t border-border" testID={"watch-" + p.id}>
     <View class="flex-row flex-wrap items-center gap-2">
-      <Button class="flex-1 min-w-32 items-start focus-visible:ring-2 focus-visible:ring-ring" accessibilityLabel={p.item.title}
-        testID={"watch-open-" + p.id} onPress={() => previewProduct({ id: p.id, title: p.item.title, platforms: [] })}>
-        <Text class="text-base font-semibold text-foreground">{p.item.title}</Text>
+      <Button class="flex-1 min-w-32 flex-row items-center gap-2 rounded py-2 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+        accessibilityLabel={t("app.details") + " · " + p.item.title}
+        testID={"watch-open-" + p.id} onPress={() => previewProduct({ id: p.id, title: p.item.title, platforms: [], store: true })}>
+        <Text class="shrink text-base font-semibold text-foreground">{p.item.title}</Text>
+        <Icon name="right" />
       </Button>
+      <Action flat id={"watch-manage-" + p.id} active={expanded()} label={t(expanded() ? "details.less" : "details.more")}
+        hint={t(expanded() ? "details.less" : "details.more") + " · " + p.item.title} tap={() => expanded.set(!expanded())} />
+    </View>
+    {expanded() && <View class="flex-row flex-wrap items-center gap-2">
       <Action flat id={"wish-archive-" + p.id} label={t(p.item.archived ? "wish.resume" : "wish.archive")}
         tap={() => edit("wish", { id: p.id, archived: !p.item.archived })} />
       <WishButton id={p.id} title={p.item.title} removeArchived />
-    </View>
-    <Membership id={id()} />
+      <Membership id={id()} />
+    </View>}
     <Each of={archived() ? Object.keys(p.item.regions) : favorites()}>
-      {market => <RegionWatch id={id()} market={market()} entry={p.item.regions[market()]} archived={archived()} />}
+      {market => <RegionWatch id={id()} market={market()} entry={p.item.regions[market()]} archived={archived()} details={expanded()} />}
     </Each>
   </View>;
 }
@@ -224,13 +231,18 @@ function WishRow(p: { id: string; item: Wish }) {
 export function Wishlist() {
   const selected = linkedSignal(() => { sessionEpoch(); return ""; });
   const archived = linkedSignal(() => { sessionEpoch(); return false; });
+  const query = linkedSignal(() => { sessionEpoch(); return ""; });
   const name = computed(() => Object.hasOwn(wishLists(), selected()) ? selected() : "");
   const archiveCount = computed(() => rows().reduce((n, row) => n + Number(!!row.item.archived), 0));
   const members = computed(() => name() ? new Set(wishLists()[name()].ids) : undefined);
-  const visible = computed(() => {
+  const grouped = computed(() => {
     const group = members(), showArchived = archived();
     return rows().filter(row => !!row.item.archived === showArchived && (!group || group.has(row.id)))
       .sort((a, b) => Number(b.alert) - Number(a.alert) || b.latest - a.latest);
+  });
+  const visible = computed(() => {
+    const term = query().trim().toLocaleLowerCase();
+    return term ? grouped().filter(row => row.item.title.toLocaleLowerCase().includes(term)) : grouped();
   });
   const hasRows = computed(() => visible().length > 0);
   return <View class="rounded-lg bg-card p-4 gap-3" testID="wishlist">
@@ -244,12 +256,15 @@ export function Wishlist() {
     </View>
     <Caption text={t(archived() ? "wish.archiveHelp" : "wish.info")} />
     <ListPicker name={name()} select={selected.set} />
-    {!archived() && (hasRows() || !!name()) && <ShoppingTotal name={name()} rows={visible()} />}
+    {!archived() && (grouped().length > 0 || !!name()) && <ShoppingTotal name={name()} rows={grouped()} />}
+    {(grouped().length > 0 || !!query()) && <Field id="wish-query" label={t("filters.search")} value={query()} edit={query.set} />}
     {!online() ? <Caption text={t("leaving.offline")} /> : refresh.loading() ? <Caption text={t("store.loading")} /> :
       (refresh.error() || refresh() === false) && <Text role="alert" class="text-sm text-destructive">{t("wish.unavailable")}</Text>}
     {!hasRows() ? <View class="items-start gap-2">
-      <Caption text={t(archived() ? "noData" : name() ? "wish.assign" : "wish.empty")} />
-      {(name() || archived()) && <Action label={t("views.all")} tap={() => { selected.set(""); archived.set(false); }} />}
+      <Caption text={t(grouped().length && query().trim() ? "library.noMatches" : archived() ? "noData" : name() ? "wish.assign" : "wish.empty")} />
+      {!!query().trim() && <Action id="wish-clear-query" label={t("filters.clear")} tap={() => query.set("")} />}
+      {!grouped().length && ((name() || archived()) ? <Action label={t("views.all")} tap={() => { selected.set(""); archived.set(false); }} /> :
+        <Action id="wish-find-games" label={t("discover.search")} tap={() => discoverySection.set("search")} />)}
     </View> : <List viewport="parent" each={visible()} keyExtractor={row => row.id} estimatedItemSize={196}>
       {row => <WishRow id={row().id} item={row().item} />}
     </List>}

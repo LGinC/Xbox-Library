@@ -76,8 +76,8 @@ test("storage: opt-in comparison scans other consoles, preserves partial failure
   await app.press(english["play.finished"]);
   await app.waitUntil(() => !app.shows(english["play.paused"]) && JSON.parse(app.storage().testLibrary).marks?.["p:" + productId]?.status === "finished");
   await app.press("id:close");
-  await app.press("id:discover");
-  await app.press("id:discover-installs");
+  await app.press("id:library-tools");
+  await app.press("id:tool-installs");
   await app.waitFor("id:installs-game-0");
   expect(app.accessibility("id:installs-game-0")?.name).toBe("Archive");
   expect(app.shows("id:installs-simulate-0")).toBe(false);
@@ -118,9 +118,8 @@ test("storage: offline phones and signed-out accounts do not start device or cat
     const app = await open("../App.tsx", { platform: "android", width: 360, height: 780, storage: {
       testLibrary: JSON.stringify({ lang: "en", settings: { online } }),
     } });
-    await app.press("id:discover");
-    await app.press("id:discover-section");
-    await app.press(english["installs.title"]);
+    await app.press("id:library-tools");
+    await app.press("id:tool-installs");
     await app.waitFor(online ? english["installs.signIn"] : "id:installs");
     expect(app.shows("id:installs-gb")).toBe(false);
     expect(app.requests().some(r => /xccs\.xboxlive|catalog\.gamepass/.test(r.url))).toBe(false);

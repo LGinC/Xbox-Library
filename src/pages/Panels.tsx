@@ -9,7 +9,8 @@ import { currencyForLanguage, currencyInfo } from "../ui/currency";
 import { Cover, Extras, hours, Score } from "../components/Game";
 import { HiddenGames, SmartLists } from "../components/SmartLists";
 import { MarketPicker } from "../components/Markets";
-import { busy, close, details, languages, show } from "../store";
+import { busy, close, details, languages, openSettingsTool, settingsTool, show } from "../store";
+import { SettingsTool } from "./Tools";
 import { clearCache, clearData, download, manageProfile, restore, syncDevices } from "../services/backup";
 import { connect, setLanguage, signOut, updateScores } from "../services/sync";
 import { preference, resetFilters, toggle, type Preferences } from "../core/edits";
@@ -163,6 +164,10 @@ function Profiles() {
 }
 
 export function Settings() {
+  return <>{settingsTool() ? <SettingsTool /> : <SettingsHome />}</>;
+}
+
+function SettingsHome() {
   const signedIn = signal(false);
   Xbox.signedIn().then(signedIn.set);
   const { setting, setPref } = settingsDraft();
@@ -208,6 +213,14 @@ export function Settings() {
     </View>
     {signedIn() && <View class="items-start"><Action flat label={t("auth.signOut")} tap={signOut} /></View>}
     <Profiles />
+    <View class="gap-2 items-start">
+      <Action id="settings-community" label={t("discover.community")} tap={() => openSettingsTool("community")} />
+      <Heading text={t("settings.diagnostics")} />
+      <View class="flex-row flex-wrap gap-2">
+        <Action id="settings-history" label={t("historyAudit.title")} tap={() => openSettingsTool("history")} />
+        <Action id="settings-health" label={t("discover.health")} tap={() => openSettingsTool("health")} />
+      </View>
+    </View>
     {hasGames() && <View class="gap-1">
       {!!libAt() && <Caption text={t("sync.lastXbox", { date: stamp(libAt()!) })} />}
       {!!fetchAt() && <Caption text={t("sync.lastScores", { date: stamp(fetchAt()!) })} />}

@@ -98,7 +98,11 @@ export function HistoryAudit() {
     {!!session() && !!loading() && <Caption text={progress()} />}
     {!!session() && result() && <>
       {!saved() && <Caption text={t("historyAudit.summary", { checked: result()!.checked, count: games().length })} />}
-      {!!result()!.unresolved && <Caption text={t("historyAudit.unresolved", { count: result()!.unresolved })} />}
+      {!saved() && !!games().length && <Caption text={t("historyAudit.preview")} />}
+      {!!result()!.unresolved && <>
+        <Caption text={t("historyAudit.unresolved", { count: result()!.unresolved })} />
+        <Caption text={t("historyAudit.unresolvedHint")} />
+      </>}
       {!games().length && !result()!.unresolved && <Caption text={t("historyAudit.empty")} />}
       {!!games().length && <>
         {saved() ? <Text class="text-sm text-primary">{t("historyAudit.saved")}</Text> :

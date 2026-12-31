@@ -16,6 +16,30 @@ const backup = (data: object) => JSON.stringify({ app: "xbox-metacritic", data: 
 const size = { width: 1200, height: 850, reducedMotion: true, clock: { time: at } };
 const feed = "POST https://emerald.xboxservices.com/xboxcomfd/products*";
 
+test("an empty wishlist leads to store search", async () => {
+  const app = await open("../App.tsx", { ...size, storage: storage({ lang: "en", settings: { online: true } }) });
+  await app.press("id:discover");
+  await app.press("id:discover-wishlist");
+  await app.press("id:wish-find-games");
+  await app.waitFor("id:store-search");
+});
+
+test("wishlist search filters names without changing the list budget", async () => {
+  const app = await open("../App.tsx", { ...size, storage: storage(basic) });
+  const text = () => app.texts().join(" ").replaceAll("\u00a0", " ");
+  await app.press("id:discover");
+  await app.press("id:discover-wishlist");
+  await app.type("id:wish-query", "rAcE");
+  await app.waitUntil(() => !app.shows("id:watch-" + second));
+  expect(app.shows("id:watch-" + id)).toBe(true);
+  expect(text()).toContain("USD 39.99");
+  await app.type("id:wish-query", "missing");
+  await app.waitFor(english["library.noMatches"]);
+  expect(text()).toContain("USD 39.99");
+  await app.press("id:wish-clear-query");
+  await app.waitFor("id:watch-" + second);
+});
+
 test("per-list totals use only the selected region; removing a list keeps items, goals, lows and offline history", async () => {
   const app = await open("../App.tsx", { ...size, storage: storage(basic) });
   const saved = () => JSON.parse(app.storage().testLibrary);
@@ -23,6 +47,8 @@ test("per-list totals use only the selected region; removing a list keeps items,
   await app.press("id:discover");
   await app.press("id:discover-wishlist");
   expect(text()).toContain("USD 39.99");
+  expect(app.shows("id:history-" + id)).toBe(false);
+  await app.press("id:watch-manage-" + id);
   expect(text()).toContain("2 days ago");
   await app.press("id:history-" + id);
   await app.waitFor("id:price-chart-" + id + "-US");
@@ -48,6 +74,7 @@ test("per-list totals use only the selected region; removing a list keeps items,
     await app.press("id:wish-save-list");
     await app.waitFor(english["wish.assign"]);
     await app.press(english["views.all"]);
+    if (!app.shows("id:wish-lists-" + id)) await app.press("id:watch-manage-" + id);
     await app.press("id:wish-lists-" + id);
     await app.press(name);
     await app.waitUntil(() => saved().wishLists[name].ids.includes(id));
@@ -61,6 +88,7 @@ test("per-list totals use only the selected region; removing a list keeps items,
   await app.type("id:wish-amount", "22");
   await app.press("id:wish-save-budget");
   await app.waitUntil(() => text().includes("USD 2.00 left"));
+  if (!app.shows("id:goal-" + id + "-US")) await app.press("id:watch-manage-" + id);
   for (const n of [50, 75, 90]) {
     await app.press("id:goal-" + id + "-US");
     await app.press("id:sale-" + id + "-US-" + n);
@@ -120,6 +148,7 @@ test("a confirmed Xbox licence archives a watch without deleting its history, a 
   expect(app.shows("id:watch-" + id)).toBe(false);
   expect(app.enabled("id:wish-refresh")).toBe(false);
   await app.press("id:wish-archived");
+  await app.press("id:watch-manage-" + id);
   await app.press("id:history-" + id + "-JP");
   await app.waitFor("id:price-chart-" + id + "-JP");
   await app.press("id:wish-archive-" + id);

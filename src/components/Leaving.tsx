@@ -1,9 +1,9 @@
-import { computed, Text, token, View } from "nsh";
+import { computed, signal, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { byId, index, state } from "../core/state";
 import { dateS, fmtMin } from "../core/i18n.js";
-import { leavingCatalog, leavingRemaining } from "../services/leaving";
+import { cachedLeaving, leavingCatalog, leavingRemaining } from "../services/leaving";
 import { catalogResource } from "../services/catalog-cache";
 import { details, previewProduct } from "../store";
 import { Action, Caption, Heading } from "../ui/controls";
@@ -19,11 +19,14 @@ function planText(platform: string, plans?: string[]) {
   return platform + " · " + t("arrivals.minimum", { plans: plans?.join(" / ") || "-" });
 }
 
-export function Leaving() {
-  const enabled = computed(() => state().settings.online !== false);
-  const { catalog, now, refresh } = catalogResource(enabled, leavingCatalog);
+export function Leaving(p: { platform?: string; active?: boolean } = {}) {
+  const online = computed(() => state().settings.online !== false);
+  const enabled = computed(() => online() && p.active !== false);
+  const { catalog, data, incomplete, now, refresh } = catalogResource(enabled, leavingCatalog, cachedLeaving);
+  const libraryOnly = signal(false);
+  const expired = () => !!data() && (data()!.checkedAt > now() || data()!.expiresAt <= now());
   const matches = computed(() => {
-    const games = catalog()?.games;
+    const games = data()?.games;
     if (!games?.length) return [];
     const links = index().leavingMatches(games.map(game => game.id));
     return games.map((item, i) => {
@@ -32,6 +35,9 @@ export function Leaving() {
       return { ...item, game, base, remaining, title: game?.title || item.title };
     });
   });
+  const visible = computed(() => matches().filter(item =>
+    (!libraryOnly() || !!item.game) && (!p.platform || p.platform === "all" ||
+      (p.platform === "pc" ? item.pc : item.console))));
   return <View class="rounded-lg bg-card p-5 gap-3" testID="leaving-soon">
     <View class="flex-row flex-wrap items-center gap-2">
       <View class="flex-1"><Heading text={t("leaving.title")} /></View>
@@ -39,13 +45,17 @@ export function Leaving() {
         tap={refresh} />
     </View>
     <Caption text={t("leaving.scope")} />
-    {state().settings.online === false ? <Caption text={t("leaving.offline")} /> :
-      catalog.loading() ? <Caption text={t("leaving.loading")} /> :
-      catalog.error() ? <Text role="alert" class="text-sm text-destructive">{t("leaving.failed")}</Text> : <>
-        {catalog() && <Caption text={t("leaving.updated", { date: dateS(catalog()!.checkedAt, { dateStyle: "medium", timeStyle: "short" }) })} />}
-        {catalog()?.partial && <Caption text={t("leaving.partial")} />}
-        {matches().length ? matches().map(item => {
-          const left = item.day != null ? leavingRemaining(item.day, now()) : undefined;
+    {catalog.loading() && <Caption text={t("leaving.loading")} />}
+    {!!catalog.error() && <Text role="alert" class="text-sm text-destructive">{t("leaving.failed")}</Text>}
+    {!online() && !catalog.loading() && <Caption text={t(data() ? "catalog.cached" : "leaving.offline")} />}
+    {data() && <>
+        <Caption text={t("leaving.updated", { date: dateS(data()!.checkedAt, { dateStyle: "medium", timeStyle: "short" }) })} />
+        {expired() && <Caption text={t("catalog.expired")} />}
+        {(data()!.partial || incomplete()) && <Caption text={t("leaving.partial")} />}
+        <View class="items-start"><Action id="leaving-library-only" active={libraryOnly()} label={t("catalog.libraryOnly")}
+          tap={() => libraryOnly.set(!libraryOnly())} /></View>
+        {visible().length ? visible().map(item => {
+          const left = !expired() && item.day != null ? leavingRemaining(item.day, now()) : undefined;
           const minutes = item.game?.minutes;
           const remaining = item.remaining;
           return <Button onPress={() => item.game ? details(item.game) : previewProduct({
@@ -82,7 +92,7 @@ export function Leaving() {
               <Caption text={planText("PC", item.plans?.pc)} />
             </View>}
           </Button>;
-        }) : catalog() && !catalog()!.partial && <Caption text={t("leaving.none")} />}
+        }) : !data()!.partial && <Caption text={t(libraryOnly() || (p.platform && p.platform !== "all") ? "catalog.filteredEmpty" : "leaving.none")} />}
       </>}
   </View>;
 }

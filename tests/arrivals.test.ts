@@ -27,6 +27,7 @@ test("anonymous catalog requests retain the successful platform during a partial
       passMetadataByPassProductId: { CFQ7TTC0KGQ8: { entryDateUTC: "9998-12-30T00:00:00Z" } } }] } },
   } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-arrivals");
   await app.waitFor("id:arrival-" + id);
   expect(app.shows(english["arrivals.partial"])).toBe(true);
   const requests = app.requests().filter(req => req.url.includes(feed) || req.url.includes("emerald.xboxservices.com"));
@@ -42,13 +43,14 @@ test("unavailable feeds or product details do not masquerade as an empty catalog
       [productUrl]: { status: 503 },
     } });
     await app.press("id:stats");
+    await app.press("id:stats-pass-arrivals");
     await app.waitFor(english["arrivals.failed"]);
     expect(app.shows(english["arrivals.none"])).toBe(false);
     expect(app.requests().some(req => req.url.includes("emerald.xboxservices.com"))).toBe(!feedsOffline);
   }
 });
 
-test("leaving statistics cancels outstanding batches without publishing a cache entry", async () => {
+test("leaving the discovery list cancels outstanding batches without publishing a cache entry", async () => {
   const ids = Array.from({ length: 51 }, (_, index) => "9" + String(index).padStart(11, "0"));
   let batches = 0;
   const app = await open("../App.tsx", { clock: { time: now }, storage, network: {
@@ -60,6 +62,7 @@ test("leaving statistics cancels outstanding batches without publishing a cache 
   } });
   app.clock!.pause();
   await app.press("id:stats");
+  await app.press("id:stats-pass-arrivals");
   await app.waitUntil(() => batches === 1);
   await app.press("id:library");
   await app.clock!.runFor(2_100);
@@ -67,12 +70,12 @@ test("leaving statistics cancels outstanding batches without publishing a cache 
   expect(app.storage()["gamepass.arrivals.US.en-US.v1"]).toBe(undefined);
 });
 
-test("catalog de-duplicates feed IDs, batches product lookups and retains complete batches", async () => {
+test("catalog de-duplicates feed IDs, batches lookups and retains complete results during partial failures", async () => {
   const ids = Array.from({ length: 51 }, (_, index) => "9" + String(index).padStart(11, "0"));
   const batches: string[][] = [];
-  let partial = false;
+  let partial = false, omitLast = false;
   const app = await open("../App.tsx", { clock: { time: now }, storage, network: {
-    [catalogUrl]: { body: [{ siglId: feed }, ...ids.map(id => ({ id }))] },
+    [catalogUrl]: () => ({ body: [{ siglId: feed }, ...ids.slice(0, omitLast ? -1 : undefined).map(id => ({ id }))] }),
     [productUrl]: req => {
       const requested: string[] = JSON.parse(req.body!).productIds;
       batches.push(requested);
@@ -81,6 +84,7 @@ test("catalog de-duplicates feed IDs, batches product lookups and retains comple
     },
   } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-arrivals");
   await app.waitFor("id:arrival-" + ids[50]);
   expect(batches.map(batch => batch.length)).toEqual([50, 1]);
   expect(batches.flat()).toEqual(ids);
@@ -89,6 +93,15 @@ test("catalog de-duplicates feed IDs, batches product lookups and retains comple
   partial = true;
   await app.press("id:arrivals-refresh");
   await app.waitFor(english["arrivals.partial"]);
+  expect(batches.map(batch => batch.length)).toEqual([50, 1, 50, 1]);
+  expect(ids.every(productId => app.shows("id:arrival-" + productId))).toBe(true);
+
+  await app.waitUntil(() => app.enabled("id:arrivals-refresh"));
+  partial = false;
+  omitLast = true;
+  await app.press("id:arrivals-refresh");
+  await app.waitUntil(() => !app.shows("id:arrival-" + ids[50]));
+  expect(app.shows(english["arrivals.partial"])).toBe(false);
   expect(app.shows("id:arrival-" + ids[49])).toBe(true);
-  expect(app.shows("id:arrival-" + ids[50])).toBe(false);
+  expect(batches.map(batch => batch.length)).toEqual([50, 1, 50, 1, 50]);
 });

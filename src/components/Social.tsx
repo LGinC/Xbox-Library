@@ -138,6 +138,7 @@ export function Community() {
   });
   return <View class="rounded-lg bg-card p-4 gap-3" testID="community">
     <Heading text={t("social.title")} />
+    <Caption text={t("social.scope")} />
     {!online() ? <Caption text={t("leaving.offline")} /> : switching() || checking() ? <Caption text={t("social.loading")} /> :
       !session() ? <View class="items-start"><Action icon="pad" label={t("setup.connect")} disabled={!!busy()} tap={connect} /></View> : <>
         {!!details() && <Caption text={details()} />}

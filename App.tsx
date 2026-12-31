@@ -5,7 +5,7 @@ import { hasGames, ready, page, state } from "./src/core/state";
 import { animateAccent, edge } from "./src/ui/accent";
 import { Action, Caption, primary, Icon, ink, muted, pad, Sheet, wide } from "./src/ui/controls";
 import { Connect, Manual, Welcome } from "./src/pages/Import";
-import { busy, close, dialog, error, preview, progress, selected, show, status, syncFailure, undo } from "./src/store";
+import { busy, close, dialog, error, libraryTool, openSettingsTool, preview, progress, selected, show, status, syncFailure, undo } from "./src/store";
 import { connect, start, stopScores } from "./src/services/sync";
 import { switchPage, unhide, unsaved, retryEdits } from "./src/core/edits";
 import { recover } from "./src/services/backup";
@@ -15,7 +15,8 @@ import { Orders } from "./src/pages/Orders";
 import { CatalogDetails, Details, GameMenu } from "./src/pages/Details";
 import { Filters, Pick, Settings } from "./src/pages/Panels";
 import { Stats } from "./src/pages/Stats";
-import { Discover, openDiscovery } from "./src/pages/Discover";
+import { Discover } from "./src/pages/Discover";
+import { LibraryToolPage, LibraryTools } from "./src/pages/Tools";
 import { drops, watchPrices } from "./src/components/Wishlist";
 import { UpdateNotice, Updates } from "./src/components/Updates";
 import { updates } from "./src/services/updates";
@@ -30,13 +31,16 @@ function Header() {
       style={{ paddingHorizontal: compact() ? 8 : pad(), gap: compact() ? 4 : 12, height: compact() ? 60 : 72 }}>
     {!compact() && <Image src={icon} class="size-8" />}
     {branded() && <Text class="text-xl text-foreground font-bold me-6">Xbox Library</Text>}
-    {([["library", "library"], ["discover", "discover.title"], ["stats", "views.stats"], ["orders", "views.orders"], ["dice", "pick.title"]] as const).map(([name, key]) => {
+    {([["library", "library"], ["discover", "discover.title"], ["stats", "views.stats"], ["orders", "views.orders"]] as const).map(([name, key]) => {
       const active = () => name === "library" ? libraryPage() : page() === name;
       const label = () => t(key);
-      return <Button accessibilityLabel={label()} testID={name} selected={active()} disabled={name === "dice" && !hasGames()}
-          class="h-full shrink justify-center hover:bg-muted disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring"
+      return <Button accessibilityLabel={label()} testID={name} selected={active()}
+          class="h-full shrink justify-center hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
           style={{ flex: compact() ? 1 : undefined, paddingHorizontal: compact() ? 2 : branded() ? 12 : 6 }}
-          onPress={() => name === "dice" ? show("pick") : switchPage(name === "library" ? state().libraryView : name)}>
+          onPress={() => {
+            if (name === "library") libraryTool.set("");
+            switchPage(name === "library" ? state().libraryView : name);
+          }}>
         <View class="items-center" style={{ flexDirection: compact() ? "column" : "row", gap: compact() ? 3 : 8 }}>
           <Icon name={name === "discover" ? "globe" : name} color={active() ? primary : muted} />
           {name === "discover" && drops() > 0 && <View testID="drop-dot" class="absolute top-0 end-0 size-2 bg-primary rounded-full" />}
@@ -59,15 +63,18 @@ function Content() {
   const showStatus = computed(() => !!(unsaved() || status() || error() || undo()));
   const showProgress = computed(() => progress() != null);
   keymap.bind({
-    "/": () => { if (!dialog() && page() !== "discover") (page() === "orders" ? orderSearch : search)?.focus(); },
+    "/": () => { if (!dialog() && !libraryTool() && page() !== "discover") (page() === "orders" ? orderSearch : search)?.focus(); },
     r: () => { if (!dialog() && hasGames()) show("pick"); },
     s: () => { if (!dialog()) switchPage(page() === "stats" ? state().libraryView : "stats"); },
   }, { when: "notEditing" });
-  const titles: Record<string, TranslationKey> = { xbox: "setup.connect", add: "importTitle", settings: "menu.settings", updates: "update.title", filters: "chooseFilter", details: "app.details", preview: "app.details", gameMenu: "library.more", pick: "pick.title" };
+  const titles: Record<string, TranslationKey> = { xbox: "setup.connect", add: "importTitle", settings: "menu.settings", updates: "update.title", filters: "chooseFilter", details: "app.details", preview: "app.details", gameMenu: "library.more", pick: "pick.title", libraryTools: "library.tools" };
   return <View class="flex-1">
     <Header />
-    {libraryPage() && empty() && <Welcome />}
-    <View class={libraryPage() && !empty() ? "flex-1" : "hidden"}><Library input={el => search = el} /></View>
+    {libraryPage() && empty() && !libraryTool() && <View class="flex-1"><Welcome />
+      <View class="items-center pb-4"><Action id="library-tools" label={t("library.tools")} tap={() => show("libraryTools")} /></View>
+    </View>}
+    <View class={libraryPage() && !empty() && !libraryTool() ? "flex-1" : "hidden"}><Library input={el => search = el} /></View>
+    {libraryPage() && !!libraryTool() && <LibraryToolPage />}
     {statistics() && <Stats />}
     {page() === "discover" && <Discover />}
     {page() === "orders" && <Orders input={el => orderSearch = el} />}
@@ -82,7 +89,7 @@ function Content() {
           trackClass="h-1.5 rounded bg-track overflow-hidden" indicatorClass="h-full rounded" indicatorStyle={{ backgroundColor: edge }} />}
       </View>
       {unsaved() && <Action id="retry-save" label={t("details.retry")} tap={retryEdits} />}
-      {!!error() && !!syncFailure() && state().settings.online && <Action id="check-xbox" iconOnly icon="shield" label={t("discover.health")} tap={() => openDiscovery("health")} />}
+      {!!error() && !!syncFailure() && state().settings.online && <Action id="check-xbox" iconOnly icon="shield" label={t("discover.health")} tap={() => openSettingsTool("health")} />}
       {!!error() && !!syncFailure() && <Action id="retry-sync" label={t("details.retry")} disabled={!!busy()} tap={connect} />}
       {undo() && !showProgress() && <Action flat label={t("common.undo")} tap={() => unhide(undo()!)} />}
       {busy() === "scores" ? <Action label={t("common.stop")} tap={stopScores} /> :
@@ -98,6 +105,7 @@ function Content() {
       {dialog() === "pick" && <Pick />}
       {dialog() === "filters" && <Filters />}
       {dialog() === "settings" && <Settings />}
+      {dialog() === "libraryTools" && <LibraryTools />}
       {dialog() === "updates" && <Updates />}
       {unsaved() ? <View class="gap-2 items-start">
         <Text role="alert" class="text-sm text-destructive">{t("storage.unsaved")}</Text>

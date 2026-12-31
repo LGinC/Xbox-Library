@@ -79,9 +79,8 @@ test("phone: review a local series, edit story order and persist a correction wi
       games: [{ id: "one", name: "Orbit", source: "xbox", owned: true, productId: base }],
       wishlist: { [sequel]: { title: "Orbit II", regions: {} } } }) } });
   const saved = () => JSON.parse(app.storage().testLibrary).settings.series;
-  await app.press("id:discover");
-  await app.press("id:discover-section");
-  await app.press(english["series.title"]);
+  await app.press("id:library-tools");
+  await app.press("id:tool-series");
   await app.waitFor("id:series-suggest-0");
   expect(app.shows("id:series-row-0")).toBe(false);
   await app.press("id:series-suggest-0");
@@ -120,14 +119,32 @@ test("moving a chapter keeps the expanded story list visible", async () => {
   const app = await open("../App.tsx", { width: 1200, height: 850, reducedMotion: true,
     storage: { testLibrary: JSON.stringify({ lang: "en", settings: { online: false,
       series: [{ name: "Orbit", story: true, works }] } }) } });
-  await app.press("id:discover");
-  await app.press("id:discover-series");
+  await app.press("id:library-tools");
+  await app.press("id:tool-series");
   await app.waitFor("id:series-row-11");
   await app.press(english["activity.more"]);
   await app.waitFor("id:series-up-12");
   await app.press("id:series-up-12");
   await app.waitFor("12. Orbit 13");
   expect(app.shows("13. Orbit 12")).toBe(true);
+});
+
+test("creating a series continues into adding a locally suggested work", async () => {
+  const app = await open("../App.tsx", { width: 1200, height: 850, reducedMotion: true,
+    storage: { testLibrary: JSON.stringify({ lang: "en", settings: { online: false },
+      games: [{ id: "one", name: "Orbit", source: "manual" }] }) } });
+  await app.press("id:library-tools");
+  await app.press("id:tool-series");
+  await app.type("id:series-name", "Orbit series");
+  await app.press("id:series-create");
+  await app.waitFor("id:series-title");
+  await app.type("id:series-title", "Orbit");
+  await app.waitFor("id:series-bind-0");
+  await app.press("id:series-bind-0");
+  await app.press("id:series-save");
+  await app.waitUntil(() => JSON.parse(app.storage().testLibrary).settings.series?.[0]?.works.length === 1);
+  expect(JSON.parse(app.storage().testLibrary).settings.series[0].works[0]).toEqual({ title: "Orbit", link: "g:one" });
+  expect(app.requests()).toEqual([]);
 });
 
 test("Store results require an explicit edition choice and never create a licence", async () => {
@@ -137,8 +154,8 @@ test("Store results require an explicit edition choice and never create a licenc
       series: [{ name: "Orbit", story: false, works: [{ title: "Orbit II" }] }] } }) },
     network: { [endpoint]: { body: { Results: [{ Products: [{ ProductId: sequel, Title: "Orbit II Deluxe", Type: "Game" }] }] } } } });
   const saved = () => JSON.parse(app.storage().testLibrary).settings.series[0].works[0];
-  await app.press("id:discover");
-  await app.press("id:discover-series");
+  await app.press("id:library-tools");
+  await app.press("id:tool-series");
   await app.waitFor("id:series-find-0");
   expect(app.requests().some(r => r.url.includes("autosuggest"))).toBe(false);
   await app.press("id:series-find-0");

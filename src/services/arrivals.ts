@@ -9,6 +9,10 @@ export function arrivalsCatalog(token: number, force: boolean) {
   });
 }
 
+export function cachedArrivals() {
+  return Catalog.cachedArrivals();
+}
+
 export function arrivalDays(date: number, now = Date.now()) {
   return Math.max(0, Math.ceil((date - now) / 86400000));
 }

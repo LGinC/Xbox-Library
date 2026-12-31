@@ -602,6 +602,41 @@ impl Catalog {
         cancellable(token, products::product(id, &market)).await
     }
 
+    /// Read the last complete arrivals catalog without a network request.
+    pub async fn cached_arrivals() -> Option<ArrivalCatalog> {
+        let generation = media::generation();
+        let mut data = Store::current()
+            .ok()?
+            .catalog::<ArrivalCatalog>(ARRIVAL_KEY)
+            .await?;
+        if !(0..=unix_ms() as i64).contains(&data.checked_at)
+            || !data.valid()
+            || media::generation() != generation
+        {
+            return None;
+        }
+        data.expires_at = data.expiry();
+        Some(data)
+    }
+
+    /// Read the last complete departures catalog without a network request.
+    pub async fn cached_leaving(
+        #[args(days)] deadlines: Callback<Vec<i64>, Vec<i64>>,
+    ) -> Result<Option<LeavingCatalog>, String> {
+        let generation = media::generation();
+        let Ok(store) = Store::current() else {
+            return Ok(None);
+        };
+        let Some(data) = store.catalog::<LeavingData>(LEAVING_KEY).await else {
+            return Ok(None);
+        };
+        if !(0..=unix_ms() as i64).contains(&data.checked_at) || !data.valid() {
+            return Ok(None);
+        }
+        let expires_at = data.expiry(&deadlines).await?;
+        Ok((media::generation() == generation).then(|| data.view(expires_at)))
+    }
+
     /// Upcoming games, with title ties ordered by the caller's locale.
     pub async fn arrivals(
         token: u32,

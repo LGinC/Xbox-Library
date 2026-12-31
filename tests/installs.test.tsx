@@ -34,8 +34,8 @@ test("switching consoles cancels the old scan without waiting for its network ti
   });
   await app.press("Connect with Xbox");
   await app.waitFor("id:game-p:" + productId);
-  await app.press("id:discover");
-  await app.press("id:discover-installs");
+  await app.press("id:library-tools");
+  await app.press("id:tool-installs");
   await app.waitUntil(() => app.requests().some(r => r.url.endsWith("installedApps?deviceId=Slow")));
   await app.press("id:installs-console-1");
   await app.waitUntil(() => app.shows("Fast game"), { timeout: 3000 });
@@ -59,8 +59,8 @@ test("a failed disk lookup does not hide console games or treat unmatched packag
   });
   await app.press("Connect with Xbox");
   await app.waitFor("id:game-p:" + productId);
-  await app.press("id:discover");
-  await app.press("id:discover-installs");
+  await app.press("id:library-tools");
+  await app.press("id:tool-installs");
   await app.waitFor("Other license");
   expect(app.shows("Not a game")).toBe(false);
   await app.press("Purchased only");

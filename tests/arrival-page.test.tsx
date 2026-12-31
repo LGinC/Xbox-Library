@@ -24,6 +24,7 @@ test("upcoming list shows public games, plans, dates and countdown without reque
       [productUrl]: { body: products },
     } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-arrivals");
   await app.waitFor("id:arrival-" + id);
   const text = app.texts().join(" ");
   for (const value of ["Upcoming Port", "Pending Game", "Jan 3, 2027", "In 2 days", "Xbox Series X|S", "PC Game Pass", "Game Pass Ultimate", "To be announced"]) {
@@ -51,6 +52,7 @@ test("upcoming list shows public games, plans, dates and countdown without reque
 test("offline upcoming list makes no catalog or MC requests", async () => {
   const app = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start }, storage: library(false) });
   await app.press("id:stats");
+  await app.press("id:stats-pass-arrivals");
   expect(app.shows(english["arrivals.offline"])).toBe(true);
   expect(app.enabled("id:arrivals-refresh")).toBe(false);
   expect(app.requests().some(request => /catalog.gamepass.com|emerald.xboxservices.com|backend.metacritic.com/.test(request.url))).toBe(false);
@@ -64,6 +66,7 @@ test("upcoming catalog failures can be retried, with partial results labelled", 
     [productUrl]: { body: products },
   } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-arrivals");
   await app.waitFor(english["arrivals.failed"]);
   expect(app.shows(english["arrivals.none"])).toBe(false);
   failing = false;
@@ -74,4 +77,20 @@ test("upcoming catalog failures can be retried, with partial results labelled", 
   await app.press("id:arrivals-refresh");
   await app.waitUntil(() => app.shows("id:arrival-" + id) && !app.shows(english["arrivals.partial"]));
   expect(app.requests().some(request => request.url.includes("backend.metacritic.com"))).toBe(false);
+});
+
+test("statistics shortcuts open the selected Game Pass page without loading lists on the overview", async () => {
+  const app = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start }, storage: library(), network: {
+    [catalogUrl]: { status: 503 }, [productUrl]: { status: 503 },
+  } });
+  await app.press("id:stats");
+  await app.waitFor("id:stats-pass-navigation");
+  expect(app.shows(english["pass.title"])).toBe(true);
+  expect(app.requests().some(request => /catalog\.gamepass\.com|emerald\.xboxservices\.com/.test(request.url))).toBe(false);
+  for (const [tab, content] of [["catalog", "pass-catalog"], ["arrivals", "arrivals"], ["leaving", "leaving-soon"]]) {
+    await app.press("id:stats-pass-" + tab);
+    await app.waitFor("id:" + content);
+    expect(app.shows("id:discover-page")).toBe(true);
+    await app.press("id:stats");
+  }
 });

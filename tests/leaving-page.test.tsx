@@ -22,6 +22,7 @@ test("leaving catalog includes owned, finished and public games with personal ti
   const app = await open("../App.tsx", { platform: "android", width: 360, height: 800, reducedMotion: true, clock: { time: start },
     storage: { testLibrary: library, [arrivalsKey]: arrivals, [leavingKey]: leaving } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-leaving");
   for (const id of [tracked, finished, owned, publicId]) await app.waitFor("id:leaving-" + id);
   for (const id of [tracked, finished, owned, publicId]) {
     expect(app.shows("id:leaving-playtime-" + id)).toBe(true);
@@ -52,6 +53,7 @@ test("an empty library can open a public leaving game's details without adding i
       ] } },
     } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-leaving");
   await app.waitFor("id:leaving-" + publicId);
   await app.press("id:leaving-" + publicId);
   await app.waitFor("id:catalog-details");

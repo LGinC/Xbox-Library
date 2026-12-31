@@ -49,6 +49,7 @@ test("search, grid, play state, hide, undo, picker and statistics work on a smal
   await app.press("撤销");
   await app.press("id:tab-played");
   expect(app.shows("id:game-m:hades")).toBe(true);
+  await app.press("id:library-tools");
   await app.press("id:dice");
   expect(app.shows("没有符合条件的游戏。请调整选择范围或筛选条件。")).toBe(true);
   await app.press("id:close");

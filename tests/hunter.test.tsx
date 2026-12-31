@@ -17,9 +17,8 @@ test("offline filters use exact title counts and Gamerscore, and goals never nee
       { id: "two", name: "Pair", ach: { cur: 28, total: 30, gs: 970, gsTotal: 1000 } },
     ],
   }) } });
-  await app.press("id:discover");
-  await app.press("id:discover-section");
-  await app.press("Achievement hunter");
+  await app.press("id:library-tools");
+  await app.press("id:tool-hunter");
   await app.waitFor("id:hunter-game-one");
   expect(app.layout("id:hunter-game-one")!.y < app.layout("id:hunter-game-two")!.y).toBe(true);
   await app.press("id:hunter-sort");
@@ -93,8 +92,8 @@ test("hunter shares secret controls and personal guides with details, and counts
   expect(app.shows("id:mythic-emblem")).toBe(false);
   expect(app.shows("Achievements  50%")).toBe(true);
   await app.press("id:close");
-  await app.press("id:discover");
-  await app.press("id:discover-hunter");
+  await app.press("id:library-tools");
+  await app.press("id:tool-hunter");
   await app.waitFor("10 / — G");
   expect(requests().length).toBe(1);
   await app.press("id:hunter-load");
@@ -125,8 +124,8 @@ test("hunter shares secret controls and personal guides with details, and counts
   await app.press("id:profiles");
   await app.press("id:new-profile");
   await app.waitFor("id:titles");
-  await app.press("id:discover");
-  await app.press("id:discover-hunter");
+  await app.press("id:library-tools");
+  await app.press("id:tool-hunter");
   await app.press("id:hunter-saved");
   expect(app.shows("id:achievement-note-0") || app.shows("Try on Friday")).toBe(false);
   expect(saved()).toBe(undefined);
@@ -140,9 +139,10 @@ test("cancelling a hunter batch discards a late result; failures do not hide suc
   } });
   await app.press("Connect with Xbox");
   await app.waitFor("id:game-t:42");
-  await app.press("id:discover");
-  await app.press("id:discover-hunter");
+  await app.press("id:library-tools");
+  await app.press("id:tool-hunter");
   expect(calls).toBe(0);
+  expect(app.texts().join(" ")).toContain("Matching untried games: 2 · Failed requests: 0");
   await app.press("id:hunter-load");
   await app.waitUntil(() => calls === 1);
   await app.press("id:hunter-stop");
@@ -152,9 +152,11 @@ test("cancelling a hunter batch discards a late result; failures do not hide suc
   await app.waitFor("id:hunter-retry");
   await app.press("id:hunter-remaining");
   await app.waitFor("Track 3");
+  expect(app.texts().join(" ")).toContain("Matching untried games: 0 · Failed requests: 1");
   expect(app.shows("Track 1")).toBe(false);
   await app.press("id:hunter-retry");
   await app.waitFor("Track 4");
   expect(app.shows("Track 3")).toBe(true);
   expect(app.shows("id:hunter-retry")).toBe(false);
+  expect(app.texts().join(" ")).toContain("Matching untried games: 0 · Failed requests: 0");
 });

@@ -1,7 +1,7 @@
 import { signal } from "nsh";
 import { Library, type StoreSuggestion } from "xbox-native";
 import { query, type Game, type PlayStatus, type PriceGoal, type View } from "./state";
-import { close, error, fail, syncFailure, undo } from "../store";
+import { close, discoveryPassTab, discoverySection, error, fail, syncFailure, undo } from "../store";
 
 export type Preferences = View["settings"] & Pick<View, "lang" | "layout" | "view" | "sort" | "filters" | "lists" | "home" | "statsScope" | "pickScope" | "pickMood"> & {
   backlogList: View["statsList"]; applyList: string;
@@ -67,6 +67,11 @@ export function preference<K extends keyof Preferences>(key: K, value: Preferenc
   return enqueue(() => Library.preference(key, value), done);
 }
 export const switchPage = (view: string) => preference("view", view);
+export function openDiscovery(section: "search" | "pass" | "store" | "wishlist", passTab?: "catalog" | "arrivals" | "leaving") {
+  discoverySection.set(section);
+  if (passTab) discoveryPassTab.set(passTab);
+  return preference("view", "discover", close);
+}
 export const resetFilters = () => preference("filters", {}, () => query.set(""));
 
 export function edit<K extends keyof Edits>(action: K, args: Edits[K], done?: () => void) {

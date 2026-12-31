@@ -43,7 +43,10 @@ test("switching captions cancels HLS loading; invalid playlists and redirects ne
   let attempt = 0;
   const app = await open("../App.tsx", {
     platform: "windows", width: 1220, height: 800, reducedMotion: true, clock: {},
-    storage: { testLibrary: JSON.stringify({ lang: "en", settings: { online: false }, games: [{ id, productId, name: "Forza", source: "xbox" }] }) },
+    storage: { testLibrary: JSON.stringify({
+      lang: "en", settings: { online: true }, games: [{ id, productId, name: "Forza", source: "xbox" }],
+      mc: { [id]: { status: "ok", genres: [], ts: Date.now() } }, hltb: { [id]: { status: "ok", ts: Date.now() } },
+    }) },
     network: {
       [catalog]: { body: { Products: [{ ...game, LocalizedProperties: [{ Language: "en-US", CMSVideos: [{ VideoPurpose: "trailer", HLS: master }] }] }] } },
       [master]: { body },

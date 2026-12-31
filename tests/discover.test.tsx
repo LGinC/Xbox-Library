@@ -27,6 +27,7 @@ test("a watch is independent of Play later, preserves price drops on failure and
   price = 0;
   await app.press("id:wish-refresh");
   await app.waitFor("id:drop-dot");
+  await app.press("id:watch-manage-" + productId);
   await app.press("id:history-" + productId);
   expect(saved().wishlist[productId].regions.US.prices.map((row: number[]) => row[1])).toEqual([19.99, 0]);
   price = -1;
@@ -43,6 +44,7 @@ test("a watch is independent of Play later, preserves price drops on failure and
   expect(offline.enabled("id:wish-refresh")).toBe(false);
   expect(offline.requests()).toEqual([]);
   offline.onDialog(d => d.buttons[1]);
+  await offline.press("id:watch-manage-" + productId);
   await offline.press("id:wish-" + productId);
   await offline.waitFor("Add games from Store search or game details.");
   expect(JSON.parse(offline.storage().testLibrary).wishlist).toEqual({});
@@ -55,6 +57,7 @@ test("a delayed watch refresh cannot recreate a removed product", async () => {
   await app.waitUntil(() => app.requests().some(r => r.url.includes("emerald.xboxservices.com")));
   await app.press("id:discover");
   await app.press("id:discover-wishlist");
+  await app.press("id:watch-manage-" + productId);
   await app.press("id:wish-" + productId);
   await app.waitFor("Add games from Store search or game details.");
   await app.clock!.runFor(4100);
@@ -102,14 +105,85 @@ test("reviews are requested on demand, filtered by stars and independent from St
   expect(app.shows("Support ↗")).toBe(false);
 });
 
-test("the phone section picker exposes the wishlist offline without contacting Xbox", async () => {
+test("Store support avoids repeated details while preserving links and missing or different information", async () => {
+  const website = "https://studio.example/game";
+  const support = "https://studio.example/support";
+  const privacy = "https://studio.example/privacy";
+  const detail = { body: { Payload: { ProductId: productId, DeveloperName: "Studio", PublisherName: "Label",
+    AppWebsiteUrl: website, SupportUris: [{ Uri: support }], PrivacyUrl: privacy } } };
+  const media = { body: { Products: [{ ProductId: productId, LocalizedProperties: [{ Language: "en-US",
+    ProductDescription: "Store description", PublisherWebsiteUri: website }] }] } };
+  const saved = JSON.parse(storage.testLibrary);
+  saved.games[0].developer = "Studio";
+  saved.games[0].publisher = "Label";
+  saved.wishlist = { [productId]: { title: "Track", regions: {} } };
+  const app = await open("../App.tsx", { ...size, clock: { time: at }, storage: { testLibrary: JSON.stringify(saved) }, network: {
+    [catalog]: media, [products]: offer(49.99), "GET https://storeedgefd.dsx.mp.microsoft.com/*": detail,
+  } });
+  await app.press("id:game-one");
+  await app.waitFor("id:official-website");
+  expect(app.requests().some(request => request.url.includes("storeedgefd.dsx.mp.microsoft.com"))).toBe(false);
+  await app.press("id:show-support");
+  await app.waitFor("Support ↗");
+  expect(app.texts().filter(text => text === "Studio").length).toBe(1);
+  expect(app.texts().filter(text => text === "Label").length).toBe(1);
+  expect(app.shows("text:Developer · Studio")).toBe(false);
+  expect(app.shows("text:Publisher · Label")).toBe(false);
+  expect(app.shows("text:Official website ↗")).toBe(false);
+  expect(app.shows("Privacy policy ↗")).toBe(true);
+  await app.press("Support ↗");
+  await app.press("Privacy policy ↗");
+  expect(app.openedUrls()).toContain(support);
+  expect(app.openedUrls()).toContain(privacy);
+
+  await app.press("id:close");
+  await app.press("id:discover");
+  await app.press("id:discover-wishlist");
+  await app.waitFor("id:watch-open-" + productId);
+  await app.press("id:watch-open-" + productId);
+  await app.waitFor("id:official-website");
+  await app.press("id:show-support");
+  await app.waitFor("Support ↗");
+  expect(app.shows("text:Developer · Studio")).toBe(true);
+  expect(app.shows("text:Publisher · Label")).toBe(true);
+  expect(app.shows("text:Official website ↗")).toBe(false);
+
+  const fallback = JSON.parse(storage.testLibrary);
+  fallback.games[0].developer = "Different studio";
+  const otherWebsite = "https://other.example/game";
+  let recovered = false;
+  const missing = await open("../App.tsx", { ...size, clock: { time: at }, storage: { testLibrary: JSON.stringify(fallback) }, network: {
+    [catalog]: () => recovered ? { body: { Products: [{ ProductId: productId, LocalizedProperties: [{ Language: "en-US",
+      ProductDescription: "Recovered description", PublisherWebsiteUri: otherWebsite }] }] } } : { status: 503 },
+    [products]: offer(49.99), "GET https://storeedgefd.dsx.mp.microsoft.com/*": detail,
+  } });
+  await missing.press("id:game-one");
+  await missing.waitFor("id:media-retry");
+  await missing.press("id:show-support");
+  await missing.waitFor("Support ↗");
+  expect(missing.shows("text:Different studio")).toBe(true);
+  expect(missing.shows("text:Developer · Studio")).toBe(true);
+  expect(missing.shows("text:Publisher · Label")).toBe(true);
+  expect(missing.shows("text:Official website ↗")).toBe(true);
+  expect(missing.shows("Privacy policy ↗")).toBe(true);
+  recovered = true;
+  await missing.press("id:media-retry");
+  await missing.waitFor("id:official-website");
+  expect(missing.shows("text:Official website ↗")).toBe(true);
+  await missing.press("Official website ↗");
+  await missing.press("id:official-website");
+  expect(missing.openedUrls()).toContain(website);
+  expect(missing.openedUrls()).toContain(otherWebsite);
+});
+
+test("the phone discovery tabs expose the wishlist offline without contacting Xbox", async () => {
   const app = await open("../App.tsx", { width: 360, height: 720, platform: "android", storage: {
     testLibrary: JSON.stringify({ lang: "en", settings: { online: false } }),
   } });
   await app.press("id:discover");
   await app.waitFor(english["leaving.offline"]);
-  await app.press("id:discover-section");
-  await app.press(english["wish.title"]);
+  await app.scroll("id:discover-navigation", 500);
+  await app.press("id:discover-wishlist");
   await app.waitFor(english["wish.empty"]);
   expect(app.requests()).toEqual([]);
 });
@@ -149,8 +223,8 @@ test("private activity stays on the active account, uses the Live ticket and is 
   await app.press("label:Race clip · Finish");
   expect(app.openedUrls()).toContain(url);
   await app.press("id:close");
-  await app.press("id:discover");
-  await app.press("id:discover-community");
+  await app.press("id:settings");
+  await app.press("id:settings-community");
   await app.waitFor("Rally driver");
   await app.press("id:social-recent");
   await app.waitFor(english["social.restricted"]);
@@ -161,7 +235,7 @@ test("private activity stays on the active account, uses the Live ticket and is 
   const privateCalls = app.requests().filter(r => /peoplehub|metadata\.xboxlive|profile\.xboxlive|userpresence/.test(r.url));
   expect(privateCalls.every(r => Object.values(r.headers).includes("XBL3.0 x=live;live-token"))).toBe(true);
   expect(/RaceFan|CoDriver|Pilot|temporary|Rally driver/.test(app.storage().testLibrary)).toBe(false);
-  await app.press("id:settings");
+  await app.press("id:settings-tool-back");
   await app.waitFor("Sign out");
   await app.press("Sign out");
   await app.waitFor(english["auth.signedOut"]);
@@ -189,8 +263,8 @@ test("each console uses its own installs and storage, and history merging is exp
   const saved = () => JSON.parse(app.storage().testLibrary);
   await app.press("Connect with Xbox");
   await app.waitFor("id:game-p:" + productId);
-  await app.press("id:discover");
-  await app.press("id:discover-installs");
+  await app.press("id:library-tools");
+  await app.press("id:tool-installs");
   await app.waitFor("id:installs-game-0");
   expect(app.accessibility("id:installs-game-0")?.name).toBe("Forza");
   expect(app.texts().join(" ")).toContain("Internal");
@@ -198,12 +272,13 @@ test("each console uses its own installs and storage, and history merging is exp
   await app.waitFor("Loaned");
   expect(app.shows(english["installs.noStorage"])).toBe(true);
   expect(app.texts().join(" ").includes("Internal")).toBe(false);
-  await app.press("id:discover-history");
+  await app.press("id:settings");
+  await app.press("id:settings-history");
   await app.waitUntil(() => app.enabled("id:history-scan"));
   await app.press("id:history-scan");
   await app.waitFor("id:history-entry-t:72");
-  await app.press("id:discover-search");
-  await app.press("id:discover-history");
+  await app.press("id:settings-tool-back");
+  await app.press("id:settings-history");
   expect(app.shows("id:history-save")).toBe(false);
   expect(saved().games.length).toBe(1);
   await app.press("id:history-scan");
@@ -212,6 +287,7 @@ test("each console uses its own installs and storage, and history merging is exp
   await app.waitFor(english["historyAudit.saved"]);
   const entry = saved().games.find((g: { id: string }) => g.id === "t:72");
   expect([entry.owned, entry.ach.cur, entry.ach.total, entry.minutes]).toEqual([false, 1, 9, 33]);
+  await app.press("id:close");
   await app.press("id:library");
   await app.waitFor("id:game-t:72");
 });

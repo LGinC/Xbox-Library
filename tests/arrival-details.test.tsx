@@ -45,6 +45,7 @@ test("public upcoming details show store media without adding the game to the li
       [catalog]: { body: media(firstId, "The first upcoming game description.") },
     } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-arrivals");
   await app.waitFor("id:arrival-open-" + firstId);
   await app.press("id:arrival-open-" + firstId);
   await app.waitFor("id:game-description");
@@ -88,6 +89,7 @@ test("upcoming media can retry and a second product never shows the first descri
       },
     } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-arrivals");
   await app.waitFor("id:arrival-open-" + firstId);
   await app.press("id:arrival-open-" + firstId);
   await app.waitFor("id:media-retry");

@@ -13,7 +13,7 @@ export const statusOptions = () => ({
 });
 
 const options = () => ({
-  collection: { weekend: t("lists.weekend"), gems: t("lists.gems"), almost: t("lists.almost"),
+  collection: { picks: t("discoverFeed.picks"), weekend: t("lists.weekend"), gems: t("lists.gems"), almost: t("lists.almost"),
     dust: t("lists.dust"), replay: t("lists.replay"), recent: t("lists.recent") },
   status: { ...statusOptions(), new: t("play.new"), perfect: t("details.achievementComplete") },
   language: { zh: t("lists.zh"), hans: "简体中文", hant: "繁體中文", unknown: t("lists.unknown") },
@@ -68,6 +68,7 @@ export function SmartLists(p: { draft: Filters; change: (f: Filters) => void; in
     preference("applyList", key, () => { query.set(lookup); close(); });
   }
   return <View class="gap-3">
+    {p.draft.collection === "picks" && <Caption text={t("discover.libraryPicks")} />}
     {(Object.keys(labels) as (keyof typeof labels)[]).filter(k => k !== "tag" || tags().length || p.draft.tag).map(key =>
       <View class={compact() ? "gap-1" : "flex-row items-center justify-between gap-2"}>
         <Caption text={t(labels[key])} />

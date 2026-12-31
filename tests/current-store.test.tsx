@@ -60,8 +60,12 @@ test("offline details do not request current product data", async () => {
   const app = await open("../App.tsx", { width: 1220, height: 800, storage: storage(false),
     network: { [catalog]: catalogResponse, [endpoint]: () => { calls++; return { body: product(25) }; } } });
   await app.press("id:game-" + id);
-  await app.waitFor("Store description");
+  await app.wait(500);
+  await app.waitUntil(() => !app.shows(english["details.mediaLoading"]));
   expect(calls).toBe(0);
+  expect(app.requests().filter(request => request.url.includes("displaycatalog."))).toEqual([]);
+  expect(app.shows("id:game-description")).toBe(false);
+  expect(app.shows("id:media-retry")).toBe(false);
   expect(app.shows("id:current-store")).toBe(false);
 });
 
@@ -76,4 +80,14 @@ test("a failed current product request can be retried", async () => {
   await app.waitFor("id:store-price");
   expect(app.texts().join(" ")).toContain("25.00");
   expect(calls).toBe(2);
+});
+
+
+test("a missing public quote is shown as unknown rather than a zero price", async () => {
+  const app = await open("../App.tsx", { width: 1220, height: 800, storage: storage(true), network: {
+    [catalog]: catalogResponse, [endpoint]: { body: { productSummaries: [] } },
+  } });
+  await app.press("id:game-" + id);
+  await app.waitFor("Current price: —");
+  expect(app.shows("id:store-price")).toBe(false);
 });

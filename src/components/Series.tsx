@@ -1,4 +1,4 @@
-import { computed, linkedSignal, signal, Text, View } from "nsh";
+import { computed, effect, linkedSignal, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Search, Series as Native } from "xbox-native";
 import { preference, unsaved } from "../core/edits";
@@ -57,7 +57,7 @@ function WorkEditor(p: { initial: Work; index: number; catalog: SeriesCatalog; w
   });
   const invalidDate = () => !!draft().date && !release(draft().date);
   const invalidLink = () => link().startsWith("p:") && !product(link().slice(2));
-  const search = signal("");
+  const search = linkedSignal(() => title());
   const limit = linkedSignal(() => { search(); return 5; });
   const matches = computed(() => {
     const q = search().trim().toLowerCase();
@@ -123,6 +123,13 @@ export function Series() {
   const report = computed(() => seriesReport(current() ?? { name: "", works: [], story: false }, catalog()));
   const full = () => total() >= 2000 || current().works.length >= 250;
   const editor = linkedSignal<{ index: number; work: Work } | null>(() => { account(); current(); return null; });
+  const created = linkedSignal(() => { account(); return ""; });
+  effect(() => {
+    if (!created() || current()?.name !== created()) return;
+    editor();
+    created.set("");
+    editor.set({ index: 0, work: { title: "" } });
+  });
   const seriesName = computed(() => current()?.name);
   const rows = linkedSignal(() => { account(); seriesName(); return 12; });
   async function save(next: SeriesData, done?: () => void) {
@@ -136,7 +143,11 @@ export function Series() {
     return save(groups().map(g => g === current() ? group : g), done);
   }
   function create(group: SeriesData[number]) {
-    void save([...groups(), group], () => { selected.set(group.name); name.set(""); });
+    void save([...groups(), group], () => {
+      selected.set(group.name);
+      name.set("");
+      if (!group.works.length) created.set(group.name);
+    });
   }
   function submitName() {
     const value = name().trim();

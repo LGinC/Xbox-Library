@@ -106,6 +106,7 @@ test("custom played thresholds save fractions and reject progress above 100 perc
 test("random picks use the current search and finish on a playable result", async () => {
   const app = await open("../App.tsx", desktop);
   await app.type("id:search", "ha");
+  await app.press("id:library-tools");
   await app.press("id:dice");
   expect(app.texts().some(s => s.includes("候选游戏 3 款") && s.includes("已应用筛选条件"))).toBe(true);
   await app.waitFor("id:next");
@@ -118,7 +119,14 @@ test("random picks use the current search and finish on a playable result", asyn
 test("reduced motion skips the random draw animation", async () => {
   const app = await open("../App.tsx", { ...desktop, reducedMotion: true, clock: {} });
   app.clock!.pause();
+  await app.press("id:library-tools");
   await app.press("id:dice");
   expect(app.shows("id:next")).toBe(true);
   expect(app.shows("正在抽取游戏…")).toBe(false);
+});
+
+test("the picker remains available through the keyboard shortcut", async () => {
+  const app = await open("../App.tsx", { ...desktop, reducedMotion: true });
+  await app.keyboard.press("r");
+  await app.waitFor("id:next");
 });

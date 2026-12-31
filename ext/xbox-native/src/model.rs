@@ -64,7 +64,9 @@ fn valid_filters(value: &Value) -> bool {
             "tag" => v.as_str().is_some_and(|s| s.chars().count() <= 40),
             "collection" => one_of(
                 v,
-                &["", "weekend", "gems", "almost", "dust", "replay", "recent"],
+                &[
+                    "", "weekend", "gems", "picks", "almost", "dust", "replay", "recent",
+                ],
             ),
             "issues" => one_of(v, &["", "all", "unmatched", "suspect", "error"]),
             "genre" => v.is_string(),

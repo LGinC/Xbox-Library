@@ -9,12 +9,12 @@ import { Action, Caption, Heading } from "../ui/controls";
 export function CurrentStore(p: { product: Resource<StoreProduct | undefined> }) {
   const product = p.product;
   const price = () => product()?.price;
-  return <View testID="current-store" class={product.loading() || product.error() || product() ? "rounded-lg bg-card p-4 gap-3" : "hidden"}>
+  return <View testID="current-store" class="rounded-lg bg-card p-4 gap-3">
     <Heading text={marketNames()[primaryMarket()]} />
     {product.loading() ? <Caption text={t("store.loading")} /> : product.error() ? <View class="flex-row flex-wrap items-center gap-3">
       <Text role="alert" class="text-sm text-destructive">{t("store.failed")}</Text>
       <Action id="store-product-retry" label={t("details.retry")} tap={() => product.refetch()} />
-    </View> : product() && <>
+    </View> : product() ? <>
       {price() && <View testID="store-price" class="gap-1">
         <Caption text={t("store.price")} />
         <View class="flex-row flex-wrap items-center gap-2">
@@ -25,6 +25,7 @@ export function CurrentStore(p: { product: Resource<StoreProduct | undefined> })
           </>}
         </View>
       </View>}
+      {!price() && <Caption text={t("store.price") + ": —"} />}
       {product()!.rating && <View testID="store-rating" class="gap-1">
         <Caption text={t("store.rating")} />
         <Text class="text-sm text-foreground">
@@ -42,6 +43,6 @@ export function CurrentStore(p: { product: Resource<StoreProduct | undefined> })
         </Text>)}
       </View>}
       <Caption text={t("store.updated", { date: dateS(product()!.checkedAt, { dateStyle: "medium", timeStyle: "short" }) })} />
-    </>}
+    </> : <Caption text={t("store.price") + ": —"} />}
   </View>;
 }

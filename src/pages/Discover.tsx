@@ -1,84 +1,66 @@
-import { computed, openUrl, Scroll, Text, View } from "nsh";
+import { computed, Scroll, signal, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Storefront } from "xbox-native";
-import { dateS, nf } from "../core/i18n.js";
-import { switchPage } from "../core/edits";
+import { nf } from "../core/i18n.js";
 import { state } from "../core/state";
-import { attempt, discoverySection as section } from "../store";
-import { catalogRequest } from "../services/products";
-import { Action, Caption, Choice, compact, Heading, pad } from "../ui/controls";
+import { discoveryPassTab as tab, discoverySection as section, sessionEpoch } from "../store";
+import { Action, Choice, compact, Heading, pad } from "../ui/controls";
 import { Arrivals } from "../components/Arrivals";
 import { Leaving } from "../components/Leaving";
 import { CatalogBrowser } from "../components/CatalogBrowser";
 import { StoreSearch } from "../components/StoreSearch";
 import { drops, Wishlist } from "../components/Wishlist";
-import { Community, PlayerCard } from "../components/Social";
-import { HistoryAudit } from "../components/HistoryAudit";
-import { Hunter } from "../components/Hunter";
-import { Series } from "../components/Series";
-import { Installs } from "../components/Installs";
 
-export function openDiscovery(name: string) {
-  section.set(name);
-  return switchPage("discover");
-}
-
-function Health() {
-  const lang = computed(() => state().lang);
-  const report = computed(async ({ signal }) => catalogRequest(signal, token => Storefront.health(token, lang())));
-  return <View testID="health" class="rounded-lg bg-card p-4 gap-3">
+function GamePass(p: { active: boolean }) {
+  const platform = signal("all");
+  const visited = computed<string[]>(previous => previous?.includes(tab()) ? previous : [...(previous ?? []), tab()]);
+  return <View class="flex-1 gap-3">
     <View class="flex-row flex-wrap items-center gap-2">
-      <Heading text={t("discover.health")} />
-      <View class="flex-1" />
-      <Action icon="sync" id="health-refresh" label={t("leaving.refresh")} disabled={report.loading()} tap={() => report.refetch()} />
+      {([["catalog", "discover.catalog"], ["arrivals", "arrivals.title"], ["leaving", "leaving.title"]] as const).map(([key, label]) =>
+        <Action id={"pass-tab-" + key} active={tab() === key} label={t(label)} tap={() => tab.set(key)} />)}
+      <Choice id="pass-platform" label={t("filters.device")} value={platform()} change={platform.set}
+        options={{ all: t("filters.allDevices"), console: "Xbox", pc: "PC" }} />
     </View>
-    {report.loading() ? <Caption text={t("leaving.loading")} /> : report.error() ?
-      <Text role="alert" class="text-sm text-destructive">{t("discover.healthFailed")}</Text> : report() && <>
-      <Text role="status" class={report()!.healthy ? "text-primary font-semibold" : "text-warning font-semibold"}>
-        {t(report()!.healthy ? "discover.healthy" : "discover.outage")}
-      </Text>
-      <Caption text={t("leaving.updated", { date: dateS(report()!.updated, { dateStyle: "medium", timeStyle: "short" }) })} />
-      {report()!.services.map(service => <View class="flex-row items-center gap-2 border-t border-border pt-2">
-        <Text class="flex-1 text-sm text-foreground">{service.name}</Text>
-        <Text class={service.issue ? "flex-1 text-end text-sm text-warning" : "text-sm text-primary"}>{service.issue || t("discover.operational")}</Text>
-      </View>)}
-    </>}
-    <View class="items-start"><Action label={t("discover.health") + " ↗"} tap={() => attempt(() => openUrl("https://support.xbox.com/xbox-live-status"))} /></View>
+    <Each of={["catalog", "arrivals", "leaving"]} key={name => name}>{name => {
+      const opened = computed(() => visited().includes(name()));
+      return <Scroll class={tab() === name() ? "flex-1" : "hidden"} testID={"pass-scroll-" + name()} contentStyle={{ paddingBottom: 32, gap: 16 }}>
+        {opened() && (name() === "catalog" ? <CatalogBrowser section="pass" platform={platform()} active={p.active && tab() === name()} /> :
+          name() === "arrivals" ? <Arrivals platform={platform()} active={p.active && tab() === name()} /> :
+            <Leaving platform={platform()} active={p.active && tab() === name()} />)}
+      </Scroll>;
+    }}
+    </Each>
   </View>;
 }
 
 export function Discover() {
-  const online = computed(() => state().settings.online);
-  const tabs = () => ({
-    search: t("discover.search"), pass: t("device.gamePass"), arrivals: t("arrivals.title"), leaving: t("leaving.title"),
-    store: t("discover.charts"), wishlist: t("wish.title") + (drops() ? " · " + nf(drops()) : ""),
-    hunter: t("hunter.title"), series: t("series.title"),
-    community: t("discover.community"), installs: t("installs.title"), history: t("historyAudit.title"), health: t("discover.health"),
+  const account = computed(() => state().accountId);
+  const visited = computed<{ account: string | null | undefined; epoch: number; names: string[] }>(previous => {
+    const name = section();
+    const current = account(), epoch = sessionEpoch();
+    const names = previous?.account === current && previous?.epoch === epoch ? previous.names : [];
+    return { account: current, epoch, names: names.includes(name) ? names : [...names, name] };
   });
-  return <View class="flex-1" testID="discover-page" style={{ paddingHorizontal: pad(), paddingTop: compact() ? 8 : 16 }}>
-    {compact() ? <View class="flex-row items-center flex-wrap gap-2 justify-between">
-      <Heading text={t("discover.title")} />
-      <Choice id="discover-section" label={t("discover.title")} options={tabs()} value={section()} change={section.set} />
-    </View> : <View class="flex-row flex-wrap gap-1">
-      {Object.entries(tabs()).map(([name, label]) => <Action id={"discover-" + name} active={section() === name} flat
-        label={label} tap={() => section.set(name)} />)}
-    </View>}
-    <Scroll class="flex-1" contentStyle={{ paddingTop: 16, paddingBottom: 32, gap: 16 }}>
-      {drops() > 0 && section() !== "wishlist" && <View class="items-start">
-        <Action id="price-alert" icon="down" active label={t("wish.drops", { count: nf(drops()) })} tap={() => section.set("wishlist")} />
-      </View>}
-      {section() === "wishlist" ? <Wishlist /> : section() === "installs" ? <Installs /> :
-        section() === "hunter" ? <Hunter /> : section() === "series" ? <Series /> :
-        !online() ? <Caption text={t("leaving.offline")} /> : <>
-          {section() === "search" && <StoreSearch />}
-          {section() === "pass" && <CatalogBrowser section="pass" />}
-          {section() === "arrivals" && <Arrivals />}
-          {section() === "leaving" && <Leaving />}
-          {section() === "store" && <CatalogBrowser section="store" />}
-          {section() === "community" && <><PlayerCard /><Community /></>}
-          {section() === "history" && <HistoryAudit />}
-          {section() === "health" && <Health />}
-        </>}
+  const tabs = () => ({ search: t("discover.search"), pass: t("device.gamePass"), store: t("discover.charts"),
+    wishlist: t("wish.title") + (drops() ? " · " + nf(drops()) : "") });
+  const hasPass = computed(() => visited().names.includes("pass"));
+  return <View class="flex-1 gap-3" testID="discover-page" style={{ paddingHorizontal: pad(), paddingTop: compact() ? 8 : 16 }}>
+    <Heading text={t("discover.title")} />
+    <Scroll testID="discover-navigation" horizontal class="h-11 shrink-0" fadingEdgeLength={12} scrollsToTop={false}>
+      <View class="flex-row gap-1">
+        {Object.entries(tabs()).map(([name, label]) => <Action id={"discover-" + name} active={section() === name} flat
+          label={label} tap={() => section.set(name)} />)}
+      </View>
     </Scroll>
+    {drops() > 0 && section() !== "wishlist" && <View class="items-start">
+      <Action id="price-alert" icon="down" active label={t("wish.drops", { count: nf(drops()) })} tap={() => section.set("wishlist")} />
+    </View>}
+    <View class={section() === "pass" ? "flex-1" : "hidden"}>{hasPass() && <GamePass active={section() === "pass"} />}</View>
+    <Each of={["search", "store", "wishlist"]} key={name => name}>{name => {
+      const opened = computed(() => visited().names.includes(name()));
+      return <Scroll class={section() === name() ? "flex-1" : "hidden"} testID={"discover-scroll-" + name()} contentStyle={{ paddingBottom: 32, gap: 16 }}>
+        {opened() && (name() === "search" ? <StoreSearch /> : name() === "store" ? <CatalogBrowser section="store" active={section() === "store"} /> : <Wishlist />)}
+      </Scroll>;
+    }}
+    </Each>
   </View>;
 }

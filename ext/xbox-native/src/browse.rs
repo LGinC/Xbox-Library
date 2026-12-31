@@ -38,6 +38,13 @@ fn collection(row: &Value, name: &str, now: i64) -> bool {
     const DAY: i64 = 86_400_000;
     let last = row["last"].as_i64();
     match name {
+        "picks" => {
+            !flag(&row["played"])
+                && game(row)
+                && number(&row["meta"])
+                    .or_else(|| number(&row["user"]).map(|score| score * 10.0))
+                    .is_some_and(|score| score >= 80.0)
+        }
         "weekend" => {
             !flag(&row["played"])
                 && chinese(row)

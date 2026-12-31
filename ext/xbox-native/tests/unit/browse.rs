@@ -2,6 +2,24 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn unplayed_picks_use_library_scores_without_assuming_ownership() {
+    let rows = vec![
+        json!({"owned":false,"meta":80,"user":4}),
+        json!({"user":8}),
+        json!({"meta":79,"user":9}),
+        json!({"meta":90,"played":true}),
+        json!({"meta":90,"type":"Application"}),
+        json!({}),
+    ];
+    assert_eq!(
+        filter(&rows, "all", &json!({"collection":"picks"}), ""),
+        vec![0, 1]
+    );
+    let mut data = json!({});
+    assert!(crate::model::preference(&mut data, "filters", json!({"collection":"picks"})).is_ok());
+}
+
+#[test]
 fn smart_collections_cover_all_presets_and_boundaries() {
     let now = 1_800_000_000_000;
     let day = 86_400_000;

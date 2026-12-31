@@ -68,6 +68,7 @@ test("choosing a default and favorites changes Store requests and keeps goals an
   await app.press("id:close");
   await app.press("id:discover");
   await app.press("id:discover-wishlist");
+  await app.press("id:watch-manage-" + productId);
   const jp = productId + "-JP", us = productId + "-US";
   await app.press("id:goal-" + jp);
   await app.type("id:target-price-" + jp, "1500.5");

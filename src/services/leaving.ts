@@ -10,6 +10,10 @@ export function leavingCatalog(token: number, force: boolean) {
   return Catalog.leaving(token, force, days => days.map(departureDeadline));
 }
 
+export function cachedLeaving() {
+  return Catalog.cachedLeaving(days => days.map(departureDeadline));
+}
+
 export function leavingRemaining(day: number, now = Date.now()) {
   const ms = departureDeadline(day) - now;
   if (ms <= 0) return { kind: "expired" as const, value: 0 };

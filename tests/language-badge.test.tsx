@@ -5,13 +5,14 @@ test("Traditional Chinese uses the Taiwan catalog and prioritizes Traditional ov
   const games = [{ id: "race", source: "xbox", name: "Forza", productId, supportedLanguages: ["zh-Hans", "zh-Hant"] }];
   const app = await open("../App.tsx", {
     width: 1220, height: 900, reducedMotion: true,
-    storage: { testLibrary: JSON.stringify({ games, lang: "zh-TW", settings: { online: false } }) },
+    storage: { testLibrary: JSON.stringify({ games, lang: "zh-TW", settings: { online: true },
+      mc: { race: { status: "ok", genres: [], ts: Date.now() } }, hltb: { race: { status: "ok", ts: Date.now() } } }) },
     network: { [catalog]: { body: { Products: [{ ...game, LocalizedProperties: [
       ...game.LocalizedProperties, { Language: "zh-Hant", ProductTitle: "極限競速" },
     ] }] } } },
   });
   await app.waitFor("極限競速");
-  expect(app.requests()[0].url).toContain("languages=zh-tw,en-us,neutral");
+  expect(app.requests().find(request => request.url.includes("displaycatalog."))!.url).toContain("languages=zh-tw,en-us,neutral");
   expect(app.shows("id:game-race >> text:繁體中文")).toBe(true);
   await app.press("id:game-race");
   await app.press("id:details-languages");

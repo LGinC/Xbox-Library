@@ -9,9 +9,10 @@ test("clearing the cache preserves the library and reloads game details", async 
   const app = await open("../App.tsx", {
     width: 1220, height: 800, clock: { time: start }, reducedMotion: true,
     storage: { testLibrary: JSON.stringify({
-      lang: "zh-CN", settings: { online: false },
-      games: [{ id, name: "Racing", productId, source: "xbox", localized: { "zh-CN": { name: "赛车" } } }],
+      lang: "zh-CN", settings: { online: true },
+      games: [{ id, name: "Racing", productId, source: "xbox", localized: { "zh-CN": { name: "赛车", nameVerified: true } } }],
       marks: { [id]: { note: "保留的笔记" } },
+      mc: { [id]: { status: "ok", genres: [], ts: start } }, hltb: { [id]: { status: "ok", ts: start } },
     }) },
     network: { [catalog]: () => ({ delay: ++calls === 2 ? 1000 : 0, body: { Products: [{ ProductId: productId, LocalizedProperties: [
       { Language: "zh-CN", ProductDescription: "游戏介绍",

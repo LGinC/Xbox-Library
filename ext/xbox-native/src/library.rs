@@ -293,7 +293,7 @@ impl Library {
             },
         )
         .await?;
-        if key == "lang" {
+        if key == "lang" || (key == "online" && require_online().is_err()) {
             localize::cancel();
         }
         Ok(())

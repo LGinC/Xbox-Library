@@ -13,12 +13,59 @@ const localizedGame = {
   })),
 };
 
+test("offline startup keeps untranslated and cached titles without requesting localization", async () => {
+  const games = [
+    { id: "missing", productId, source: "xbox", name: "Forza" },
+    { id: "cached", productId: "9NBL00000001", source: "xbox", name: "Other",
+      localized: { "zh-CN": { name: "已缓存的名称", nameVerified: true } } },
+  ];
+  const app = await open("../App.tsx", { width: 1220, height: 800, clock: {},
+    storage: { testLibrary: JSON.stringify({ lang: "zh-CN", settings: { online: false }, games }) },
+    network: { [catalog]: { body: { Products: [localizedGame] } } } });
+  await app.waitFor("id:game-missing");
+  await app.clock!.runFor(2000);
+  expect(app.requests().filter(request => request.url.includes("displaycatalog.")).length).toBe(0);
+  expect(app.shows("部分游戏资料加载失败，可从 Xbox 刷新后重试。")).toBe(false);
+  const saved = JSON.parse(app.storage().testLibrary).games;
+  expect(saved[0].localized).toBe(undefined);
+  expect(saved[1].localized["zh-CN"].name).toBe("已缓存的名称");
+});
+
+test("turning offline cancels pending localization before another batch", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  const games = Array.from({ length: 21 }, (_, i) => ({
+    id: "g" + i, name: "Game " + i, source: "xbox", productId: "9NBL" + String(i).padStart(8, "0"),
+  }));
+  const mc = Object.fromEntries(games.map(game => [game.id, { status: "ok", genres: [], ts: start }]));
+  const hltb = Object.fromEntries(games.map(game => [game.id, { manual: true, main: 1 }]));
+  const app = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start }, reducedMotion: true,
+    storage: { testLibrary: JSON.stringify({ lang: "zh-CN", settings: { online: true }, games, mc, hltb }) },
+    network: { [catalog]: { delay: 5000, body: { Products: [] } } } });
+  app.clock!.pause();
+  const requests = () => app.requests().filter(request => request.url.includes("displaycatalog."));
+  await app.waitUntil(() => requests().length === 1);
+  await app.press("id:settings");
+  await app.press("联网查询 Xbox、商店、评分、时长和汇率");
+  await app.waitUntil(() => JSON.parse(app.storage().testLibrary).settings.online === false);
+  await app.clock!.runFor(6000);
+  expect(requests().length).toBe(1);
+  expect(JSON.parse(app.storage().testLibrary).games[0].localized).toBe(undefined);
+});
+
+const freshScores = (games: { id: string }[]) => {
+  const ts = Date.now();
+  return {
+    mc: Object.fromEntries(games.map(game => [game.id, { status: "ok", genres: [], ts }])),
+    hltb: Object.fromEntries(games.map(game => [game.id, { status: "ok", ts }])),
+  };
+};
+
 test("a short desktop list already has the next wheel movement rendered during localization", async () => {
   const games = Array.from({ length: 1729 }, (_, i) => ({
     id: "g" + i, name: "Game " + i, source: "xbox",
     productId: i < 1446 ? "9NBL" + String(i).padStart(8, "0") : undefined,
   }));
-  const testLibrary = JSON.stringify({ games, settings: { online: false }, sort: { key: "user", dir: "desc" } });
+  const testLibrary = JSON.stringify({ games, ...freshScores(games), settings: { online: true }, sort: { key: "user", dir: "desc" } });
   let requests = 0;
   const app = await open("../App.tsx", {
     platform: "windows", width: 1220, height: 540, clock: {}, storage: { testLibrary },
@@ -65,7 +112,7 @@ test("fast scrolling fills a large library before applying background translatio
     productId: i === 0 ? productId : "9NBL" + String(i).padStart(8, "0"),
     localized: i < 41 ? undefined : { "zh-CN": {} },
   }));
-  const library = JSON.stringify({ games, home: { collapsed: true }, settings: { online: false } });
+  const library = JSON.stringify({ games, ...freshScores(games), home: { collapsed: true }, settings: { online: true } });
   const app = await open("../App.tsx", {
     width: 1220, height: 800, reducedMotion: true, clock: {},
     storage: { testLibrary: library },
@@ -203,6 +250,7 @@ test("the selected report, grid and library search survive a score refresh", asy
 test("the picker keeps the drawn game and opens its current details", async () => {
   const { app, finish } = await refreshingLibrary();
   await app.type("id:search", "Halo");
+  await app.press("id:library-tools");
   await app.press("id:dice");
   await app.waitFor("id:next");
   await finish();
@@ -234,7 +282,7 @@ test("manual input survives a background Xbox title translation", async () => {
   const games = [{ id: "p:" + productId, productId, source: "xbox", name: "Forza" }];
   const app = await open("../App.tsx", {
     width: 1000, height: 700,
-    storage: { testLibrary: JSON.stringify({ games, settings: { online: false } }) },
+    storage: { testLibrary: JSON.stringify({ games, ...freshScores(games), settings: { online: true } }) },
     network: { [catalog]: { delay: 2500, body: { Products: [localizedGame] } } },
   });
   await app.press("添加游戏");

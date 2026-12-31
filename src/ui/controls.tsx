@@ -50,7 +50,7 @@ export function Action(p: { label: string; hint?: string; tap: () => void; icon?
   };
   return <Button testID={p.id} accessibilityLabel={p.hint ?? p.label} selected={p.active} disabled={p.disabled}
       tooltip={p.iconOnly || p.hint ? <Tooltip class="bg-accent rounded px-3 py-2"><Text class="text-sm text-foreground">{p.hint ?? p.label}</Text></Tooltip> : undefined}
-      class="flex-row items-center justify-center gap-2 rounded-md h-10 focus-visible:ring-2 focus-visible:ring-ring active:opacity-70 disabled:opacity-40"
+      class="flex-row items-center justify-center gap-2 rounded-md min-h-10 max-w-full py-2 focus-visible:ring-2 focus-visible:ring-ring active:opacity-70 disabled:opacity-40"
       style={{
         paddingHorizontal: (p.iconOnly ? 10 : 14) - (p.primary ? 1 : 0),
         backgroundColor: background(),
@@ -60,13 +60,13 @@ export function Action(p: { label: string; hint?: string; tap: () => void; icon?
       }}
       hoverStyle={{ backgroundColor: p.primary ? token("button-hover") : p.active ? token("button-lit") : token("accent") }} onPress={() => p.tap()}>
     {p.icon && <Icon name={p.icon} color={fg()} />}
-    {!p.iconOnly && <Text class="text-sm font-semibold" style={{ color: fg() }}>{p.label}</Text>}
+    {!p.iconOnly && <Text class="shrink text-sm font-semibold" style={{ color: fg() }}>{p.label}</Text>}
   </Button>;
 }
 
-export function Field(p: { id: string; label: string; value: string; edit: (s: string) => void; hint?: string; lines?: number; inputRef?: (el: InputRef) => void; max?: number }) {
+export function Field(p: { id: string; label: string; value: string; edit: (s: string) => void; submit?: () => void; hint?: string; lines?: number; inputRef?: (el: InputRef) => void; max?: number }) {
   return <Input testID={p.id} accessibilityLabel={p.label} ref={p.inputRef} value={p.value}
-      onChange={e => p.edit(e.value)} multiline={!!p.lines} placeholder={p.hint ?? p.label} maxLength={p.max}
+      onChange={e => p.edit(e.value)} onSubmit={p.submit} multiline={!!p.lines} placeholder={p.hint ?? p.label} maxLength={p.max}
       autoCorrect={false} autoCapitalize="none"
       class="rounded-md border border-border bg-input px-3 text-[15px] text-foreground focus:border-primary"
       style={{ height: p.lines ?? 40, paddingVertical: p.lines ? 12 : 0, placeholderColor: token("placeholder") }} />;
@@ -74,11 +74,11 @@ export function Field(p: { id: string; label: string; value: string; edit: (s: s
 
 export function Choice(p: { id?: string; label: string; value: string; options: Record<string,string>; change: (v: string) => void; width?: number }) {
   const trigger = <View class="flex-row items-center justify-between gap-2 rounded-md bg-muted h-10 px-3 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-      style={{ width: p.width ?? 176 }}>
+      style={{ width: p.width ?? 176, maxWidth: "100%" }}>
       <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{p.options[p.value] ?? p.label}</Text>
       <Icon name="down" size={15} />
     </View>;
-  return <Select testID={p.id} accessibilityLabel={p.label} value={p.value} offset={5}
+  return <Select testID={p.id} class="max-w-full" accessibilityLabel={p.label} value={p.value} offset={5}
     onChange={e => { if (e.value != null) p.change(e.value); }}
     items={Object.entries(p.options).map(([value, title]) => ({ value, title }))}
     popupClass="rounded-md bg-secondary p-1 border border-border text-foreground"
@@ -119,8 +119,8 @@ export function Sheet(p: { title: string; close: () => void; closeId?: string; c
         width: Math.min(p.width ?? 560, windowSize().width - 2 * Math.max(compact() ? 8 : 16, safeArea().left, safeArea().right)),
         maxHeight: windowSize().height - 2 * Math.max(24, safeArea().top, safeArea().bottom),
       }}>
-    {p.open && <View class="flex-row items-center justify-between pe-3 py-3 border-b border-border" style={{ paddingStart: compact() ? 12 : 24 }}>
-      <Heading text={p.title} />
+    {p.open && <View class="flex-row items-center justify-between gap-3 pe-3 py-3 border-b border-border" style={{ paddingStart: compact() ? 12 : 24 }}>
+      <View class="flex-1 min-w-0"><Heading text={p.title} /></View>
       <Action flat iconOnly icon="close" label={t("common.close")} tap={p.close} id={p.closeId ?? "close"} />
     </View>}
     {p.open && (p.scroll === false ? p.children : <Scroll class="shrink" contentClass={compact() ? "p-3 gap-3" : "p-6 gap-4"}>{p.children}</Scroll>)}

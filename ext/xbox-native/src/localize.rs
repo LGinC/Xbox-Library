@@ -247,6 +247,9 @@ pub(crate) async fn run(
     force: bool,
     progress: &Callback<SyncProgress>,
 ) -> Result<String, String> {
+    if !force && library::require_online().is_err() {
+        return Ok(String::new());
+    }
     let (tx, mut stop) = oneshot::channel();
     global::<Pending>().with(|pending| pending.0.set(Some(tx)));
     let region = region(lang)?;

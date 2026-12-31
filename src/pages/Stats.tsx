@@ -3,15 +3,13 @@ import { Bars, Collection, Personal, Ratings } from "../components/Reports";
 import { PlayStats, Recap, SyncHistory } from "../components/Recap";
 import { Spending } from "../components/Spending";
 import { PassValue } from "../components/PassValue";
-import { Leaving } from "../components/Leaving";
-import { Arrivals } from "../components/Arrivals";
 import { analyze, summaryText, type BacklogKey, type Summary } from "../services/report";
 import { t } from "nsh/i18n";
 import { HU, dateS, fmtMin, fmtRatio, genreName, nf } from "../core/i18n.js";
 import { byId, index, state } from "../core/state";
 import { Action, Caption, Choice, Heading, Meter, pad, wide } from "../ui/controls";
 import { busy } from "../store";
-import { preference } from "../core/edits";
+import { openDiscovery, preference } from "../core/edits";
 
 function Overview(p: { stats: () => Summary }) {
   const stats = p.stats;
@@ -56,8 +54,13 @@ function Overview(p: { stats: () => Summary }) {
       <Bars title={t("byYear")} data={purchases()} />
     </View>
     <View class="gap-4" style={{ flex: wide() ? 1 : undefined }}>
-      <Leaving />
-      <Arrivals />
+      <View class="rounded-lg bg-card p-5 gap-3" testID="stats-pass-navigation">
+        <Heading text={t("device.gamePass")} />
+        <View class="flex-row flex-wrap gap-2">
+          {([["catalog", "discover.catalog"], ["arrivals", "arrivals.title"], ["leaving", "leaving.title"]] as const).map(([name, label]) =>
+            <Action id={"stats-pass-" + name} label={t(label)} tap={() => openDiscovery("pass", name)} />)}
+        </View>
+      </View>
       <Bars title={t("ratingCompare")} data={values()} color={token("info")} />
       <Bars title={t("gap")} data={gaps()} color={token("warning")} />
       <Bars title={t("genre")} data={genres()} />
@@ -102,7 +105,7 @@ export function Stats() {
     <View class="flex-row flex-wrap gap-2">
       {(["overview", "personal", "collection", "ratings"] as const).map(name => <Action label={t(`report.${name}`)} id={"report-" + name}
         active={tab() === name} flat tap={() => tab.set(name)} />)}
-      {([["recap", "activity.recap"], ["history", "activity.title"], ["spending", "spending.title"], ["pass", "device.gamePass"]] as const).map(([name,key]) =>
+      {([["recap", "activity.recap"], ["history", "activity.title"], ["spending", "spending.title"], ["pass", "pass.title"]] as const).map(([name,key]) =>
         <Action label={t(key)} id={"report-" + name} active={tab() === name} flat tap={() => tab.set(name)} />)}
     </View>
     {tab() === "pass" ? <PassValue /> : tab() === "recap" ? <Recap /> : tab() === "history" ? <SyncHistory /> : tab() === "spending" ? <Spending /> :

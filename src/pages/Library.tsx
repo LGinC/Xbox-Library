@@ -236,8 +236,9 @@ export function Library(p: { input: (ref: InputRef) => void }) {
             hint={t("filters.search") + (compact() ? "" : "   /")} />
         </View>
         {canClear() && <Action icon="close" iconOnly label={t("filters.clear")} tap={resetFilters} />}
-        {!showHome() && <Action id="home-toggle" icon="dice" iconOnly label={t("home.show")} tap={() => homeOpen.set(true)} />}
+        {!showHome() && <Action id="home-toggle" icon="pad" iconOnly label={t("home.show")} tap={() => homeOpen.set(true)} />}
         <Action icon="filter" iconOnly={compact()} label={t("chooseFilter")} active={active()} tap={() => show("filters")} id="filters" />
+        <Action icon="more" iconOnly={compact()} label={t("library.tools")} tap={() => show("libraryTools")} id={games().length ? "library-tools" : undefined} />
       </View>
       <View class="flex-row gap-2 items-center">
         <Choice label={t("sort.label")} options={labels()} value={sort().key}

@@ -4,8 +4,10 @@ import { auth, catalog, game, orders, owned, productId } from "./fixtures/xbox";
 const id = "p:" + productId;
 const storage = {
   testLibrary: JSON.stringify({
-    lang: "zh-CN", settings: { online: false },
-    games: [{ id, name: "Racing", productId, source: "xbox", localized: { "zh-CN": { name: "赛车" } } }],
+    lang: "zh-CN", settings: { online: true },
+    games: [{ id, name: "Racing", productId, source: "xbox", localized: { "zh-CN": { name: "赛车", nameVerified: true } } }],
+    mc: { [id]: { status: "notfound", ts: Date.now() } },
+    hltb: { [id]: { status: "notfound", ts: Date.now() } },
   }),
 };
 const shot = (name: string) => ({ ImagePurpose: "Screenshot", Uri: "//store-images.s-microsoft.com/" + name });
@@ -26,6 +28,57 @@ const body = { Products: [{ ProductId: productId, LocalizedProperties: [
     CMSVideos: [{ ...clips[0], Caption: "首发宣传片" }, ...clips.slice(1)],
   },
 ] }] };
+
+test("offline details leave an empty cache alone and load after going online", async () => {
+  const offline = JSON.parse(storage.testLibrary);
+  offline.settings.online = false;
+  const app = await open("../App.tsx", { width: 1220, height: 800,
+    storage: { testLibrary: JSON.stringify(offline) }, network: { [catalog]: { body } } });
+  const catalogRequests = () => app.requests().filter(request => request.url.includes("displaycatalog."));
+  await app.press("id:game-" + id);
+  await app.waitUntil(() => !app.shows("正在加载媒体内容…"));
+  expect(app.shows("id:game-description")).toBe(false);
+  expect(app.shows("id:media-retry")).toBe(false);
+  expect(catalogRequests().length).toBe(0);
+  await app.press("id:close");
+  await app.press("id:settings");
+  await app.press("联网查询 Xbox、商店、评分、时长和汇率");
+  await app.waitUntil(() => JSON.parse(app.storage().testLibrary).settings.online === true);
+  await app.press("id:close");
+  await app.press("id:game-" + id);
+  await app.waitFor("id:game-description");
+  expect(catalogRequests().length).toBe(1);
+});
+
+test("offline details use expired cached media and refresh after going online", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  let calls = 0;
+  const app = await open("../App.tsx", { width: 1220, height: 800, storage, clock: { time: start },
+    network: { [catalog]: () => ({ body: { Products: [{ ProductId: productId, LocalizedProperties: [{
+      Language: "zh-CN", ProductDescription: ++calls === 1 ? "缓存介绍" : "更新介绍",
+      Images: [{ ...shot("cover"), ImagePurpose: "BoxArt" }, shot("shot")],
+      CMSVideos: [{ VideoPurpose: "trailer", HLS: trailer }],
+    }] }] } }) } });
+  await app.press("id:game-" + id);
+  await app.waitFor("缓存介绍");
+  await app.press("id:close");
+  app.clock!.setSystemTime(start + 8 * 86400000);
+  await app.press("id:settings");
+  await app.press("联网查询 Xbox、商店、评分、时长和汇率");
+  await app.waitUntil(() => JSON.parse(app.storage().testLibrary).settings.online === false);
+  await app.press("id:close");
+  await app.press("id:game-" + id);
+  await app.waitFor("缓存介绍");
+  expect(calls).toBe(1);
+  await app.press("id:close");
+  await app.press("id:settings");
+  await app.press("联网查询 Xbox、商店、评分、时长和汇率");
+  await app.waitUntil(() => JSON.parse(app.storage().testLibrary).settings.online === true);
+  await app.press("id:close");
+  await app.press("id:game-" + id);
+  await app.waitFor("更新介绍");
+  expect(calls).toBe(2);
+});
 
 test("damaged Simplified Chinese catalog text falls back to official Traditional Chinese", async () => {
   const productId = "9N1234567890";
@@ -51,7 +104,7 @@ test("damaged Simplified Chinese catalog text falls back to official Traditional
     product(otherId, "zh-Hans", "正常游戏", "正常的游戏简介。")];
   const traditional = [product(productId, "zh-Hant", title, description)];
   const app = await open("../App.tsx", {
-    width: 1220, height: 900, storage: { testLibrary: JSON.stringify({ games, lang: "zh-CN", settings: { online: false } }) },
+    width: 1220, height: 900, storage: { testLibrary: JSON.stringify({ games, lang: "zh-CN", settings: { online: true } }) },
     network: { [catalog]: request => ({ body: { Products: (request.url.includes("languages=zh-tw") ? traditional : simplified)
       .filter(item => request.url.includes(item.ProductId)) } }) },
   });
@@ -93,7 +146,7 @@ test("damaged descriptions fall back to English if the nearby catalog fails", as
   await app.waitFor("id:game-description");
   expect(app.texts().join(" ")).toContain("Race on the track.");
   expect(app.shows("赛车")).toBe(true);
-  expect(app.requests().map(r => r.url.split("languages=")[1]?.split(",")[0])).toEqual(["zh-cn", "zh-tw", "en-us"]);
+  expect(app.requests().filter(r => r.url.includes("displaycatalog.")).map(r => r.url.split("languages=")[1]?.split(",")[0])).toEqual(["zh-cn", "zh-tw", "en-us"]);
 });
 
 test("the official website works without other media and never uses the support link", async () => {
@@ -115,21 +168,22 @@ test("the official website works without other media and never uses the support 
   await app.press("id:game-" + id);
   await app.waitFor("id:official-website");
   // A catalog without cover, screenshots, or trailers probes the nearby and English locales once.
-  expect(app.requests().length).toBe(3);
+  expect(app.requests().filter(r => r.url.includes("displaycatalog.")).length).toBe(3);
 });
 
 test("a cache miss fetches localized media once and stores it separately from game records", async () => {
   const app = await open("../App.tsx", { width: 1220, height: 800, storage,
     network: { [catalog]: { body }, [trailer]: { status: 404 }, [stream]: { body: mediaPlaylist } } });
   await app.waitFor("id:game-" + id);
-  expect(app.requests().length).toBe(0);
+  expect(app.requests().filter(r => r.url.includes("displaycatalog.")).length).toBe(0);
   await app.press("id:game-" + id);
   await app.waitFor("id:game-description");
   expect(app.shows("id:official-website")).toBe(false);
   expect(app.texts().join(" ")).toContain("探索墨西哥");
   expect(app.shows("Racing in Mexico")).toBe(false);
-  expect(app.requests()[0].url).toContain("languages=zh-cn,en-us,neutral");
-  expect(Object.keys(app.requests()[0].headers).some(key => key.toLowerCase() === "authorization")).toBe(false);
+  const request = app.requests().find(r => r.url.includes("displaycatalog."))!;
+  expect(request.url).toContain("languages=zh-cn,en-us,neutral");
+  expect(Object.keys(request.headers).some(key => key.toLowerCase() === "authorization")).toBe(false);
   const collapsed = app.layout("id:game-description")!.height;
   await app.press("id:description-toggle");
   expect(app.layout("id:game-description")!.height > collapsed).toBe(true);
@@ -265,7 +319,7 @@ test("store facts are available without a description and fit a narrow screen", 
   await app.press("id:close");
   await app.press("id:game-" + id);
   await app.waitFor("id:store-facts");
-  expect(app.requests().length).toBe(1);
+  expect(app.requests().filter(r => r.url.includes("displaycatalog.")).length).toBe(1);
 });
 
 test("sync seeds localized detail records without another catalog call on open", async () => {
@@ -588,7 +642,7 @@ test("DASH and HLS keep the selected quality across source changes and never cop
   expect(app.accessibility("id:trailer-copy")?.name).toBe("复制 360p 视频链接（不含音频）");
   await app.press("id:trailer-copy");
   expect(app.clipboard()).toBe(new URL("low.mp4.m3u8", stream).href);
-  expect(app.requests().slice(1).map(r => r.url)).toEqual([dash, trailer, stream]);
+  expect(app.requests().filter(r => /\.(m3u8|mpd)(\?|$)/.test(r.url)).map(r => r.url)).toEqual([dash, trailer, stream]);
   await app.press("id:trailer-close");
 });
 
@@ -676,7 +730,7 @@ test("failed trailer probes leave the clipboard intact and closing details cance
   await app.press("id:close");
   await app.wait(1200);
   expect(app.clipboard()).toBe(legacy);
-  expect(app.requests().slice(1).map(r => r.url)).toEqual([trailer, stream, trailer]);
+  expect(app.requests().filter(r => /\.(m3u8|mpd)(\?|$)/.test(r.url)).map(r => r.url)).toEqual([trailer, stream, trailer]);
 });
 
 test("a timed out DASH probe preserves the query on fallback and retries after both URLs fail", async () => {
@@ -708,7 +762,7 @@ test("a timed out DASH probe preserves the query on fallback and retries after b
   await app.waitFor("id:trailer-video");
   await app.press("id:trailer-copy");
   expect(app.clipboard()).toBe(backup);
-  expect(app.requests().slice(1).map(r => r.url)).toEqual([dash, backup, dash, backup]);
+  expect(app.requests().filter(r => /\.(m3u8|mpd)(\?|$)/.test(r.url)).map(r => r.url)).toEqual([dash, backup, dash, backup]);
 });
 
 test("a late playlist cannot replace a switched source and a malformed manifest keeps the original URL", async () => {

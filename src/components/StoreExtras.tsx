@@ -39,25 +39,27 @@ function Reviews(p: { id: string }) {
   </View>;
 }
 
-function Support(p: { id: string }) {
+type DisplayedInfo = { developer?: string | null; publisher?: string | null; website?: string | null };
+
+function Support(p: { id: string } & DisplayedInfo) {
   const info = computed(async ({ signal }) => catalogRequest(signal, token => Storefront.support(token, p.id, locale(), primaryMarket())));
   return <View class="gap-2 items-start" testID="store-support">
     {info.loading() ? <Caption text={t("store.loading")} /> : info.error() ? <>
       <Caption text={t("store.failed")} /><Action label={t("details.retry")} tap={() => info.refetch()} />
     </> : info() && <>
-      {info()!.developer && <Caption text={t("details.developer") + " · " + info()!.developer} />}
-      {info()!.publisher && <Caption text={t("details.publisher") + " · " + info()!.publisher} />}
+      {info()!.developer && info()!.developer !== p.developer && <Caption text={t("details.developer") + " · " + info()!.developer} />}
+      {info()!.publisher && info()!.publisher !== p.publisher && <Caption text={t("details.publisher") + " · " + info()!.publisher} />}
       {info()!.devices && <Caption text={t("arrivals.platforms", { platforms: info()!.devices! })} />}
       {info()!.playAnywhere && <Text class="text-sm text-primary">Xbox Play Anywhere</Text>}
       <View class="flex-row flex-wrap gap-2">
-        {(["website", "support", "privacy"] as const).map(key => info()![key] &&
+        {(["website", "support", "privacy"] as const).map(key => info()![key] && (key !== "website" || info()!.website !== p.website) &&
           <Action label={t(key === "website" ? "details.officialWebsite" : `reviews.${key}`) + " ↗"} tap={() => attempt(() => openUrl(info()![key]!))} />)}
       </View>
     </>}
   </View>;
 }
 
-export function StoreExtras(p: { id: string }) {
+export function StoreExtras(p: { id: string } & DisplayedInfo) {
   const tab = signal("");
   return <View class="gap-3">
     <View class="flex-row flex-wrap gap-2">
@@ -67,6 +69,6 @@ export function StoreExtras(p: { id: string }) {
     {tab() === "editions" && <Editions id={p.id} />}
     {tab() === "markets" && <MarketComparison id={p.id} />}
     {tab() === "reviews" && <Reviews id={p.id} />}
-    {tab() === "support" && <Support id={p.id} />}
+    {tab() === "support" && <Support id={p.id} developer={p.developer} publisher={p.publisher} website={p.website} />}
   </View>;
 }

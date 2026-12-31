@@ -44,6 +44,7 @@ test("leaving cache is reused, manual refresh bypasses it, and a past departure 
     } });
   app.clock!.pause();
   await app.press("id:stats");
+  await app.press("id:stats-pass-leaving");
   await app.waitFor("id:leaving-" + productId);
   expect(requests).toBe(0);
 
@@ -80,6 +81,7 @@ test("a five-day expiry refreshes an open page once and resumes after a failed r
     } });
   app.clock!.pause();
   await app.press("id:stats");
+  await app.press("id:stats-pass-leaving");
   await app.waitFor("id:leaving-" + productId);
   expect(requests).toBe(0);
 
@@ -111,6 +113,7 @@ test("legacy leaving caches without titles are refreshed even before five days",
         passMetadataByPassProductId: {} }] } },
     } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-leaving");
   await app.waitFor("id:leaving-" + productId);
   await app.waitUntil(() => JSON.parse(app.storage()[leavingKey]).titles?.[productId] === "Refreshed Title");
   expect(requests).toBe(2);

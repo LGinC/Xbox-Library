@@ -1,14 +1,18 @@
 import { availableLocales, t, type TranslationKey } from "nsh/i18n";
-import { signal } from "nsh";
+import { computed, linkedSignal, signal } from "nsh";
 import { AlertDialog } from "nsh/base";
-import { Library, Xbox } from "xbox-native";
-import type { Game } from "./core/state";
+import { Library, Xbox, type StoreSuggestion } from "xbox-native";
+import { state, type Game } from "./core/state";
 
-export type PreviewGame = { id: string; title: string; platforms: string[] };
+export type PreviewGame = { id: string; title: string; platforms: string[]; store?: boolean; suggestion?: StoreSuggestion };
 export const languages = Object.fromEntries(availableLocales().map(tag => [tag, t("language.name", { locale: tag })]));
 export const dialog = signal("");
 export const sessionEpoch = signal(0);
 export const discoverySection = signal("search");
+export const discoveryPassTab = signal("catalog");
+const toolAccount = computed(() => state()?.accountId);
+export const libraryTool = linkedSignal(() => { toolAccount(); sessionEpoch(); return ""; });
+export const settingsTool = linkedSignal(() => { toolAccount(); sessionEpoch(); return ""; });
 export const selected = signal("");
 export const preview = signal<PreviewGame | null>(null);
 export const fixing = signal(false);
@@ -42,10 +46,15 @@ export function close() {
   selected.set("");
   preview.set(null);
   lengthDraft.set(null);
+  settingsTool.set("");
 }
 export function show(name: string) {
   error.set("");
   dialog.set(name);
+}
+export function openSettingsTool(name: "community" | "history" | "health") {
+  settingsTool.set(name);
+  show("settings");
 }
 export function details(g: Game) {
   fixing.set(false);

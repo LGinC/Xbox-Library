@@ -316,7 +316,7 @@ test("the orders page is reachable with an empty library and mobile navigation s
   const width = 360, height = 740;
   const safeArea = { top: 35, bottom: 48 };
   const app = await open("../App.tsx", { platform: "android", width, height, safeArea, storage });
-  for (const id of ["library", "discover", "stats", "orders", "dice", "settings"]) {
+  for (const id of ["library", "discover", "stats", "orders", "settings"]) {
     const box = app.layout("id:" + id)!;
     expect(!!box && box.width > 0 && box.height > 0 && !box.hidden).toBe(true);
     expect(box.x >= 0 && box.x + box.width <= width + 1).toBe(true);
@@ -326,6 +326,12 @@ test("the orders page is reachable with an empty library and mobile navigation s
   await app.waitFor("id:orders-empty");
   await app.press("id:library");
   await app.waitFor("Connect with Xbox");
+  expect(app.shows("id:dice")).toBe(false);
+  await app.press("id:library-tools");
+  expect(app.enabled("id:dice")).toBe(false);
+  expect(app.shows("id:tool-hunter")).toBe(true);
+  expect(app.shows("id:tool-series")).toBe(true);
+  expect(app.shows("id:tool-installs")).toBe(true);
 });
 
 test("the translated navigation fits on both sides of desktop layout changes", async () => {

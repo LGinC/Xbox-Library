@@ -500,6 +500,9 @@ pub(crate) async fn load(id: String, locale: &str) -> Result<StoreMedia, String>
         }
         other => other.map(|CachedMedia(_, media, _)| media),
     };
+    if library::require_online().is_err() {
+        return Ok(stale.unwrap_or_default());
+    }
     let products = match catalog_products(std::slice::from_ref(&id), locale).await {
         Ok(products) => products,
         Err(error) => return stale.ok_or(error),

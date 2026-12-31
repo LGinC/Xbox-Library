@@ -36,6 +36,7 @@ test("catalog requests are anonymous and partial outages stay visible", async ()
     [productUrl]: { body: productsBody },
   } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-leaving");
   await app.waitFor("id:leaving-" + id);
   expect(app.shows(english["leaving.partial"])).toBe(true);
   expect(app.shows("id:leaving-plan-pc-" + id)).toBe(true);
@@ -56,6 +57,7 @@ test("a failed product-date lookup keeps the leaving list usable", async () => {
     [catalogUrl]: { body: [{ siglId: pcId }, { id }] }, [productUrl]: { status: 503 },
   } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-leaving");
   await app.waitFor("id:leaving-" + id);
   expect(app.shows("id:leaving-plan-pc-" + id)).toBe(true);
   expect(app.shows("Estimated departure: -")).toBe(true);
@@ -65,11 +67,12 @@ test("a failed product-date lookup keeps the leaving list usable", async () => {
 test("catalog fails when neither platform can be loaded", async () => {
   const app = await open("../App.tsx", { clock: { time: start }, storage, network: { [catalogUrl]: { status: 503 } } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-leaving");
   await app.waitFor(english["leaving.failed"]);
   expect(app.shows(english["leaving.none"])).toBe(false);
 });
 
-test("statistics show departure date, days and hours before departure", async () => {
+test("the leaving list shows departure date, days and hours before departure", async () => {
   const subscribed = { id: "subscribed", name: "Pass Game", source: "manual", gamePass: true, owned: false, productId: "9NBFGKQLMV33" };
   const owned = { ...subscribed, id: "owned", name: "Purchased", owned: true };
   const start = new Date(2026, 11, 29, 0, 43).getTime();
@@ -85,6 +88,7 @@ test("statistics show departure date, days and hours before departure", async ()
     },
   });
   await app.press("id:stats");
+  await app.press("id:stats-pass-leaving");
   await app.waitFor("id:leaving-9NBFGKQLMV33");
   expect(app.shows(english["leaving.partial"])).toBe(true);
   expect(app.shows("Estimated departure: Dec 31, 2026")).toBe(true);
@@ -109,6 +113,7 @@ test("offline settings prevent catalog lookups", async () => {
       gamePass: true, owned: false, productId: "9NBFGKQLMV33" }], settings: { online: false } }) },
   });
   await app.press("id:stats");
+  await app.press("id:stats-pass-leaving");
   expect(app.shows("Online lookup is disabled in settings.")).toBe(true);
   expect(app.requests().some(request => request.url.includes("catalog.gamepass.com"))).toBe(false);
 });
@@ -131,6 +136,7 @@ test("failed catalog lookups can be retried", async () => {
     },
   });
   await app.press("id:stats");
+  await app.press("id:stats-pass-leaving");
   await app.waitFor("Could not load the catalogs. Check your connection and retry.");
   await app.press("id:leaving-refresh");
   await app.waitFor("id:leaving-9NBFGKQLMV33");
@@ -150,7 +156,7 @@ test("leaving cards show platform minimum plans and cached MC scores on narrow s
     } },
     { productId: unscored.productId, title: "Unknown Plan Game", availableOn: ["PC"], passMetadataByPassProductId: {} },
   ] };
-  let failDetails = false;
+  let failDetails = false, recovered = false, failedDetails = 0;
   const app = await open("../App.tsx", { platform: "android", width: 360, height: 800, reducedMotion: true,
     clock: { time: start }, storage: { testLibrary: JSON.stringify({ lang: "en", settings: { online: true },
       games: [subscribed, unscored],
@@ -162,9 +168,16 @@ test("leaving cards show platform minimum plans and cached MC scores on narrow s
         : request.url.includes(pcId)
           ? { body: [{ siglId: pcId }, { id: subscribed.productId }, { id: unscored.productId }] }
           : { status: 503 },
-      [productUrl]: () => failDetails ? { status: 503 } : { body: products },
+      [productUrl]: () => {
+        if (failDetails) { failedDetails++; return { status: 503 }; }
+        return { body: recovered ? { productSummaries: [
+          { ...products.productSummaries[0], passMetadataByPassProductId: { CFQ7TTC0KHS0: active, CFQ7TTC0KGQ8: active } },
+          products.productSummaries[1],
+        ] } : products };
+      },
     } });
   await app.press("id:stats");
+  await app.press("id:stats-pass-leaving");
   await app.waitFor("id:leaving-9NBFGKQLMV33");
   await app.waitFor("id:leaving-9NFZHXPSB473");
   expect(app.shows("Xbox · Minimum plan: Game Pass Premium")).toBe(true);
@@ -182,6 +195,18 @@ test("leaving cards show platform minimum plans and cached MC scores on narrow s
   failDetails = true;
   await app.press("id:leaving-refresh");
   await app.waitFor(english["leaving.partial"]);
-  expect(app.shows("Xbox · Minimum plan: -")).toBe(true);
+  expect(failedDetails).toBe(1);
+  expect(app.shows("Xbox · Minimum plan: Game Pass Premium")).toBe(true);
+  expect(app.shows("PC · Minimum plan: Game Pass Premium / PC Game Pass")).toBe(true);
+  expect(app.shows("Xbox · Minimum plan: -")).toBe(false);
+  expect(app.texts().join(" ")).toContain("MC 88");
+
+  await app.waitUntil(() => app.enabled("id:leaving-refresh"));
+  failDetails = false;
+  recovered = true;
+  await app.press("id:leaving-refresh");
+  await app.waitFor("Xbox · Minimum plan: Game Pass Ultimate");
+  expect(app.shows("Xbox · Minimum plan: Game Pass Premium")).toBe(false);
+  expect(app.shows(english["leaving.partial"])).toBe(false);
   expect(app.texts().join(" ")).toContain("MC 88");
 });

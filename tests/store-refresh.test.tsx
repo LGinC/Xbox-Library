@@ -17,8 +17,12 @@ const product = (title: string, description: string) => ({
     { Languages: ["zh-Hans", "en-US"], PlatformDependencies: [{ PlatformName: "Windows.Desktop" }] },
   ] } } }],
 });
-const storage = (games: object[], marks: object = {}) => ({ testLibrary: JSON.stringify({
-  games, marks, lang: "zh-CN", settings: { online: false },
+const storage = (games: object[], marks: object = {}, online = false) => ({ testLibrary: JSON.stringify({
+  games, marks, lang: "zh-CN", settings: { online },
+  ...(online ? {
+    mc: { [id]: { status: "ok", genres: [], ts: Date.now() } },
+    hltb: { [id]: { status: "ok", ts: Date.now() } },
+  } : {}),
 }) });
 
 test("refresh replaces cached store information and keeps personal data through failure and retry", async () => {
@@ -26,8 +30,8 @@ test("refresh replaces cached store information and keeps personal data through 
   const app = await open("../App.tsx", {
     width: 1220, height: 800, clock: {}, reducedMotion: true,
     storage: storage([{ id, productId, name: "Racing", source: "xbox", owned: true,
-      supportedLanguages: ["en-US"], localized: { "zh-CN": { name: "旧版赛车" } } }],
-      { [id]: { note: "保留我的笔记", rating: 9, played: 1 } }),
+      supportedLanguages: ["en-US"], localized: { "zh-CN": { name: "旧版赛车", nameVerified: true } } }],
+      { [id]: { note: "保留我的笔记", rating: 9, played: 1 } }, true),
     network: { [catalog]: () => {
       requests++;
       if (requests === 3) return { delay: 500, body: { Products: [
@@ -169,7 +173,7 @@ test("refresh uses the owned SKUs before product or title and rejects a differen
   const app = await open("../App.tsx", {
     width: 1220, height: 800,
     storage: storage([{ id, productId, titleId: "77", skuIds: ["0010", "0011"], name: "Racing",
-      source: "xbox", owned: true, localized: { "zh-CN": { name: "旧版赛车" } } }]),
+      source: "xbox", owned: true, localized: { "zh-CN": { name: "旧版赛车", nameVerified: true } } }], {}, true),
     network: { [catalog]: () => {
       calls++;
       const products = calls === 1 ? [product("旧版赛车", "商品介绍。")] : calls === 2
