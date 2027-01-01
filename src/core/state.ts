@@ -41,7 +41,7 @@ export type View = Readonly<{
   view: string; libraryView: string; layout: string; statsScope: string; statsList: string; pickScope: string; pickMood: string;
   home: { collapsed?: boolean; challenge?: { month: string; goal?: number; base: string[]; celebrated?: boolean } };
   settings: Readonly<{ rule: boolean; online: boolean; localCurrency: string; markets: string[]; passBudget?: PassBudget;
-    hunter?: HunterData; series?: SeriesData; daily: number; goal: number; minHours: number; minPct: number }>;
+    hunter?: HunterData; series?: SeriesData; streamRegion?: string; daily: number; goal: number; minHours: number; minPct: number }>;
   sort: Readonly<{ key: string; dir: string }>; filters: Readonly<Record<string, string | boolean>>;
   lists: Record<string, { view: string; query: string; filters: Record<string, string | boolean>; sort: { key: string; dir: string } }>;
 }>;

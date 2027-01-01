@@ -1,3 +1,4 @@
+import { monthStart } from "../src/services/calendar";
 import { expect, open, test } from "nsh/test";
 import { Storage } from "nsh";
 import { Library } from "xbox-native";
@@ -35,11 +36,11 @@ test("price changes respect receipt revisions and profiles, including partial an
   await subscribe();
   const initial = index();
   const revision = ordersRevision()!;
-  const items = () => index().orderPage("", 0, 100, "CNY").items;
+  const items = () => index().orderPage("", 0, 100, "CNY", monthStart).items;
   const before = items();
   expect(before[0].localMinor).toBe(8000);
   expect(before[0].orderLineItems[0].localMinor).toBe(8000);
-  expect(initial.spending(0, 0, "EUR").total ?? null).toBe(null);
+  expect(initial.spending(0, 0, "EUR", monthStart).total ?? null).toBe(null);
   await Library.edit("add", { text: "Another game", append: true, online: false });
   expect(items()).toEqual(before);
   expect(ordersRevision()).toBe(revision);
@@ -55,7 +56,7 @@ test("price changes respect receipt revisions and profiles, including partial an
   // Switching to the receipt currency needs no network and clears the stale estimate.
   await Library.refreshOrderPrices(revision, "USD");
   expect(items()[0].localMinor ?? null).toBe(null);
-  expect(initial.orderPage("", 0, 100, "CNY").items).toEqual(before);
+  expect(initial.orderPage("", 0, 100, "CNY", monthStart).items).toEqual(before);
   expect(ordersRevision() !== revision).toBe(true);
   expect(libraryRevision()).toBe(libraryVersion);
   expect(games() === shown && positions() === order).toBe(true);
@@ -74,12 +75,12 @@ test("price changes respect receipt revisions and profiles, including partial an
   await Library.switchProfile("2");
   await Library.refreshOrderPrices(current, "USD");
   expect(items()[0].localMinor).toBe(8000);
-  const totals = index().spending(2024, 0, "CNY");
+  const totals = index().spending(2024, 0, "CNY", monthStart);
   expect(totals.total).toBe(6900);
   expect(totals.missing).toBe(1);
   expect(totals.totals.find(row => row.currency === "USD")!.localMinor ?? null).toBe(null);
-  expect(index().spending(0, 0, "CNY").missing).toBe(2);
-  expect(index().spending(2023, 0, "CNY").total ?? null).toBe(null);
+  expect(index().spending(0, 0, "CNY", monthStart).missing).toBe(2);
+  expect(index().spending(2023, 0, "CNY", monthStart).total ?? null).toBe(null);
 });
 
 test("the automatic currency follows the app language", () => {
@@ -114,6 +115,7 @@ test("orders persist historical rates and amounts, show estimates offline and us
   await offline.waitFor("id:order-search");
   expect(offline.texts().join(" ")).toContain("80.00");
   await offline.press("id:stats");
+  await offline.waitFor("id:report-spending");
   await offline.press("id:report-spending");
   await offline.waitFor("id:spending-local-total");
   expect(offline.texts().join(" ")).toContain("105.00");

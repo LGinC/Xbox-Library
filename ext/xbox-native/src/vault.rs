@@ -149,6 +149,7 @@ mod keyring {
     pub(super) fn options() -> SecureStorageOptions {
         let mut options = SecureStorageOptions::default();
         options.platform.linux.account_name = APP.into();
+        options.platform.linux.app_id = Some(APP.into());
         options.platform.macos.apple.account_name = APP.into();
         // Development and ad-hoc macOS builds have no keychain access group entitlement.
         options.platform.macos.uses_data_protection_keychain = false;

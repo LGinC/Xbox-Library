@@ -1,3 +1,4 @@
+import { monthStart } from "../services/calendar";
 import { Clipboard, token, computed, locale, signal, Scroll, Text, View } from "nsh";
 import { Bars, Collection, Personal, Ratings } from "../components/Reports";
 import { PlayStats, Recap, SyncHistory } from "../components/Recap";
@@ -71,7 +72,7 @@ function Overview(p: { stats: () => Summary }) {
 const tab = signal("overview");
 
 export function Stats() {
-  const stats = computed(() => index().summary(true) as Summary);
+  const stats = computed(() => index().summary(true, monthStart) as Summary);
   const data = computed(() => analyze(stats()));
   const copied = signal<"idle" | "copied" | "failed">("idle");
   async function copy() {

@@ -125,7 +125,16 @@ fn perfect_filter_report_and_details_require_the_same_completion_evidence() {
         {"id":"count", "ach":{"cur":10,"total":10}}, {"id":"legacy", "progress":100}
     ]}));
     assert_eq!(index.count(json!({"status":"perfect"}), String::new()), 3);
-    assert_eq!(index.summary(false)["completed"], 3);
+    assert_eq!(
+        crate::summary::summary(
+            &index.rows,
+            2027,
+            1,
+            &mut crate::calendar::Calendar::new(crate::calendar::utc_month_start)
+        )
+        .unwrap()["completed"],
+        3
+    );
     let games = index.view()["games"]
         .as_array()
         .unwrap()

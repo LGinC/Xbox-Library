@@ -2,6 +2,7 @@ import { expect, open, test } from "nsh/test";
 import english from "../locales/en.json";
 import type { Game } from "../src/core/state";
 import { collectionAdditions, release, seriesCatalog, seriesReport, suggestions } from "../src/services/series";
+import { calendarDay } from "../src/services/pass-value";
 
 const base = "9NNX1VVR3KNQ", deluxe = "9P1HX37NMJLT", sequel = "9MTLKM2DJMZ2";
 const game = (id: string, title: string, extra: Partial<Game> = {}): Game => ({
@@ -28,6 +29,70 @@ test("series count permanent licences and lifetime counters once, separating sto
   expect(seriesReport({ ...series, story: true }, catalog).rows[0].work.title).toBe("Orbit II");
   expect(release("2026-02-29")).toBe(undefined);
   expect(release("2028-02-29")).toBe("2028-02-29");
+});
+
+test("series use local dates for release timestamps and preserve calendar dates", () => {
+  const timestamp = "2021-11-09T23:55:00Z";
+  const catalog = seriesCatalog([game("instant", "Instant", { releaseDate: timestamp }),
+    game("offset", "Offset", { releaseDate: "2021-11-09T18:55:00-05:00" }),
+    game("day", "Day", { releaseDate: "2021-11-09" }),
+    game("invalid", "Invalid", { releaseDate: "2021-02-30T23:55:00Z" }),
+    game("no-zone", "No Zone", { releaseDate: "2021-11-09T23:55:00" })], {});
+  expect(catalog.resolve({ title: "Instant" })?.date).toBe(calendarDay(new Date(timestamp).getTime()));
+  expect(catalog.resolve({ title: "Offset" })?.date).toBe(calendarDay(new Date(timestamp).getTime()));
+  expect(catalog.resolve({ title: "Day" })?.date).toBe("2021-11-09");
+  expect(catalog.resolve({ title: "Invalid" })?.date).toBe(undefined);
+  expect(catalog.resolve({ title: "No Zone" })?.date).toBe(undefined);
+});
+
+test("the series list scrolls through local dates and appends more rows", async () => {
+  const timestamp = "2021-11-09T23:55:00Z";
+  const works = Array.from({ length: 20 }, (_, i) => ({
+    title: `Orbit ${i + 1}` + (i % 3 === 0 ? " with a longer title that wraps on a narrow screen" : ""),
+    link: `g:game-${i}`,
+  }));
+  const games = works.map((work, i) => ({ id: `game-${i}`, name: work.title, source: "xbox", releaseDate: timestamp }));
+  const app = await open("../App.tsx", { platform: "windows", width: 520, height: 700, fontScale: 1.2, reducedMotion: true,
+    storage: { testLibrary: JSON.stringify({ lang: "en", games, settings: { online: false,
+      series: [{ name: "Orbit Saga", story: false, works }] } }) } });
+  await app.waitFor("id:library-tools");
+  await app.press("id:library-tools");
+  await app.waitFor("id:tool-series");
+  await app.press("id:tool-series");
+  await app.waitFor("id:series-panel");
+  const inViewport = (selector: string) => {
+    const row = app.layout(selector), page = app.layout("id:library-tool-page"), back = app.layout("id:library-tool-back");
+    return !!row && !!page && !!back && !row.hidden && row.y >= back.y + back.height &&
+      row.y + row.height <= page.y + page.height;
+  };
+  const visible = () => works.map((_, i) => i).filter(i => inViewport("id:series-row-" + i));
+  const scrollUntil = async (condition: () => boolean, direction: number) => {
+    for (let i = 0; i < 16 && !condition(); i++) await app.wheel("id:library-tool-page", { y: direction * 350 });
+    expect(condition()).toBe(true);
+  };
+  const check = () => {
+    const rows = visible();
+    expect(rows.length > 0).toBe(true);
+    for (const i of rows) {
+      const text = app.texts("id:series-row-" + i).join(" ");
+      expect(text).toContain(works[i].title);
+      expect(text).toContain(calendarDay(new Date(timestamp).getTime()));
+    }
+    return rows;
+  };
+  await scrollUntil(() => visible().length > 0, 1);
+  const first = check()[0];
+  await scrollUntil(() => visible().some(i => i > first), 1);
+  check();
+  await scrollUntil(() => inViewport("text:" + english["activity.more"]), 1);
+  const anchor = visible()[0], before = app.layout("id:series-row-" + anchor)!.y;
+  await app.press("text:" + english["activity.more"]);
+  await app.waitUntil(() => !!app.layout("id:series-row-12"));
+  expect(Math.abs(app.layout("id:series-row-" + anchor)!.y - before) < 2).toBe(true);
+  await scrollUntil(() => visible().some(i => i >= 12), 1);
+  check();
+  await scrollUntil(() => visible().some(i => i <= first), -1);
+  check();
 });
 
 test("an indirect edition chain never passes ownership to a different game in either input order", () => {

@@ -1,3 +1,4 @@
+import { monthStart } from "../services/calendar";
 import { Canvas, computed, Image, locale, OffscreenCanvas, signal, Text, untracked, View, type CanvasRenderingContext2D, type ImageAsset } from "nsh";
 import { t } from "nsh/i18n";
 import { dateS, fmtMin, fmtPct, nf } from "../core/i18n.js";
@@ -146,7 +147,7 @@ export function Recap() {
   const lastPlayed = computed(() => (report().library?.byMonth ?? []).flatMap((value, i) =>
     value ? [{ label: dateS(new Date(year(), i, 1), { month: "short" }), value }] : []));
   const period = () => month() ? dateS(bounds()[0],{month:"long",year:"numeric"}) : String(year());
-  const spending = computed(() => withMoney() && state().orderCount ? index().spending(year(), month(), "").totals
+  const spending = computed(() => withMoney() && state().orderCount ? index().spending(year(), month(), "", monthStart).totals
     .map(({ currency, minor }) => ({ ...currencyInfo(currency), amount: formatMinor(minor, currency) })) : []);
   const data = computed(() => recapRows(report()));
   const name = () => withName() ? state().gamertag ?? "" : "";

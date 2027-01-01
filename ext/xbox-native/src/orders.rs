@@ -1,4 +1,7 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use crate::{
     index::GameIndex,
@@ -40,6 +43,9 @@ pub struct Receipt {
 pub struct OrderPage {
     visible: usize,
     total: usize,
+    years: Vec<i32>,
+    states: Vec<String>,
+    currencies: Vec<String>,
     items: Vec<Receipt>,
 }
 
@@ -147,8 +153,12 @@ fn receipt(order: &Value, target: &str, now: i64) -> Receipt {
 
 pub(crate) struct Search {
     query: String,
+    filters: Value,
     visible: usize,
     positions: Vec<usize>,
+    years: Vec<i32>,
+    states: Vec<String>,
+    currencies: Vec<String>,
 }
 
 pub(crate) fn page(
@@ -158,41 +168,101 @@ pub(crate) fn page(
     limit: usize,
     target: &str,
     now: i64,
-) -> OrderPage {
+    filters: &Value,
+    calendar: &mut crate::calendar::Calendar<impl FnMut(i32, u32) -> Result<f64, String>>,
+) -> Result<OrderPage, String> {
     let query = query.trim().to_lowercase();
     if index
         .order_search
         .as_ref()
-        .is_none_or(|old| old.query != query)
+        .is_none_or(|old| old.query != query || old.filters != *filters)
     {
         let mut visible = 0;
-        let positions = index
-            .orders
-            .iter()
-            .enumerate()
-            .filter_map(|(i, order)| {
-                if !matches!(
-                    order["orderState"].as_str(),
-                    Some("Purchased" | "Refunded" | "RefundFailed" | "ChargedBack")
+        let mut years = BTreeSet::new();
+        let mut states = BTreeSet::new();
+        let mut currencies = BTreeSet::new();
+        let year = filters["year"].as_i64().unwrap_or_default();
+        let month = filters["month"].as_i64().unwrap_or_default();
+        let mut positions = Vec::new();
+        for (i, order) in index.orders.iter().enumerate() {
+            if matches!(
+                order["orderState"].as_str(),
+                Some("Editing" | "CheckingOut" | "Ordered" | "Pending")
+            ) {
+                continue;
+            }
+            visible += 1;
+            let state = match order["orderState"].as_str().unwrap_or_default() {
+                "Canceled" => "Cancelled",
+                state => state,
+            };
+            states.insert(state.to_owned());
+            let date = match order["orderDate"].as_i64() {
+                Some(at) => calendar.period(at)?,
+                None => None,
+            };
+            if let Some((year, _)) = date {
+                years.insert(year);
+            }
+            let codes: BTreeSet<_> = std::iter::once(order.as_ref())
+                .chain(items(&order["orderLineItems"]))
+                .flat_map(|bill| std::iter::once(bill).chain(items(&bill["payments"])))
+                .filter_map(|bill| bill["currencyCode"].as_str())
+                .filter(|code| !code.is_empty())
+                .collect();
+            currencies.extend(codes.iter().map(|code| (*code).to_owned()));
+            if (year != 0 || month != 0)
+                && date.is_none_or(|(y, m)| {
+                    (year != 0 && i64::from(y) != year) || (month != 0 && i64::from(m) != month)
+                })
+                || filters["state"]
+                    .as_str()
+                    .is_some_and(|selected| selected != state)
+                || filters["currency"]
+                    .as_str()
+                    .is_some_and(|code| !codes.contains(code))
+            {
+                continue;
+            }
+            if query.is_empty()
+                || items(&order["orderLineItems"]).iter().any(|line| {
+                    ["title", "productId", "skuId"].iter().any(|key| {
+                        line[*key]
+                            .as_str()
+                            .is_some_and(|v| v.to_lowercase().contains(&query))
+                    })
+                })
+            {
+                positions.push(i);
+            }
+        }
+        if let Some(sort @ ("newest" | "oldest")) = filters["sort"].as_str() {
+            positions.sort_by(|&a, &b| {
+                match (
+                    index.orders[a]["orderDate"].as_i64(),
+                    index.orders[b]["orderDate"].as_i64(),
                 ) {
-                    return None;
+                    (Some(a), Some(b)) => {
+                        if sort == "oldest" {
+                            a.cmp(&b)
+                        } else {
+                            b.cmp(&a)
+                        }
+                    }
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
                 }
-                visible += 1;
-                (query.is_empty()
-                    || items(&order["orderLineItems"]).iter().any(|line| {
-                        ["title", "productId", "skuId"].iter().any(|key| {
-                            line[*key]
-                                .as_str()
-                                .is_some_and(|v| v.to_lowercase().contains(&query))
-                        })
-                    }))
-                .then_some(i)
-            })
-            .collect();
+            });
+        }
         index.order_search = Some(Arc::new(Search {
             query,
+            filters: filters.clone(),
             visible,
             positions,
+            years: years.into_iter().rev().collect(),
+            states: states.into_iter().collect(),
+            currencies: currencies.into_iter().collect(),
         }));
     }
     let search = index.order_search.as_ref().unwrap();
@@ -203,11 +273,14 @@ pub(crate) fn page(
         .take(limit.min(100))
         .map(|&i| receipt(&index.orders[i], target, now))
         .collect();
-    OrderPage {
+    Ok(OrderPage {
         visible: search.visible,
         total: search.positions.len(),
+        years: search.years.clone(),
+        states: search.states.clone(),
+        currencies: search.currencies.clone(),
         items,
-    }
+    })
 }
 
 // Only positions are cached: price-only patches may share the same index with older snapshots.

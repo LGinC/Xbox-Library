@@ -1,7 +1,7 @@
 use crate::{index::Record, truthy, urls::MC_GAME};
 use serde_json::Value;
 use std::{collections::HashSet, sync::Arc};
-use time::{Date, Month, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+use time::{Date, Month, OffsetDateTime, format_description::well_known::Rfc3339};
 
 fn text(value: &Value) -> String {
     match value {
@@ -80,46 +80,52 @@ fn quoted(value: &str) -> String {
     )
 }
 
-fn iso_date(value: &Value) -> String {
+fn iso_date(
+    value: &Value,
+    local_date: &mut impl FnMut(f64) -> Result<String, String>,
+) -> Result<String, String> {
     if !truthy(value) {
-        return String::new();
+        return Ok(String::new());
     }
-    let date = if let Some(value) = value.as_str() {
+    let timestamp = if let Some(value) = value.as_str() {
         if value.len() == 10 {
             let parts = value.split('-').collect::<Vec<_>>();
             if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 || parts[2].len() != 2
             {
-                return String::new();
+                return Ok(String::new());
             }
-            parts[0]
+            let date = parts[0]
                 .parse::<i32>()
                 .ok()
                 .zip(parts[1].parse::<u8>().ok())
                 .zip(parts[2].parse::<u8>().ok())
                 .and_then(|((year, month), day)| {
                     Date::from_calendar_date(year, Month::try_from(month).ok()?, day).ok()
+                });
+            return Ok(date
+                .map(|date| {
+                    format!(
+                        "{:04}-{:02}-{:02}",
+                        date.year(),
+                        u8::from(date.month()),
+                        date.day()
+                    )
                 })
+                .unwrap_or_default());
         } else {
             OffsetDateTime::parse(value, &Rfc3339)
                 .ok()
-                .map(|date| date.to_offset(UtcOffset::UTC).date())
+                .map(|date| date.unix_timestamp_nanos() as f64 / 1_000_000.0)
         }
     } else {
-        number(value)
-            .and_then(|value| {
-                OffsetDateTime::from_unix_timestamp_nanos(i128::from(value as i64) * 1_000_000).ok()
-            })
-            .map(|date| date.date())
+        number(value).filter(|value| {
+            OffsetDateTime::from_unix_timestamp_nanos(i128::from(*value as i64) * 1_000_000).is_ok()
+        })
     };
-    date.map(|date| {
-        format!(
-            "{:04}-{:02}-{:02}",
-            date.year(),
-            u8::from(date.month()),
-            date.day()
-        )
-    })
-    .unwrap_or_default()
+    match timestamp {
+        Some(timestamp) => local_date(timestamp),
+        None => Ok(String::new()),
+    }
 }
 
 pub(crate) fn csv(
@@ -127,6 +133,7 @@ pub(crate) fn csv(
     rows: &[impl std::borrow::Borrow<Value>],
     indices: &[u32],
     labels: &Value,
+    mut local_date: impl FnMut(f64) -> Result<String, String>,
 ) -> Result<String, String> {
     if rows.len() != records.len() {
         return Err("Game index is out of date".into());
@@ -287,8 +294,8 @@ pub(crate) fn csv(
             game_devices,
             if truthy(&game["gamePass"]) { yes } else { "" }.to_owned(),
             owned.to_owned(),
-            iso_date(&game["acquired"]),
-            iso_date(&game["lastPlayed"]),
+            iso_date(&game["acquired"], &mut local_date)?,
+            iso_date(&game["lastPlayed"], &mut local_date)?,
             if truthy(&row["played"]) { yes } else { "" }.to_owned(),
             if truthy(&mark["later"]) { yes } else { "" }.to_owned(),
             text(&row["prog"]),

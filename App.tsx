@@ -5,7 +5,7 @@ import { hasGames, ready, page, state } from "./src/core/state";
 import { animateAccent, edge } from "./src/ui/accent";
 import { Action, Caption, primary, Icon, ink, muted, pad, Sheet, wide } from "./src/ui/controls";
 import { Connect, Manual, Welcome } from "./src/pages/Import";
-import { busy, close, dialog, error, libraryTool, openSettingsTool, preview, progress, selected, show, status, syncFailure, undo } from "./src/store";
+import { busy, close, dialog, error, libraryTool, openPlay, openSettingsTool, playTarget, preview, progress, selected, show, status, syncFailure, undo } from "./src/store";
 import { connect, start, stopScores } from "./src/services/sync";
 import { switchPage, unhide, unsaved, retryEdits } from "./src/core/edits";
 import { recover } from "./src/services/backup";
@@ -20,6 +20,7 @@ import { LibraryToolPage, LibraryTools } from "./src/pages/Tools";
 import { drops, watchPrices } from "./src/components/Wishlist";
 import { UpdateNotice, Updates } from "./src/components/Updates";
 import { updates } from "./src/services/updates";
+import { Play } from "./src/pages/Play";
 
 let search: InputRef | undefined;
 let orderSearch: InputRef | undefined;
@@ -51,6 +52,7 @@ function Header() {
     })}
     {!compact() && <View class="flex-1" />}
     {hasGames() && <Action icon="plus" label={t("importTitle")} iconOnly={!wide()} disabled={!!busy()} tap={() => show("add")} />}
+    <Action icon="pad" label={t("stream.title")} flat iconOnly={!wide()} tap={() => openPlay()} id="play" />
     <Action icon="settings" label={t("menu.settings")} flat iconOnly={!wide()} tap={() => show("settings")} id="settings" />
   </View>;
 }
@@ -63,12 +65,12 @@ function Content() {
   const showStatus = computed(() => !!(unsaved() || status() || error() || undo()));
   const showProgress = computed(() => progress() != null);
   keymap.bind({
-    "/": () => { if (!dialog() && !libraryTool() && page() !== "discover") (page() === "orders" ? orderSearch : search)?.focus(); },
-    r: () => { if (!dialog() && hasGames()) show("pick"); },
-    s: () => { if (!dialog()) switchPage(page() === "stats" ? state().libraryView : "stats"); },
+    "/": () => { if (!playTarget() && !dialog() && !libraryTool() && page() !== "discover") (page() === "orders" ? orderSearch : search)?.focus(); },
+    r: () => { if (!playTarget() && !dialog() && hasGames()) show("pick"); },
+    s: () => { if (!playTarget() && !dialog()) switchPage(page() === "stats" ? state().libraryView : "stats"); },
   }, { when: "notEditing" });
   const titles: Record<string, TranslationKey> = { xbox: "setup.connect", add: "importTitle", settings: "menu.settings", updates: "update.title", filters: "chooseFilter", details: "app.details", preview: "app.details", gameMenu: "library.more", pick: "pick.title", libraryTools: "library.tools" };
-  return <View class="flex-1">
+  return <>{playTarget() ? <Play target={playTarget()!} close={() => playTarget.set(null)} /> : <View class="flex-1">
     <Header />
     {libraryPage() && empty() && !libraryTool() && <View class="flex-1"><Welcome />
       <View class="items-center pb-4"><Action id="library-tools" label={t("library.tools")} tap={() => show("libraryTools")} /></View>
@@ -112,7 +114,7 @@ function Content() {
         <Action id="retry-save-dialog" label={t("details.retry")} tap={retryEdits} />
       </View> : !!error() && <Text role="alert" class="text-sm text-destructive">{error()}</Text>}
     </Sheet>
-  </View>;
+  </View>}</>;
 }
 
 function Startup() {

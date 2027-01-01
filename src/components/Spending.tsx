@@ -1,3 +1,4 @@
+import { monthStart } from "../services/calendar";
 import { computed, Image, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
@@ -32,7 +33,7 @@ function CurrencyLabel(p: { code: string; flagId?: string }) {
 export function Spending() {
   const year = signal("all");
   const expanded = signal("");
-  const summary = computed(() => index().spending(year() === "all" ? 0 : Number(year()), 0, localCurrency()));
+  const summary = computed(() => index().spending(year() === "all" ? 0 : Number(year()), 0, localCurrency(), monthStart));
   const years = computed(() => summary().yearly.map(item => item.year));
   const rows = () => summary().totals;
   const fields = computed(() => columns.filter(([field]) => field === "minor" || rows().some(row => row[field] != null)));

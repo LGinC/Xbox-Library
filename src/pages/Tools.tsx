@@ -3,7 +3,7 @@ import { t } from "nsh/i18n";
 import { Storefront } from "xbox-native";
 import { dateS } from "../core/i18n.js";
 import { hasGames, state } from "../core/state";
-import { attempt, close, libraryTool, settingsTool, show } from "../store";
+import { attempt, close, libraryTool, openPlay, settingsTool, show } from "../store";
 import { catalogRequest } from "../services/products";
 import { Action, Caption, Heading, pad } from "../ui/controls";
 import { Hunter } from "../components/Hunter";
@@ -14,6 +14,7 @@ import { HistoryAudit } from "../components/HistoryAudit";
 
 export function LibraryTools() {
   return <View class="gap-2">
+    <Action id="tool-play" icon="pad" label={t("stream.title")} tap={() => openPlay()} />
     <Action id="dice" icon="dice" label={t("pick.title")} disabled={!hasGames()} tap={() => show("pick")} />
     {([["hunter", "hunter.title"], ["series", "series.title"], ["installs", "installs.title"]] as const).map(([key, label]) =>
       <Action id={"tool-" + key} label={t(label)} tap={() => { close(); libraryTool.set(key); }} />)}

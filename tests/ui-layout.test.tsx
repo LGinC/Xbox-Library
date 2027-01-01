@@ -23,7 +23,9 @@ for (const [width, lang, fontScale] of [[320, "zh-CN", 1], [360, "de", 1], [640,
             availabilityActions: ["Purchase"], listPrice: 2.99, msrp: 59.99, currency: "USD", endDateUtc: "2099-01-01T00:00:00Z" }] } }],
       } } },
     });
+    await app.waitFor("id:discover");
     await app.press("id:discover");
+    await app.waitFor("id:discover-store");
     const navigation = app.layout("id:discover-navigation")!;
     await app.press("id:discover-store");
     await app.waitFor("id:ranking-" + productId);

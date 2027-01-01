@@ -94,7 +94,16 @@ fn original_xbox_is_counted_and_accepts_old_release_dates() {
     .unwrap();
     let index = crate::index::GameIndex::build(data);
     assert_eq!(index.view()["games"][0]["sus"], false);
-    assert_eq!(index.summary(false)["devices"]["XboxOriginal"], 1);
+    assert_eq!(
+        crate::summary::summary(
+            &index.rows,
+            2027,
+            1,
+            &mut crate::calendar::Calendar::new(crate::calendar::utc_month_start)
+        )
+        .unwrap()["devices"]["XboxOriginal"],
+        1
+    );
 }
 
 #[test]

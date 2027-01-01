@@ -786,7 +786,7 @@ impl GameIndex {
         crate::recap::report(self, &bounds)
     }
 
-    /// List recap years, using local dates for play history and UTC dates for spending.
+    /// List recap years using local dates for play history and spending.
     pub fn recap_years(
         &self,
         current: i32,
@@ -817,7 +817,9 @@ impl GameIndex {
         offset: usize,
         limit: usize,
         currency: String,
-    ) -> crate::orders::OrderPage {
+        #[args(year, month)] month_start: Callback<(i32, u32), f64>,
+        filters: Option<Value>,
+    ) -> Result<crate::orders::OrderPage, String> {
         crate::orders::page(
             self,
             &query,
@@ -825,6 +827,8 @@ impl GameIndex {
             limit,
             &currency,
             nsh_core::time::unix_ms() as i64,
+            filters.as_ref().unwrap_or(&Value::Null),
+            &mut crate::calendar::Calendar::new(|year, month| month_start.call((year, month))),
         )
     }
 
@@ -839,8 +843,15 @@ impl GameIndex {
         year: i32,
         month: u32,
         currency: String,
-    ) -> crate::spending::SpendingReport {
-        crate::spending::report(self, year, month, &currency)
+        #[args(year, month)] month_start: Callback<(i32, u32), f64>,
+    ) -> Result<crate::spending::SpendingReport, String> {
+        crate::spending::report(
+            self,
+            year,
+            month,
+            &currency,
+            &mut crate::calendar::Calendar::new(|year, month| month_start.call((year, month))),
+        )
     }
 
     /// Sorted unique tags for the library filters.
@@ -1032,13 +1043,21 @@ impl GameIndex {
     }
 
     /// Calculate chart data for the library or the selected report scope.
-    pub fn summary(&self, report: bool) -> Value {
-        let now = OffsetDateTime::now_utc();
+    pub fn summary(
+        &self,
+        report: bool,
+        #[args(year, month)] month_start: Callback<(i32, u32), f64>,
+    ) -> Result<Value, String> {
+        let mut calendar =
+            crate::calendar::Calendar::new(|year, month| month_start.call((year, month)));
+        let (year, month) = calendar
+            .period(nsh_core::time::unix_ms() as i64)?
+            .ok_or("Invalid current date")?;
         let rows = self.scope(report);
-        let mut stats = summary::summary(&rows, now.year(), u8::from(now.month()) as u32);
+        let mut stats = summary::summary(&rows, year, month, &mut calendar)?;
         let daily = self.meta["settings"]["daily"].as_f64().unwrap_or(2.0);
         stats["days"] = json!((stats["hours"].as_f64().unwrap_or_default() / daily).ceil());
-        stats
+        Ok(stats)
     }
 
     /// Calculate personal reports for the current scope.
@@ -1056,8 +1075,15 @@ impl GameIndex {
     }
 
     /// Export displayed positions using translated column and category labels.
-    pub fn csv(&self, indices: Vec<u32>, labels: Value) -> Result<String, String> {
-        crate::export::csv(&self.records, &self.rows, &indices, &labels)
+    pub fn csv(
+        &self,
+        indices: Vec<u32>,
+        labels: Value,
+        #[args(ms)] local_date: Callback<f64, String>,
+    ) -> Result<String, String> {
+        crate::export::csv(&self.records, &self.rows, &indices, &labels, |at| {
+            local_date.call(at)
+        })
     }
 }
 

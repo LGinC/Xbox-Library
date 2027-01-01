@@ -81,6 +81,7 @@ fn valid_filters(value: &Value) -> bool {
 }
 
 const SETTINGS: &[&str] = &[
+    "streamPresets",
     "rule",
     "online",
     "minPct",
@@ -88,6 +89,7 @@ const SETTINGS: &[&str] = &[
     "daily",
     "goal",
     "localCurrency",
+    "streamRegion",
     "markets",
     "passBudget",
     "hunter",
@@ -96,6 +98,7 @@ const SETTINGS: &[&str] = &[
 
 pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<(), String> {
     let valid = match key {
+        "streamPresets" => crate::stream_presets::valid(&value),
         "layout" => one_of(&value, &["list", "grid"]),
         "view" => one_of(
             &value,
@@ -152,6 +155,12 @@ pub(crate) fn preference(data: &mut Value, key: &str, value: Value) -> Result<()
         "localCurrency" => value
             .as_str()
             .is_some_and(|v| v == "auto" || crate::exchange::currency(v)),
+        "streamRegion" => value.as_str().is_some_and(|region| {
+            (1..=64).contains(&region.len())
+                && region
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        }),
         "minPct" => value.as_f64().is_some_and(|v| (0.0..=100.0).contains(&v)),
         "minHours" => value.as_f64().is_some_and(|v| v >= 0.0),
         "daily" => value.as_f64().is_some_and(|v| v > 0.0 && v <= 24.0),
@@ -316,7 +325,7 @@ pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
     for &key in SETTINGS {
         if let Some(value) = raw["settings"].get_mut(key)
             && let Err(error) = preference(&mut data, key, value.take())
-            && matches!(key, "markets" | "passBudget" | "hunter" | "series")
+            && matches!(key, "markets" | "passBudget" | "hunter" | "series" | "streamPresets")
         {
             return Err(error);
         }

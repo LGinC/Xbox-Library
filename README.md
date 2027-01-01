@@ -39,7 +39,7 @@ Check **Settings → App updates** for updates. Desktop updates replace the app 
 
 ## Local development
 
-Install PowerShell 7, Node.js LTS, [Native Shell 0.11.1](https://nsh.dev/docs/installation), stable Rust with rustfmt and Clippy, and libclang. Add `nsh` to your `PATH`.
+Install PowerShell 7, Node.js LTS, [Native Shell 0.12.0](https://nsh.dev/docs/installation), stable Rust with rustfmt and Clippy, and libclang. Add `nsh` to your `PATH`.
 
 Windows also needs MSVC and the Windows SDK; macOS needs Xcode Command Line Tools; Linux needs clang and the GTK 4 and WebKitGTK 6.0 development packages.
 
@@ -51,6 +51,8 @@ npm ci
 ```
 
 The [build script](scripts/nsh.ps1) writes desktop packages to `dist/`. Add `-Target android` or `-Target ios` for mobile; see the [NSH signing requirements](https://nsh.dev/docs/packaging).
+
+When adding or changing a list, follow the [scroll rendering checks](docs/scroll-rendering.md) to verify continuous scrolling, pagination, and scroll position.
 
 ## License
 

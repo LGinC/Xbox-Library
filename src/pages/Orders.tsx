@@ -1,4 +1,6 @@
-import { computed, createAnimatedValue, List, locale, openUrl, platform, safeArea, Scroll, signal, Text, untracked, View, windowSize, type AnimatedNode, type InputRef, type ReadonlyListSource } from "nsh";
+import { localeSettings } from "nsh";
+import { monthStart } from "../services/calendar";
+import { computed, createAnimatedValue, effect, List, locale, openUrl, platform, safeArea, Scroll, signal, Text, untracked, View, windowSize, type AnimatedNode, type InputRef, type ListRef, type ReadonlyListSource } from "nsh";
 import { Button, type ScrollbarTheme } from "nsh/base";
 import { t, type TranslationKey } from "nsh/i18n";
 import { dateS } from "../core/i18n.js";
@@ -9,7 +11,7 @@ import { ratesFailed, ratesLoading, retryRates } from "../services/exchange";
 import { estimatedMoney, originalPrice, receiptAmounts } from "../services/money";
 import { attempt } from "../store";
 import { connect } from "../services/sync";
-import { Action, Caption, compact, Field, Heading, pad } from "../ui/controls";
+import { Action, Caption, Choice, compact, Field, Heading, pad } from "../ui/controls";
 import { localCurrency } from "../ui/currency";
 
 const statuses = new Map<string, TranslationKey>([
@@ -74,7 +76,7 @@ function Receipt(p: { order: Order; shift?: AnimatedNode }) {
             </View>
           </> : <>
             <View class="flex-row flex-wrap items-center gap-2">
-              <Text class="text-base font-semibold text-foreground">{name}</Text>
+              <Text class="max-w-full text-base font-semibold text-foreground">{name}</Text>
               {showPrice && <Text class="ms-auto text-end text-sm text-foreground">{price}</Text>}
               {!!estimate && showEstimate && <Text class="text-end text-sm text-primary">{estimate}</Text>}
               {missingEstimate && <Text class="text-end text-sm text-muted-foreground">{t("details.rateUnavailable")}</Text>}
@@ -102,40 +104,60 @@ const receiptScrollbar: ScrollbarTheme | undefined = platform.os === "windows" ?
   },
 } : undefined;
 
-function Receipts(p: { orders: ReadonlyListSource<Order>; shift?: AnimatedNode }) {
-  return <List class="flex-1" testID="order-list" scrollbar={receiptScrollbar} each={p.orders} estimatedItemSize={p.shift ? 112 : 140}>
+function Receipts(p: { orders: ReadonlyListSource<Order>; reset: string; shift?: AnimatedNode }) {
+  let list: ListRef | undefined;
+  effect(() => { p.reset; list?.scrollToOffset({ offset: 0, animated: false }); });
+  return <List ref={ref => list = ref} class="flex-1" testID="order-list" scrollbar={receiptScrollbar} each={p.orders} estimatedItemSize={p.shift ? 112 : 140}>
     {order => <Receipt order={order()} shift={p.shift} />}
   </List>;
 }
 
-function MobileReceipts(p: { orders: ReadonlyListSource<Order> }) {
+function MobileReceipts(p: { orders: ReadonlyListSource<Order>; reset: string }) {
   const origin = () => locale() === "ar" ? detailWidth : 0;
   const offset = createAnimatedValue(origin());
   const shift = computed(() => offset.sub(origin()));
   return <Scroll horizontal testID="orders-horizontal" class="flex-1" scrollValue={offset} scrollsToTop={false}
       snapToInterval={detailWidth}
       contentStyle={{ width: windowSize().width - safeArea().left - safeArea().right - 2 * pad() + detailWidth }}>
-    <Receipts orders={p.orders} shift={shift()} />
+    <Receipts orders={p.orders} reset={p.reset} shift={shift()} />
   </Scroll>;
 }
 
 export function Orders(p: { input: (ref: InputRef) => void }) {
   const query = signal("");
+  const year = signal("all"), month = signal("0"), orderState = signal("all"), currency = signal("all");
+  const sort = signal("newest");
+  const currentYear = new Date().getFullYear();
+  const filterWidth = () => compact() ? (windowSize().width - safeArea().left - safeArea().right - 2 * pad() - 8) / 2 : 176;
+  const filters = computed(() => ({
+    timeZone: localeSettings().timeZone,
+    year: year() === "all" ? 0 : year() === "this" ? currentYear : year() === "last" ? currentYear - 1 : Number(year().slice(1)),
+    month: Number(month()),
+    state: orderState() === "all" ? null : orderState().slice(6),
+    currency: currency() === "all" ? null : currency(),
+    sort: sort(),
+  }));
+  const filtered = () => !!query() || year() !== "all" || month() !== "0" || orderState() !== "all" || currency() !== "all" || sort() !== "newest";
+  const reset = computed(() => JSON.stringify([query(), filters()]));
+  function clear() {
+    query.set(""); year.set("all"); month.set("0"); orderState.set("all"); currency.set("all"); sort.set("newest");
+  }
   const synced = computed(() => state().libAt);
   const results = computed(() => {
     ordersRevision();
-    const snapshot = untracked(index), term = query(), currency = localCurrency();
+    const snapshot = untracked(index), term = query(), target = localCurrency(), selected = filters();
     const size = 32;
-    const first = snapshot.orderPage(term, 0, size, currency);
+    const first = snapshot.orderPage(term, 0, size, target, monthStart, selected);
     // Keep both sides of a page boundary while NSH recycles the visible cells.
     const pages = new Map([[0, first.items]]);
     return {
       length: first.total, visible: first.visible,
+      years: first.years, states: first.states, currencies: first.currencies,
       at(i: number) {
         const offset = i - i % size;
         let items = pages.get(offset);
         if (!items) {
-          items = snapshot.orderPage(term, offset, size, currency).items;
+          items = snapshot.orderPage(term, offset, size, target, monthStart, selected).items;
           if (pages.size === 2) pages.delete(pages.keys().next().value!);
           pages.set(offset, items);
         }
@@ -165,8 +187,40 @@ export function Orders(p: { input: (ref: InputRef) => void }) {
         {!ratesLoading() && <Action flat label={t("details.retry")} tap={retryRates} id="orders-rates-retry" />}
       </View>}
       <Field id="order-search" label={t("orders.search")} value={query()} edit={query.set} inputRef={p.input} />
+      <View class="flex-row flex-wrap items-end gap-2" testID="orders-filters">
+        <View class="gap-1" style={{ width: filterWidth() }}>
+          <Caption text={t("orders.year")} />
+          <Choice id="order-year" label={t("orders.year")} value={year()} change={year.set} width={filterWidth()}
+            options={{ all: t("spending.allYears"), this: t("orders.thisYear", { year: currentYear }),
+              last: t("orders.lastYear", { year: currentYear - 1 }),
+              ...Object.fromEntries(results().years.filter(value => value !== currentYear && value !== currentYear - 1)
+                .map(value => ["y" + value, String(value)])) }} />
+        </View>
+        <View class="gap-1" style={{ width: filterWidth() }}>
+          <Caption text={t("orders.month")} />
+          <Choice id="order-month" label={t("orders.month")} value={month()} change={month.set} width={filterWidth()}
+            options={{ 0: t("orders.allMonths"), ...Object.fromEntries(Array.from({ length: 12 }, (_, i) =>
+              [String(i + 1), dateS(Date.UTC(2024, i, 1), { month: "long", timeZone: "UTC" })])) }} />
+        </View>
+        <View class="gap-1" style={{ width: filterWidth() }}>
+          <Caption text={t("orders.state")} />
+          <Choice id="order-state" label={t("orders.state")} value={orderState()} change={orderState.set} width={filterWidth()}
+            options={{ all: t("orders.allStates"), ...Object.fromEntries(results().states.map(value => ["state:" + value, status(value)])) }} />
+        </View>
+        <View class="gap-1" style={{ width: filterWidth() }}>
+          <Caption text={t("spending.currency")} />
+          <Choice id="order-currency" label={t("spending.currency")} value={currency()} change={currency.set} width={filterWidth()}
+            options={{ all: t("orders.allCurrencies"), ...Object.fromEntries(results().currencies.map(value => [value, value])) }} />
+        </View>
+        <View class="gap-1" style={{ width: filterWidth() }}>
+          <Caption text={t("orders.sort")} />
+          <Choice id="order-sort" label={t("orders.sort")} value={sort()} change={sort.set} width={filterWidth()}
+            options={{ newest: t("orders.newest"), oldest: t("orders.oldest") }} />
+        </View>
+        <Action flat label={t("filters.clear")} tap={clear} disabled={!filtered()} id="orders-clear-filters" />
+      </View>
       {!results().length ? <Caption text={t("orders.noMatches")} /> :
-        narrow() ? <MobileReceipts orders={results()} /> : <Receipts orders={results()} />}
+        narrow() ? <MobileReceipts orders={results()} reset={reset()} /> : <Receipts orders={results()} reset={reset()} />}
     </>}
   </View>;
 }

@@ -33,6 +33,7 @@ test("complete upcoming data survives reopening and manual failures do not repla
   };
   const first = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start },
     storage: { testLibrary: library(), [leavingKey]: emptyLeaving(start) }, network });
+  await first.waitFor("id:discover");
   await first.press("id:stats");
   await first.press("id:stats-pass-arrivals");
   await first.waitFor("id:arrival-" + id);
@@ -41,6 +42,7 @@ test("complete upcoming data survives reopening and manual failures do not repla
 
   const second = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start },
     storage: first.storage(), network });
+  await second.waitFor("id:discover");
   await second.press("id:stats");
   await second.press("id:stats-pass-arrivals");
   await second.waitFor("id:arrival-" + id);
@@ -70,7 +72,9 @@ test("expired or invalid upcoming caches are fetched again", async () => {
         [catalogUrl]: () => { requests++; return { body: [{ siglId: feed }, { id }] }; },
         [productUrl]: { body: products },
       } });
+    await app.waitFor("id:discover");
     await app.press("id:stats");
+    await app.waitFor("id:stats-pass-arrivals");
     await app.press("id:stats-pass-arrivals");
     await app.waitFor("id:arrival-" + id);
     await app.waitUntil(() => app.storage()[arrivalsKey] !== raw);
@@ -93,11 +97,12 @@ test("clearing caches while a store lookup is pending prevents late repopulation
         return { body: products };
       },
     } });
-  app.clock!.pause();
+  await app.waitFor("id:discover");
   await app.press("id:stats");
   await app.press("id:stats-pass-arrivals");
   await app.waitUntil(() => productRequests === 1);
   await app.press("id:settings");
+  await app.waitFor("id:clear-cache");
   await app.waitUntil(() => app.enabled("id:clear-cache"));
   app.onDialog(dialog => dialog.buttons[1]);
   await app.press("id:clear-cache");
@@ -124,6 +129,7 @@ test("settings counts and clears Game Pass list caches without clearing the libr
     detailsFailed: false, checkedAt: start });
   const app = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start },
     storage: { testLibrary: library(false), [arrivalsKey]: cached, [leavingKey]: leaving } });
+  await app.waitFor("id:discover");
   await app.press("id:settings");
   const bytes = new TextEncoder().encode(cached).length + new TextEncoder().encode(leaving).length;
   await app.waitFor(english["cache.size"].replace("%{size}", `${bytes} B`));
@@ -148,6 +154,7 @@ test("offline catalogs show expired cached data without requests or current coun
   ] });
   const app = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start + 5 * day },
     storage: { testLibrary: offline, [arrivalsKey]: arrivals, [leavingKey]: leaving } });
+  await app.waitFor("id:discover");
   await app.press("id:stats");
   await app.press("id:stats-pass-arrivals");
   await app.waitFor("id:arrival-" + id);
@@ -174,8 +181,11 @@ test("Game Pass platform selection filters both cached event lists", async () =>
     titles: { [id]: "PC Game", [consoleId]: "Console Game" }, detailsFailed: false, checkedAt: start });
   const app = await open("../App.tsx", { width: 1220, height: 800, clock: { time: start },
     storage: { testLibrary: library(false), [arrivalsKey]: arrivals, [leavingKey]: leaving } });
+  await app.waitFor("id:discover");
   await app.press("id:discover");
+  await app.waitFor("id:discover-pass");
   await app.press("id:discover-pass");
+  await app.waitFor("id:pass-tab-arrivals");
   await app.press("id:pass-tab-arrivals");
   await app.waitFor("id:arrival-" + consoleId);
   await app.press("id:pass-platform");
@@ -200,6 +210,7 @@ test("partial refresh keeps expired complete results without an immediate retry 
       },
       [productUrl]: { body: products },
     } });
+  await app.waitFor("id:discover");
   app.clock!.pause();
   await app.press("id:stats");
   await app.press("id:stats-pass-arrivals");
@@ -229,6 +240,7 @@ test("a delayed leaving refresh is fresh even if its departure was already past"
       [productUrl]: { body: { productSummaries: [{ productId: id, title: "Latest Title", availableOn: ["PC"],
         passMetadataByPassProductId: { CFQ7TTC0KGQ8: { exitDateUTC: "2026-12-30T10:00:00Z" } } }] } },
     } });
+  await app.waitFor("id:discover");
   app.clock!.pause();
   await app.press("id:stats");
   await app.press("id:stats-pass-leaving");

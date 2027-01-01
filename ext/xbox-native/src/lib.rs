@@ -6,6 +6,7 @@ mod awards;
 mod backcompat;
 mod backup;
 mod browse;
+mod calendar;
 mod database;
 mod discovery;
 mod editions;
@@ -46,6 +47,9 @@ mod series;
 mod social;
 mod spending;
 mod storefront;
+mod stream_input;
+mod stream_presets;
+mod streaming;
 mod summary;
 mod sync;
 mod trends;
@@ -84,7 +88,10 @@ fn native(registry: &mut Registry) {
         .module::<series::Series>()
         .module::<social::Social>()
         .module::<storefront::Storefront>()
+        .module::<streaming::Streaming>()
+        .module::<stream_presets::StreamPresets>()
         .module::<scores::Scores>()
         .class::<playlist::TrailerPlaylist>()
+        .class::<stream_input::StreamController>()
         .class::<index::GameIndex>();
 }

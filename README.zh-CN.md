@@ -39,7 +39,7 @@
 
 ## 本地开发
 
-安装 PowerShell 7、Node.js LTS、[Native Shell 0.11.1](https://nsh.dev/docs/installation)、Rust stable（含 rustfmt 和 Clippy）及 libclang，并将 `nsh` 加入 PATH。
+安装 PowerShell 7、Node.js LTS、[Native Shell 0.12.0](https://nsh.dev/docs/installation)、Rust stable（含 rustfmt 和 Clippy）及 libclang，并将 `nsh` 加入 PATH。
 
 Windows 还需 MSVC 和 Windows SDK；macOS 需 Xcode 命令行工具；Linux 需 clang、GTK 4 和 WebKitGTK 6.0 开发包。
 
@@ -51,6 +51,8 @@ npm ci
 ```
 
 [构建脚本](scripts/nsh.ps1) 默认输出到 `dist/`。移动端加 `-Target android` 或 `-Target ios`，签名要求见 [NSH 打包文档](https://nsh.dev/docs/packaging)。
+
+新增或修改列表时，须按[滚动渲染检查](docs/scroll-rendering.md)验证连续滚动、分页追加和滚动位置保持。
 
 ## 许可
 

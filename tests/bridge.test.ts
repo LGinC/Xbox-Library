@@ -1,3 +1,5 @@
+import { monthStart } from "../src/services/calendar";
+import { calendarDay } from "../src/services/pass-value";
 import { beforeEach, expect, test } from "nsh/test";
 import { Storage } from "nsh";
 import { availableLocales, t } from "nsh/i18n";
@@ -29,14 +31,14 @@ test("the bridge derives filters, recommendations and the report from the same s
   expect(snapshot.count({ device: "PC", genre: "Action", minUser: "8", maxHours: "10" }, "游戏")).toBe(1);
   expect(snapshot.pick("", 0, true)).toBe(0);
   expect(snapshot.pick("", 0, false)).toBe(2);
-  const stats = snapshot.summary(false) as Summary;
+  const stats = snapshot.summary(false, monthStart) as Summary;
   expect([stats.backlog, stats.known, stats.hours, stats.unlocked, stats.minutes]).toEqual([2, 1, 7.5, 2, 120]);
   expect(stats.devices.PC).toBe(1);
   expect(stats.ratings[0].meta).toBe(8);
   await Library.preference("statsScope", "owned");
   const next = current()!;
-  expect((next.summary(true) as Summary).count).toBe(2);
-  expect((snapshot.summary(true) as Summary).count).toBe(3);
+  expect((next.summary(true, monthStart) as Summary).count).toBe(2);
+  expect((snapshot.summary(true, monthStart) as Summary).count).toBe(3);
 });
 
 test("only native intents can change the saved state and failed edits leave it intact", async () => {
@@ -60,7 +62,7 @@ test("only native intents can change the saved state and failed edits leave it i
   await Library.edit("toggle", { id: "a", key: "played" });
   await Library.preference("view", "later");
   expect(current()!.count({}, "")).toBe(0);
-  expect((first.summary(false) as Summary).later).toBe(1);
+  expect((first.summary(false, monthStart) as Summary).later).toBe(1);
 });
 
 test("name sorting uses the translated title and changing a view keeps the library filter", async () => {
@@ -101,7 +103,7 @@ test("single-game edits preserve other game references and update filtered sorti
   expect(!!toggled[1].mark?.later).toBe(true);
   expect(before[1].mark?.later).toBe(undefined);
   expect(positions()).toEqual([0, 1]);
-  expect((first.summary(false) as Summary).later).toBe(1);
+  expect((first.summary(false, monthStart) as Summary).later).toBe(1);
   expect([stats().later, results().later, results().minutes]).toEqual([2, 2, 120]);
 
   await Library.edit("rate", { id: "b", rating: 9 });
@@ -123,7 +125,7 @@ test("single-game edits preserve other game references and update filtered sorti
   expect(latest[2].mark?.note).toBe("first");
   expect(rated[1].mark?.note).toBe(undefined);
   expect(positions()).toEqual([1, 0]);
-  expect((first.summary(false) as Summary).later).toBe(1);
+  expect((first.summary(false, monthStart) as Summary).later).toBe(1);
   await Library.edit("tags", { id: "a", tags: ["z", "a"] });
   await Library.edit("tags", { id: "b", tags: ["a"] });
   expect(index().tags()).toEqual(["a", "z"]);
@@ -179,7 +181,7 @@ test("the CSV uses the visible ordering and translated labels, with formula-safe
   await Library.restore(backup);
   await Library.preference("view", "later");
   await subscribe();
-  const csv = () => index().csv(positions(), csvLabels());
+  const csv = () => index().csv(positions(), csvLabels(), calendarDay);
   expect(csv().startsWith('\uFEFF"游戏名称","Metacritic 名称"')).toBe(true);
   expect(csv().includes('"游戏","Game","8.5"')).toBe(true);
   expect(csv().includes('"动作"')).toBe(true);
@@ -200,7 +202,7 @@ test("all interface languages survive backup and restore and export localized CS
     await Library.preference("lang", lang);
     await Library.restore(await Library.backup());
     expect(state().lang).toBe(lang);
-    const csv = index().csv(positions(), csvLabels());
+    const csv = index().csv(positions(), csvLabels(), calendarDay);
     expect(csv.startsWith('\uFEFF"' + t("export.columns.name", { locale: lang }) + '"')).toBe(true);
     expect(csv.includes('"' + t("genres.action", { locale: lang }) + '"')).toBe(true);
   }

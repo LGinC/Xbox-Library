@@ -22,7 +22,7 @@ jobs:
       - &nsh
         uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
         with:
-          version: '0.11.1'
+          version: '0.12.0'
       - &build-env
         name: Configure build environment
         shell: pwsh
@@ -46,7 +46,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            ~/.cargo/targets/nsh-0.11
+            ~/.cargo/targets/nsh-0.12
             .nsh/rust-describe/Cargo.lock
             .nsh/rust/Cargo.lock
           key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTC_VERSION }}-${{ hashFiles('ext/xbox-native/Cargo.lock', 'nsh.lock') }}
@@ -54,6 +54,17 @@ jobs:
         run: ./scripts/nsh.ps1 build
       - name: Check TypeScript and native declarations
         run: ./scripts/nsh.ps1 check
+      - name: Test browser scripts and local calendar
+        run: |
+          node tests/streaming-browser.test.mts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/better-xcloud-browser.test.mts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/streaming-probe.test.mts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/streaming-input.test.mts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/calendar.test.mts
       - name: Run Rust and NSH unit tests
         env:
           NSH_VERBOSE: '1'

@@ -13,6 +13,12 @@ export const discoveryPassTab = signal("catalog");
 const toolAccount = computed(() => state()?.accountId);
 export const libraryTool = linkedSignal(() => { toolAccount(); sessionEpoch(); return ""; });
 export const settingsTool = linkedSignal(() => { toolAccount(); sessionEpoch(); return ""; });
+export type PlayTarget = { mode: "cloud" | "console"; productId?: string };
+const playOnline = computed(() => state()?.settings.online !== false);
+export const playTarget = linkedSignal<PlayTarget | null>(() => {
+  toolAccount(); sessionEpoch(); playOnline();
+  return null;
+});
 export const selected = signal("");
 export const preview = signal<PreviewGame | null>(null);
 export const fixing = signal(false);
@@ -55,6 +61,10 @@ export function show(name: string) {
 export function openSettingsTool(name: "community" | "history" | "health") {
   settingsTool.set(name);
   show("settings");
+}
+export function openPlay(mode: PlayTarget["mode"] = "cloud", productId?: string) {
+  close();
+  playTarget.set({ mode, productId: productId && /^[A-Z0-9]{12}$/.test(productId) ? productId : undefined });
 }
 export function details(g: Game) {
   fixing.set(false);

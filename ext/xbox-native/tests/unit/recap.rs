@@ -136,7 +136,7 @@ fn local_boundaries_follow_daylight_saving_and_are_half_open() {
 }
 
 #[test]
-fn calendar_choices_use_local_game_and_activity_dates_but_utc_order_dates() {
+fn calendar_choices_use_local_game_activity_and_order_dates() {
     let index = GameIndex::build(json!({
         "games":[{"id":"a","name":"A","owned":false,"lastPlayed":"2021-12-31T20:00:00Z","acquired":"2019-06-01"},
             {"id":"b","name":"B","lastPlayed":0,"acquired":0}],
@@ -149,5 +149,20 @@ fn calendar_choices_use_local_game_and_activity_dates_but_utc_order_dates() {
         Ok(utc(ms as i64 + 8 * 3_600_000).unwrap().year())
     })
     .unwrap();
-    assert_eq!(choices, [2019, 2022, 2023, 2024, 2026, 2028]);
+    assert_eq!(choices, [2019, 2022, 2023, 2024, 2027, 2028]);
+}
+
+#[test]
+fn order_calendar_choices_use_the_local_year_on_both_sides_of_new_year() {
+    let index = GameIndex::build(json!({"orders":[
+        {"orderDate":at("2026-12-31T20:00:00Z")},
+        {"orderDate":at("2027-01-01T04:00:00Z")}
+    ]}));
+    for (offset, expected) in [(8, 2027), (-8, 2026)] {
+        let choices = years(&index, 2028, |ms| {
+            Ok(utc(ms as i64 + offset * 3_600_000).unwrap().year())
+        })
+        .unwrap();
+        assert_eq!(choices, [expected, 2028]);
+    }
 }

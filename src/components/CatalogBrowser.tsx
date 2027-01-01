@@ -1,4 +1,4 @@
-import { computed, effect, linkedSignal, signal, Text, View, type ViewRef } from "nsh";
+import { computed, effect, linkedSignal, List, signal, Text, View, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { Discovery, type CatalogOffer, type RankingPage } from "xbox-native";
@@ -61,7 +61,7 @@ export function CatalogBrowser(p: { section?: "pass" | "store"; platform?: strin
         s.pass = { ids: [...new Set([...(partial ? s.pass?.ids ?? [] : []), ...loaded.flatMap(result => result.value)])],
           checkedAt: partial && s.pass ? s.pass.checkedAt : Date.now(), partial };
       }
-      return s.pass && { ...s.pass, page: undefined, source: s, index: 0 };
+      return s.pass && { ...s.pass, page: undefined, ranked: undefined, source: s, index: 0 };
     }
     const i = rankingIndex();
     let page = s.pages[i];
@@ -76,7 +76,13 @@ export function CatalogBrowser(p: { section?: "pass" | "store"; platform?: strin
       if (!result.partial) s.pages.length = i + 1;
       s.pages[i] = page;
     }
-    return { ids: page.games.map(game => game.id), checkedAt: page.checkedAt, page, partial: page.partial, source: s, index: i };
+    const ranked = new Map<string, { offer: CatalogOffer; rank: number }>();
+    for (const batch of s.pages) for (const offer of batch.games) {
+      if (!ranked.has(offer.id)) ranked.set(offer.id, { offer, rank: batch.offset + offer.position + 1 });
+    }
+    page = s.pages[s.pages.length - 1];
+    return { ids: [...ranked.keys()], ranked, checkedAt: s.pages[0].checkedAt, page,
+      partial: s.pages.some(batch => batch.partial), source: s, index: s.pages.length - 1 };
   });
   const data = computed(() => {
     const result = catalog();
@@ -85,7 +91,7 @@ export function CatalogBrowser(p: { section?: "pass" | "store"; platform?: strin
   const rows = computed(() => {
     const result = data();
     if (!result?.ids.length) return [];
-    const { ids, page } = result;
+    const { ids, ranked } = result;
     const links = index().leavingMatches(ids);
     const library = byId();
     return ids.map((id, i) => {
@@ -93,7 +99,7 @@ export function CatalogBrowser(p: { section?: "pass" | "store"; platform?: strin
       const game = gameId ? library.get(gameId) : undefined;
       const score = game?.score?.meta ?? (game?.score?.user ?? 0) * 10;
       const main = game?.length?.main;
-      return { id, game, base, owned: game?.owned === true, score, main, offer: page?.games[i] };
+      return { id, game, base, owned: game?.owned === true, score, main, ...ranked?.get(id) };
     });
   });
   const stats = computed(() => {
@@ -124,7 +130,8 @@ export function CatalogBrowser(p: { section?: "pass" | "store"; platform?: strin
   let top: ViewRef | undefined, previousPage: number | undefined;
   effect(() => {
     const page = displayedPage();
-    if (previousPage != null && previousPage !== page) top?.reveal({ vertical: "start", animated: false });
+    if (!store() && previousPage != null && previousPage !== page)
+      top?.reveal({ vertical: "start", animated: false });
     previousPage = page;
   });
   const visible = computed(() => store() ? filtered() : filtered().slice(current() * size, (current() + 1) * size));
@@ -148,13 +155,15 @@ export function CatalogBrowser(p: { section?: "pass" | "store"; platform?: strin
   const payments = computed(async () => {
     const revision = ordersRevision();
     if (!revision || !hasOrders() || !ids().length) return;
-    const result = await Discovery.payments(revision, ids());
-    return { revision, entries: new Map(result.map(item => [item.id, item])) };
+    const productIds = ids();
+    const batches = Array.from({ length: Math.ceil(productIds.length / 50) }, (_, i) => productIds.slice(i * 50, (i + 1) * 50));
+    const result = await Promise.all(batches.map(batch => Discovery.payments(revision, batch)));
+    return { revision, entries: new Map(result.flat().map(item => [item.id, item])) };
   });
   const items = computed(() => {
     const page = data()?.page;
     const products = !page ? (offers.state() === "ready" ? offers() : source().products) : undefined;
-    const paid = !payments.loading() && payments()?.revision === ordersRevision() ? payments()?.entries : undefined;
+    const paid = payments()?.revision === ordersRevision() ? payments()?.entries : undefined;
     return visible().map(row => {
       const item = row.offer ?? products?.get(row.id);
       const title = row.game?.title || item?.title || row.id;
@@ -162,7 +171,7 @@ export function CatalogBrowser(p: { section?: "pass" | "store"; platform?: strin
       const price = item?.price;
       const delta = page && price && payment?.currency === price.currency ?
         price.currentMinor - payment.paidMinor : undefined;
-      return { ...row, item, title, payment, delta, price, rank: page && item ? page.offset + item.position + 1 : 0 };
+      return { ...row, item, title, payment, delta, price };
     });
   });
   const pending = () => catalog.loading() || (!store() && offers.loading());
@@ -171,16 +180,18 @@ export function CatalogBrowser(p: { section?: "pass" | "store"; platform?: strin
   const next = computed(() => store() ? !!data()?.page?.next : current() + 1 < passPages());
   const heading = computed(() => (store() ? "" : t("device.gamePass") + " · ") + marketNames()[primaryMarket()]);
   const prefix = () => store() ? "ranking-" : "pass-";
-  function changePage(page: number) {
-    if (!store()) passIndex.set(page);
-    else if (rankingIndex() === page) catalog.refetch();
+  function loadMore() {
+    if (!store() || !enabled() || pending() || !next()) return;
+    const page = (data()?.index ?? -1) + 1;
+    if (rankingIndex() === page) catalog.refetch();
     else rankingIndex.set(page);
   }
   function retry() {
     if (payments.error()) payments.refetch();
     if (!store()) { forceOffers = true; offers.refetch(); }
     forceCatalog = true;
-    catalog.refetch();
+    if (store() && !catalog.error() && rankingIndex() !== 0) rankingIndex.set(0);
+    else catalog.refetch();
   }
   return <View ref={el => top = el} class={compact() ? "rounded-lg bg-card p-3 gap-3" : "rounded-lg bg-card p-5 gap-3"} testID={prefix() + "catalog"}>
     <View class="flex-row flex-wrap items-center justify-between gap-2">
@@ -201,43 +212,59 @@ export function CatalogBrowser(p: { section?: "pass" | "store"; platform?: strin
     <>
       {data() && <Caption text={t("leaving.updated", { date: dateS(data()!.checkedAt, { dateStyle: "medium", timeStyle: "short" }) })} />}
       {!!stats() && <Caption text={stats()} />}
-      {pending() && <Caption text={t("leaving.loading")} />}
-      {failed() && <Text role="alert" class="text-sm text-destructive">{t("leaving.failed")}</Text>}
+      {!store() && pending() && <Caption text={t("leaving.loading")} />}
+      {!store() && failed() && <Text role="alert" class="text-sm text-destructive">{t("leaving.failed")}</Text>}
       {data() && <>
-          {(partial() || payments.error()) && <Caption text={t("arrivals.partial")} />}
+          {!store() && (partial() || payments.error()) && <Caption text={t("arrivals.partial")} />}
           {!items().length && <View class="items-start gap-2">
             <Caption text={t(store() ? "discover.pageEmpty" : "library.noMatches")} />
             <Action id={prefix() + "clear"} label={t("filters.clear")} tap={() => { ownership.set("all"); mode.set(""); }} />
           </View>}
-          {items().map(row => <View class="flex-row flex-wrap items-center gap-2 py-2 border-t border-border" testID={prefix() + row.id}>
-            <Button class="flex-1 min-w-32 gap-1 py-1 focus-visible:ring-2 focus-visible:ring-ring"
-              accessibilityLabel={row.title} testID={prefix() + "open-" + row.id}
-              onPress={() => row.game && !row.base ? details(row.game) : previewProduct({ id: row.id, title: row.title, platforms: row.item?.platforms ?? [], store: true })}>
-              <Text class="text-sm font-semibold text-foreground">{(row.rank ? "#" + nf(row.rank) + "  " : "") + row.title}</Text>
-              <View class="flex-row flex-wrap items-center gap-2">
-                {row.price && <Text class="text-sm font-semibold text-foreground">{formatMoney(row.price.current, row.price.currency, "code")}</Text>}
-                {row.price?.discount != null && <Text class="text-sm font-bold text-primary">{fmtPct(row.price.discount)}</Text>}
-                {row.owned && <Caption text={t("export.columns.owned")} />}
-                {row.base && <Caption text={t("leaving.baseMatch")} />}
-                {row.game && <Caption text={fmtMin(row.game.minutes) || t(row.game.played ? "app.played" : "app.notPlayed")} />}
-                {row.game?.score?.meta != null ? <><Caption text="MC" /><Score n={row.game.score.meta} critic /></> :
-                  row.game?.score?.user != null && <><Caption text={t("filters.score")} /><Score n={row.game.score.user} /></>}
-                {!!row.main && <Caption text={"HLTB · " + hours(row.main)} />}
-              </View>
-              {row.payment && <Caption text={t("details.purchasePrice") + "  " + minorMoney(row.payment.paidMinor, row.payment.currency, "code") +
-                (row.delta != null ? "  ·  Δ " + (row.delta > 0 ? "+" : "") + minorMoney(row.delta, row.payment.currency) : "")} />}
-              {!!row.item?.platforms.length && <Caption text={row.item.platforms.join(" · ")} />}
-            </Button>
-            <WishButton id={row.id} title={row.title} />
-          </View>)}
         </>}
-      {(current() > 0 || next()) && <View class="flex-row flex-wrap justify-center items-center gap-3">
-        <Action id={prefix() + "previous"} label={t("discoverFeed.previous")} disabled={pending() || current() === 0}
-          tap={() => changePage(current() - 1)} />
-        <Caption text={store() ? nf(current() + 1) : fmtRatio(nf(current() + 1), nf(passPages()))} />
-        <Action id={prefix() + "next"} label={t("discoverFeed.next")} disabled={pending() || !next() || (!enabled() && !source().pages[current() + 1] && store())}
-          tap={() => changePage(current() + 1)} />
+      {/* Keep the virtual list mounted across batches so its row measurements survive. */}
+      {store() ? <List viewport="parent" each={items()} keyExtractor={row => row.id} estimatedItemSize={112}
+        loadMoreThreshold={0.5} onLoadMore={() => { if (!failed() && !partial()) loadMore(); }} testID="ranking-list">
+        {row => <CatalogRow row={row()} />}
+      </List> : items().map(row => <CatalogRow row={row} />)}
+      {store() && <>
+        {pending() && <Caption text={t("leaving.loading")} />}
+        {failed() && <Text role="alert" class="text-sm text-destructive">{t("leaving.failed")}</Text>}
+        {(partial() || payments.error()) && <Caption text={t("arrivals.partial")} />}
+      </>}
+      {store() ? next() && <View class="items-center gap-2">
+        <Action id="ranking-load-more" label={t(failed() ? "details.retry" : "discoverFeed.loadMore")}
+          disabled={pending() || !enabled()} tap={loadMore} />
+      </View> : (current() > 0 || next()) && <View class="flex-row flex-wrap justify-center items-center gap-3">
+        <Action id="pass-previous" label={t("discoverFeed.previous")} disabled={pending() || current() === 0}
+          tap={() => passIndex.set(current() - 1)} />
+        <Caption text={fmtRatio(nf(current() + 1), nf(passPages()))} />
+        <Action id="pass-next" label={t("discoverFeed.next")} disabled={pending() || !next()}
+          tap={() => passIndex.set(current() + 1)} />
       </View>}
     </>
   </View>;
+
+  function CatalogRow(p: { row: ReturnType<typeof items>[number] }) {
+    return <View class="flex-row flex-wrap items-center gap-2 py-2 border-t border-border" testID={prefix() + p.row.id}>
+      <Button class="flex-1 min-w-32 gap-1 py-1 focus-visible:ring-2 focus-visible:ring-ring"
+        accessibilityLabel={p.row.title} testID={prefix() + "open-" + p.row.id}
+        onPress={() => p.row.game && !p.row.base ? details(p.row.game) : previewProduct({ id: p.row.id, title: p.row.title, platforms: p.row.item?.platforms ?? [], store: true })}>
+        <Text class="text-sm font-semibold text-foreground">{(p.row.rank ? "#" + nf(p.row.rank) + "  " : "") + p.row.title}</Text>
+        <View class="flex-row flex-wrap items-center gap-2">
+          {p.row.price && <Text class="text-sm font-semibold text-foreground">{formatMoney(p.row.price.current, p.row.price.currency, "code")}</Text>}
+          {p.row.price?.discount != null && <Text class="text-sm font-bold text-primary">{fmtPct(p.row.price.discount)}</Text>}
+          {p.row.owned && <Caption text={t("export.columns.owned")} />}
+          {p.row.base && <Caption text={t("leaving.baseMatch")} />}
+          {p.row.game && <Caption text={fmtMin(p.row.game.minutes) || t(p.row.game.played ? "app.played" : "app.notPlayed")} />}
+          {p.row.game?.score?.meta != null ? <><Caption text="MC" /><Score n={p.row.game.score.meta} critic /></> :
+            p.row.game?.score?.user != null && <><Caption text={t("filters.score")} /><Score n={p.row.game.score.user} /></>}
+          {!!p.row.main && <Caption text={"HLTB · " + hours(p.row.main)} />}
+        </View>
+        {p.row.payment && <Caption text={t("details.purchasePrice") + "  " + minorMoney(p.row.payment.paidMinor, p.row.payment.currency, "code") +
+          (p.row.delta != null ? "  ·  Δ " + (p.row.delta > 0 ? "+" : "") + minorMoney(p.row.delta, p.row.payment.currency) : "")} />}
+        {!!p.row.item?.platforms.length && <Caption text={p.row.item.platforms.join(" · ")} />}
+      </Button>
+      <WishButton id={p.row.id} title={p.row.title} />
+    </View>;
+  }
 }

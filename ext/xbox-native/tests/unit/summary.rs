@@ -10,9 +10,19 @@ fn timestamp(year: i32, month: Month, day: u8) -> i64 {
         * 1_000
 }
 
+fn utc_summary(rows: &[impl std::borrow::Borrow<Value>], year: i32, month: u32) -> Value {
+    summary(
+        rows,
+        year,
+        month,
+        &mut Calendar::new(crate::calendar::utc_month_start),
+    )
+    .unwrap()
+}
+
 #[test]
 fn empty_summary_has_twenty_four_months() {
-    let result = summary(&[] as &[Value], 2026, 1);
+    let result = utc_summary(&[] as &[Value], 2026, 1);
     assert_eq!(result["played"], 0);
     assert_eq!(result["ratings"], json!([]));
     assert_eq!(result["devices"], json!({}));
@@ -34,7 +44,7 @@ fn unknown_totals_do_not_turn_partial_counts_into_a_library_total() {
         json!({"ach":{"cur":6,"total":0,"gs":60,"gsTotal":1000}}),
         json!({"ach":{"cur":1,"total":20}}),
     ];
-    let result = summary(&rows, 2026, 1);
+    let result = utc_summary(&rows, 2026, 1);
     assert_eq!(result["unlocked"].as_f64(), Some(7.0));
     assert!(result["achievements"].is_null());
 }
@@ -46,7 +56,7 @@ fn combines_summary_and_report_groups() {
         json!({"id":"b","played":false,"owned":true,"minutes":0,"plus":40,"genres":["RPG"],"year":2017,"sus":true,"devices":["XboxSeries"],"ach":{"cur":20,"total":20,"gs":100,"gsTotal":100},"prog":100,"completed":true}),
         json!({"id":"c","played":true,"owned":false,"last":timestamp(2026,Month::March,2),"minutes":50,"hrs":50.0/60.0,"genres":["Action"],"user":7,"devices":["PC"]}),
     ];
-    let result = summary(&rows, 2026, 3);
+    let result = utc_summary(&rows, 2026, 3);
     assert_eq!(
         (
             result["played"].as_u64(),
@@ -97,20 +107,20 @@ fn score_and_length_boundaries_are_grouped_correctly() {
             json!({"user":score,"main":10,"hrs":hours,"minutes":if index < 4 { 1 } else { 0 }})
         })
         .collect::<Vec<_>>();
-    let result = summary(&rows, 2026, 12);
+    let result = utc_summary(&rows, 2026, 12);
     assert_eq!(result["scores"], json!([1, 1, 1, 1, 2]));
     assert_eq!(result["lengths"], json!([1, 1, 1, 1]));
 }
 
 #[test]
-fn month_window_uses_utc_and_excludes_future_dates() {
+fn month_window_excludes_future_dates() {
     let rows = vec![
         json!({"last":timestamp(2024,Month::April,1)}),
         json!({"last":timestamp(2024,Month::March,31)}),
         json!({"last":timestamp(2026,Month::April,1)}),
         json!({"last":timestamp(2026,Month::March,1),"played":true}),
     ];
-    let result = summary(&rows, 2026, 3);
+    let result = utc_summary(&rows, 2026, 3);
     assert_eq!(result["months"][0], json!({"label":"2024/04","value":1}));
     assert_eq!(result["months"][23], json!({"label":"2026/03","value":1}));
     assert_eq!(result["month"], 1);
@@ -124,7 +134,7 @@ fn computes_rankings_and_paired_averages() {
         json!({"id":"c","played":true,"owned":true,"touched":true,"minutes":60,"user":10,"rating":0,"genres":["C","A"]}),
         json!({"id":"d","played":false,"owned":true,"minutes":0,"meta":90,"genres":["B"]}),
     ];
-    let result = summary(&rows, 2026, 1);
+    let result = utc_summary(&rows, 2026, 1);
     assert_eq!(
         (
             result["count"].as_u64(),
@@ -175,7 +185,7 @@ fn computes_rankings_and_paired_averages() {
 #[test]
 fn truncates_top_lists_and_keeps_ties_stable() {
     let rows = (0..8).map(|index| json!({"id":index,"minutes":60,"user":6,"meta":80,"genres":[format!("G{index}")]})).collect::<Vec<_>>();
-    let result = summary(&rows, 2026, 1);
+    let result = utc_summary(&rows, 2026, 1);
     assert_eq!(result["top"].as_array().unwrap().len(), 5);
     assert_eq!(result["gaps"].as_array().unwrap().len(), 5);
     assert_eq!(result["topGenres"].as_array().unwrap().len(), 6);
@@ -193,7 +203,7 @@ fn extended_statistics_cover_all_backlog_lists_and_personal_ratings() {
         json!({"id":"d","owned":true,"played":true,"later":500,"rating":10,"user":8.5,"plus":30}),
         json!({"id":"e","owned":true,"played":false,"rating":0,"plus":0}),
     ];
-    let result = summary(&rows, 2026, 1);
+    let result = utc_summary(&rows, 2026, 1);
     assert_eq!(
         result["backlogs"]["backlog"],
         json!({"count":3,"known":1,"hours":10.0})
@@ -242,7 +252,7 @@ fn extended_statistics_handle_missing_lengths_scores_and_empty_lists() {
         json!({"id":"a","played":false,"later":1000,"rating":7}),
         json!({"id":"b","played":true,"later":500,"rating":11,"user":9,"plus":8}),
     ];
-    let result = summary(&rows, 2026, 1);
+    let result = utc_summary(&rows, 2026, 1);
     assert_eq!(
         result["backlogs"]["good"],
         json!({"count":0,"known":0,"hours":0.0})
@@ -267,7 +277,7 @@ fn personal_rating_correlation_handles_ties_and_small_samples() {
         .map(|&value| json!({"rating":value,"user":value}))
         .collect::<Vec<_>>();
     assert_eq!(
-        summary(&rows, 2026, 1)["personalRatings"]["correlation"].as_f64(),
+        utc_summary(&rows, 2026, 1)["personalRatings"]["correlation"].as_f64(),
         Some(1.0)
     );
     let inverse = values
@@ -275,13 +285,42 @@ fn personal_rating_correlation_handles_ties_and_small_samples() {
         .map(|&value| json!({"rating":value,"user":6-value}))
         .collect::<Vec<_>>();
     assert_eq!(
-        summary(&inverse, 2026, 1)["personalRatings"]["correlation"].as_f64(),
+        utc_summary(&inverse, 2026, 1)["personalRatings"]["correlation"].as_f64(),
         Some(-1.0)
     );
     let no_variance = values
         .iter()
         .map(|&value| json!({"rating":1,"user":value}))
         .collect::<Vec<_>>();
-    assert!(summary(&no_variance, 2026, 1)["personalRatings"]["correlation"].is_null());
-    assert!(summary(&rows[..4], 2026, 1)["personalRatings"]["correlation"].is_null());
+    assert!(utc_summary(&no_variance, 2026, 1)["personalRatings"]["correlation"].is_null());
+    assert!(utc_summary(&rows[..4], 2026, 1)["personalRatings"]["correlation"].is_null());
+}
+
+#[test]
+fn month_and_purchase_year_use_local_boundaries() {
+    let midnight = timestamp(2027, Month::January, 1);
+    for (offset, at, year, month) in [
+        (8, midnight - 4 * 3_600_000, 2027, 1),
+        (-8, midnight + 4 * 3_600_000, 2026, 12),
+    ] {
+        let rows = [json!({"played":true,"marked":at,"last":at,"acq":at})];
+        let mut calendar = Calendar::new(|year, month| {
+            crate::calendar::utc_month_start(year, month)
+                .map(|at| at - f64::from(offset) * 3_600_000.0)
+        });
+        let result = summary(&rows, year, month, &mut calendar).unwrap();
+        assert_eq!(result["month"], 1);
+        assert_eq!(result["months"][23]["value"], 1);
+        assert_eq!(
+            result["purchases"]
+                .as_object()
+                .unwrap()
+                .get(&year.to_string())
+                .and_then(Value::as_u64),
+            Some(1)
+        );
+    }
+    let rows = [json!({"played":true,"last":midnight})];
+    let mut failing = Calendar::new(|_, _| Err("calendar failed".into()));
+    assert!(summary(&rows, 2027, 1, &mut failing).is_err());
 }

@@ -2,6 +2,7 @@ import { expect, open, test } from "nsh/test";
 
 const desktop = { width: 1220, height: 800 };
 const id = "m:original";
+const localDate = (value: string) => new Date(value).toLocaleString("en", { year: "numeric", month: "short", day: "numeric" });
 const library = {
   lang: "en",
   settings: { online: false },
@@ -21,7 +22,7 @@ const stored = (value: unknown) => ({ testLibrary: JSON.stringify(value) });
 test("details show the release date, achievements, score comparison and similar games", async () => {
   const app = await open("../App.tsx", { ...desktop, storage: stored(library) });
   await app.press("id:game-" + id);
-  expect(app.texts().join(" ")).toContain("Released  May 19, 2020");
+  expect(app.texts().join(" ")).toContain("Released  " + localDate("2020-05-19T12:00:00Z"));
   expect(app.texts().join(" ")).toContain("Achievements  25%");
   expect(app.texts().join(" ")).toContain("2 / 8 achievements · 50 / 200 G");
   expect(app.texts().join(" ")).toContain("players liked it more");
@@ -33,16 +34,21 @@ test("details show the release date, achievements, score comparison and similar 
   expect(app.value("id:note")).toBe("Similar note");
 });
 
-test("store release dates fill in partial scores without shifting calendar days", async () => {
+test("release timestamps use local dates while calendar dates stay unchanged", async () => {
   const games = [
     { id: "store", name: "Store", releaseDate: "2021-11-09T23:55:00Z" },
+    { id: "offset", name: "Offset", releaseDate: "2021-11-09T18:55:00-05:00" },
     { id: "invalid", name: "Invalid", releaseDate: "2021-02-30" },
+    { id: "invalid-time", name: "Invalid Time", releaseDate: "2021-02-30T23:55:00Z" },
+    { id: "no-zone", name: "No Zone", releaseDate: "2021-11-09T23:55:00" },
     { id: "critic", name: "Critic", releaseDate: "2021-03-01" },
   ];
   const mc = { store: { status: "ok", releaseDate: 2021, year: 2021 },
     critic: { status: "ok", releaseDate: "2018-06-01", year: 2018 } };
   const app = await open("../App.tsx", { ...desktop, storage: stored({ games, mc, lang: "en", settings: { online: false } }) });
-  for (const [game, date] of [["store", "Nov 9, 2021"], ["invalid", "2021"], ["critic", "Jun 1, 2018"]]) {
+  for (const [game, date] of [["store", localDate("2021-11-09T23:55:00Z")],
+    ["offset", localDate("2021-11-09T23:55:00Z")], ["invalid", "2021"],
+    ["invalid-time", "2021"], ["no-zone", "2021"], ["critic", "Jun 1, 2018"]]) {
     await app.press("id:game-" + game);
     expect(app.shows("Released  " + date)).toBe(true);
     await app.press("id:close");

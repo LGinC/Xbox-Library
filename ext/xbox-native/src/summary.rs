@@ -1,7 +1,7 @@
+use crate::calendar::Calendar;
 use crate::truthy;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
-use time::OffsetDateTime;
 
 fn number(value: &Value) -> Option<f64> {
     value
@@ -18,9 +18,14 @@ fn flag(row: &Value, key: &str) -> bool {
     row.get(key).is_some_and(truthy)
 }
 
-fn date(value: Option<&Value>) -> Option<OffsetDateTime> {
-    let millis = number(value?)? as i64;
-    OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000).ok()
+fn date(
+    value: Option<&Value>,
+    calendar: &mut Calendar<impl FnMut(i32, u32) -> Result<f64, String>>,
+) -> Result<Option<(i32, u32)>, String> {
+    match value.and_then(number) {
+        Some(millis) => calendar.period(millis as i64),
+        None => Ok(None),
+    }
 }
 
 #[derive(Default)]
@@ -172,7 +177,12 @@ fn extended(rows: &[impl std::borrow::Borrow<Value>]) -> Value {
     })
 }
 
-pub(crate) fn summary(rows: &[impl std::borrow::Borrow<Value>], year: i32, month: u32) -> Value {
+pub(crate) fn summary(
+    rows: &[impl std::borrow::Borrow<Value>],
+    year: i32,
+    month: u32,
+    calendar: &mut Calendar<impl FnMut(i32, u32) -> Result<f64, String>>,
+) -> Result<Value, String> {
     let month = month.clamp(1, 12);
     let current = i64::from(year) * 12 + i64::from(month) - 1;
     let mut months = (0..24).map(|index| {
@@ -229,9 +239,7 @@ pub(crate) fn summary(rows: &[impl std::borrow::Borrow<Value>], year: i32, month
         if is_played {
             played += 1;
             let marked = row.get("marked").filter(|value| truthy(value));
-            if date(marked.or_else(|| row.get("last"))).is_some_and(|date| {
-                date.year() == year && u32::from(u8::from(date.month())) == month
-            }) {
+            if date(marked.or_else(|| row.get("last")), calendar)? == Some((year, month)) {
                 in_month += 1;
             }
         }
@@ -277,8 +285,8 @@ pub(crate) fn summary(rows: &[impl std::borrow::Borrow<Value>], year: i32, month
                 *genres.entry(name.to_owned()).or_default() += 1;
             }
         }
-        if let Some(date) = date(row.get("acq").filter(|value| truthy(value))) {
-            *purchases.entry(date.year().to_string()).or_default() += 1;
+        if let Some((year, _)) = date(row.get("acq").filter(|value| truthy(value)), calendar)? {
+            *purchases.entry(year.to_string()).or_default() += 1;
         }
         if row_minutes > 0.0 {
             let bucket = if row_minutes < 120.0 {
@@ -320,8 +328,9 @@ pub(crate) fn summary(rows: &[impl std::borrow::Borrow<Value>], year: i32, month
             let decade = (release / 10.0).floor() * 10.0;
             *eras.entry(format!("{decade:.0}")).or_default() += 1;
         }
-        if let Some(date) = date(row.get("last").filter(|value| truthy(value))) {
-            let date_month = i64::from(date.year()) * 12 + i64::from(u8::from(date.month())) - 1;
+        if let Some((year, month)) = date(row.get("last").filter(|value| truthy(value)), calendar)?
+        {
+            let date_month = i64::from(year) * 12 + i64::from(month) - 1;
             let delta = current - date_month;
             if (0..24).contains(&delta) {
                 let value = months[(23 - delta) as usize]["value"].as_u64().unwrap_or(0) + 1;
@@ -388,7 +397,7 @@ pub(crate) fn summary(rows: &[impl std::borrow::Borrow<Value>], year: i32, month
     let average = |total: f64, count: u64| (count > 0).then(|| total / count as f64);
 
     let extended = extended(rows);
-    json!({
+    Ok(json!({
         "backlogs": extended["backlogs"], "personalRatings": extended["personalRatings"], "laterInfo": extended["laterInfo"],
         "count": rows.len(), "owned": owned, "touched": touched, "top": top, "gaps": gaps, "topGenres": top_genres,
         "averages": [average(paired_user, paired_count), average(paired_meta, paired_count), average(mine_total, mine_count)],
@@ -398,7 +407,7 @@ pub(crate) fn summary(rows: &[impl std::borrow::Borrow<Value>], year: i32, month
         "genres": genres, "purchases": purchases, "time": time, "ratings": ratings,
         "devices": devices, "eras": eras, "months": months, "scores": scores, "lengths": lengths,
         "gs": gs, "possible": possible, "half": half, "completed": completed, "playCounts": play_counts,
-    })
+    }))
 }
 
 #[cfg(test)]

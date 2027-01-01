@@ -16,12 +16,14 @@ test("a watch is independent of Play later, preserves price drops on failure and
   const app = await open("../App.tsx", { ...size, clock: { time: at }, storage, network: {
     [catalog]: { body: { Products: [] } }, [products]: () => price < 0 ? { status: 503 } : offer(price),
   } });
+  await app.waitFor("id:discover");
   const saved = () => JSON.parse(app.storage().testLibrary);
   await app.press("id:game-one");
   await app.press("id:wish-" + productId);
   await app.waitUntil(() => saved().wishlist?.[productId]?.regions.US?.prices.length === 1);
   await app.press("id:close");
   await app.press("id:discover");
+  await app.waitFor("id:discover-wishlist");
   await app.press("id:discover-wishlist");
   await app.waitFor("id:watch-" + productId);
   price = 0;
@@ -38,7 +40,9 @@ test("a watch is independent of Play later, preserves price drops on failure and
   expect(saved().view).toBe("later");
   expect(saved().marks.one.later).toBe(at);
   const offline = await open("../App.tsx", { ...size, storage: { testLibrary: JSON.stringify({ ...saved(), settings: { online: false } }) } });
+  await offline.waitFor("id:discover");
   await offline.press("id:discover");
+  await offline.waitFor("id:discover-wishlist");
   await offline.press("id:discover-wishlist");
   await offline.waitFor("id:watch-" + productId);
   expect(offline.enabled("id:wish-refresh")).toBe(false);
@@ -53,9 +57,11 @@ test("a watch is independent of Play later, preserves price drops on failure and
 test("a delayed watch refresh cannot recreate a removed product", async () => {
   const app = await open("../App.tsx", { ...size, clock: { time: at }, storage: { testLibrary: JSON.stringify({ lang: "en",
     wishlist: { [productId]: { title: "Track", prices: [], checked: 0 } } }) }, network: { [products]: { ...offer(12), delay: 4000 } } });
+  await app.waitFor("id:discover");
   app.clock!.pause();
   await app.waitUntil(() => app.requests().some(r => r.url.includes("emerald.xboxservices.com")));
   await app.press("id:discover");
+  await app.waitFor("id:discover-wishlist");
   await app.press("id:discover-wishlist");
   await app.press("id:watch-manage-" + productId);
   await app.press("id:wish-" + productId);
@@ -71,6 +77,7 @@ test("a reported outage is distinguished from an unavailable status service", as
     "GET https://xnotify.xboxlive.com/servicestatusv6/US/en-US": () => outage ? { body:
       "<ServiceStatus><Status><Overall><State>Limited</State><LastUpdated>2026-12-29T07:13:14Z</LastUpdated></Overall></Status><CoreServices><Category><Name>Account</Name><Status><Name>Limited</Name></Status></Category></CoreServices></ServiceStatus>" } : { status: 503 },
   } });
+  await app.waitFor("id:discover");
   await app.press("Connect with Xbox");
   await app.waitFor("id:check-xbox");
   await app.press("id:check-xbox");
@@ -93,6 +100,7 @@ test("reviews are requested on demand, filtered by stars and independent from St
     "GET https://storeedgefd.dsx.mp.microsoft.com/*": { body: { Payload: { ProductId: productId, XboxXpa: true,
       DeveloperName: "Studio", SupportUris: [{ Uri: "javascript:alert()" }] } } },
   } });
+  await app.waitFor("id:discover");
   await app.press("id:game-one");
   expect(app.requests().some(r => r.url.includes("ratingsandreviews"))).toBe(false);
   await app.press("id:show-reviews");
@@ -120,6 +128,7 @@ test("Store support avoids repeated details while preserving links and missing o
   const app = await open("../App.tsx", { ...size, clock: { time: at }, storage: { testLibrary: JSON.stringify(saved) }, network: {
     [catalog]: media, [products]: offer(49.99), "GET https://storeedgefd.dsx.mp.microsoft.com/*": detail,
   } });
+  await app.waitFor("id:discover");
   await app.press("id:game-one");
   await app.waitFor("id:official-website");
   expect(app.requests().some(request => request.url.includes("storeedgefd.dsx.mp.microsoft.com"))).toBe(false);
@@ -138,6 +147,7 @@ test("Store support avoids repeated details while preserving links and missing o
 
   await app.press("id:close");
   await app.press("id:discover");
+  await app.waitFor("id:discover-wishlist");
   await app.press("id:discover-wishlist");
   await app.waitFor("id:watch-open-" + productId);
   await app.press("id:watch-open-" + productId);
@@ -157,6 +167,7 @@ test("Store support avoids repeated details while preserving links and missing o
       ProductDescription: "Recovered description", PublisherWebsiteUri: otherWebsite }] }] } } : { status: 503 },
     [products]: offer(49.99), "GET https://storeedgefd.dsx.mp.microsoft.com/*": detail,
   } });
+  await missing.waitFor("id:discover");
   await missing.press("id:game-one");
   await missing.waitFor("id:media-retry");
   await missing.press("id:show-support");
@@ -180,6 +191,7 @@ test("the phone discovery tabs expose the wishlist offline without contacting Xb
   const app = await open("../App.tsx", { width: 360, height: 720, platform: "android", storage: {
     testLibrary: JSON.stringify({ lang: "en", settings: { online: false } }),
   } });
+  await app.waitFor("id:discover");
   await app.press("id:discover");
   await app.waitFor(english["leaving.offline"]);
   await app.scroll("id:discover-navigation", 500);
@@ -211,6 +223,8 @@ test("private activity stays on the active account, uses the Live ticket and is 
       screenshots: [{ xuid: "456", titleName: "Photo finish", screenshotUris: [{ uri: "https://example.test/image" }] }],
     } },
   } });
+  await app.waitFor("id:discover");
+  await app.waitFor("Connect with Xbox");
   await app.press("Connect with Xbox");
   await app.waitFor("Speed · Lap 2 · PC");
   expect(app.shows("420 G")).toBe(true);
@@ -260,6 +274,7 @@ test("each console uses its own installs and storage, and history merging is exp
     "POST https://titlehub.xboxlive.com/*": { body: { titles: [{ titleId: 72, name: "Loaned", type: "Game", devices: ["XboxOne"],
       productId: "9NBFGKQLMV33", displayImage: "https://images.xbox.com/test", stats: { minutesPlayed: 33 }, achievement: { totalAchievements: 9 } }] } },
   } });
+  await app.waitFor("id:discover");
   const saved = () => JSON.parse(app.storage().testLibrary);
   await app.press("Connect with Xbox");
   await app.waitFor("id:game-p:" + productId);

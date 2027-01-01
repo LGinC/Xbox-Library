@@ -5,8 +5,9 @@ import { formatMoney } from "../services/money";
 import { marketNames, primaryMarket } from "../services/markets";
 import type { StoreProduct } from "xbox-native";
 import { Action, Caption, Heading } from "../ui/controls";
+import { openPlay } from "../store";
 
-export function CurrentStore(p: { product: Resource<StoreProduct | undefined> }) {
+export function CurrentStore(p: { product: Resource<StoreProduct | undefined>; productId?: string }) {
   const product = p.product;
   const price = () => product()?.price;
   return <View testID="current-store" class="rounded-lg bg-card p-4 gap-3">
@@ -36,10 +37,13 @@ export function CurrentStore(p: { product: Resource<StoreProduct | undefined> })
       {product()!.cloud && <Text testID="store-cloud" class="text-sm text-foreground">
         {[t("store.cloud"), product()!.touch && t("store.touch")].filter(Boolean).join("  ·  ")}
       </Text>}
+      {product()!.cloud && p.productId && <View class="items-start">
+        <Action id="store-play" icon="play" label={t("stream.cloud")} tap={() => openPlay("cloud", p.productId)} />
+      </View>}
       {!!product()!.entries.length && <View testID="store-entry-dates" class="gap-1">
         <Caption text={t("store.entryDates")} />
         {product()!.entries.map(entry => <Text class="text-sm text-foreground">
-          {entry.pass + "  ·  " + dateS(entry.date, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" })}
+          {entry.pass + "  ·  " + dateS(entry.date)}
         </Text>)}
       </View>}
       <Caption text={t("store.updated", { date: dateS(product()!.checkedAt, { dateStyle: "medium", timeStyle: "short" }) })} />

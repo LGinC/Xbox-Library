@@ -140,11 +140,15 @@ function LengthEditor(p: { g: Game }) {
 }
 
 function releaseDate(raw?: string | null) {
-  const day = typeof raw === "string" && raw.trim().match(/^\d{4}-\d{2}-\d{2}(?=T|$)/)?.[0];
+  const text = typeof raw === "string" ? raw.trim() : "";
+  const day = text.match(/^\d{4}-\d{2}-\d{2}(?=T|$)/)?.[0];
   if (!day) return "";
   const date = new Date(day + "T00:00:00Z");
   if (!Number.isFinite(date.getTime()) || !date.toISOString().startsWith(day)) return "";
-  return dateS(date, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+  if (text === day) return dateS(date, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) return "";
+  const instant = new Date(text);
+  return Number.isFinite(instant.getTime()) ? dateS(instant) : "";
 }
 
 export function CatalogDetails(p: { game: PreviewGame }) {
@@ -187,7 +191,7 @@ export function CatalogDetails(p: { game: PreviewGame }) {
         disabled={!online() || !!busy() || saving() || unsaved()} tap={() => p.game.suggestion ? add() : choosing.set(!choosing())} />)}
     </View>
     {choosing() && !matched() && <StoreSearch query={p.game.title} />}
-    {p.game.store && online() && <CurrentStore product={product} />}
+    {p.game.store && online() && <CurrentStore product={product} productId={p.game.id} />}
     <StoreMedia media={media} />
     {online() && <StoreExtras id={p.game.id}
       website={media.state() === "ready" && !media.loading() && !media.error() ? media()?.website : undefined} />}
@@ -336,7 +340,7 @@ export function Details() {
     {refresh() === "done" && <Text role="status" class="text-sm text-end text-primary">{t("details.storeRefreshed")}</Text>}
     {refresh() === "failed" && <Text role="alert" class="text-sm text-end text-destructive">{t("details.storeRefreshFailed")}</Text>}
     {productId() && <Purchase game={g()} />}
-    {productId() && online() && <CurrentStore product={product} />}
+    {productId() && online() && <CurrentStore product={product} productId={productId()!} />}
     {(g().titleId || g().ach || g().progress != null) && <Achievements game={g()} />}
     {productId() && <StoreMedia media={media} />}
     {productId() && online() && <StoreExtras id={productId()!} developer={g().developer} publisher={g().publisher}

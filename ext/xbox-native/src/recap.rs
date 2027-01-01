@@ -70,7 +70,11 @@ pub(crate) fn years(
             .into_iter()
             .flatten()
         });
-    for at in history.chain(games) {
+    let orders = index
+        .orders
+        .iter()
+        .filter_map(|order| order["orderDate"].as_i64().filter(|&at| at != 0));
+    for at in history.chain(games).chain(orders) {
         // Only timestamps adjacent to New Year need the runtime's local time zone.
         let year = match utc(at) {
             Some(date)
@@ -84,15 +88,6 @@ pub(crate) fn years(
             _ => local_year(at as f64)?,
         };
         years.insert(year);
-    }
-    for order in index.orders.iter() {
-        if let Some(date) = order["orderDate"]
-            .as_i64()
-            .filter(|&at| at != 0)
-            .and_then(utc)
-        {
-            years.insert(date.year());
-        }
     }
     Ok(years.into_iter().collect())
 }

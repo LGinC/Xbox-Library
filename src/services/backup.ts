@@ -11,6 +11,7 @@ import { index, positions, query } from "../core/state";
 import { flushEdits } from "../core/edits";
 import { attempt, busy, close, confirmAction, error, fail, sessionEpoch, status, undo } from "../store";
 import { csvLabels } from "./labels";
+import { calendarDay } from "./pass-value";
 import { start } from "./sync";
 
 async function pickJson() {
@@ -127,7 +128,7 @@ export async function recover(fromBackup: boolean) {
 export function download(csv: boolean) {
   attempt(async () => {
     if (!await flushEdits()) return;
-    const text = csv ? index().csv(positions(), csvLabels()) : await Library.backup();
+    const text = csv ? index().csv(positions(), csvLabels(), calendarDay) : await Library.backup();
     await saveFile("Xbox-Library", csv ? "csv" : "json", text);
   });
 }

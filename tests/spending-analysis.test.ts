@@ -14,8 +14,8 @@ const library = JSON.stringify({
     order(2026, "JAPAN", "JPY", 1234), order(2026, "UNKNOWN", "ZZZ", 7.5)],
 });
 
-async function openSpending(width: number, platform?: "android", data = library) {
-  const app = await open("../App.tsx", { width, height: 800, platform, storage: { testLibrary: data } });
+async function openSpending(width: number, platform?: "android", data = library, fontScale = 1) {
+  const app = await open("../App.tsx", { width, height: 800, platform, fontScale, storage: { testLibrary: data } });
   await app.press("id:stats");
   await app.press("id:report-spending");
   await app.waitFor("id:spending-report");
@@ -113,3 +113,70 @@ test("average discount stays readable on a phone", async () => {
   expect(!!yearly && yearly.width > 0 && yearly.x >= 0 && yearly.x + yearly.width <= width + 1).toBe(true);
   expect(app.accessibility("id:spending-year-USD-2024")?.name).toContain("平均优惠率 40%");
 });
+
+for (const [width, platform, fontScale] of [[1220, undefined, 1], [360, "android", 1.6]] as const) {
+  test(`yearly spending stays visible while scrolling at ${width}px and font scale ${fontScale}`, async () => {
+    const years = Array.from({ length: 32 }, (_, index) => 1995 + index);
+    const amount = (year: number) => year === 2026 ? 12345 : year - 1994;
+    const data = JSON.stringify({
+      lang: "zh-CN", settings: { online: false, rule: false },
+      games: years.map(year => game("GAME" + year)),
+      orders: years.map(year => ({ ...order(year, "GAME" + year, "USD", amount(year)),
+        orderDate: new Date(year, 0, 1).getTime() })),
+    });
+    const app = await openSpending(width, platform, data, fontScale);
+    await app.press("id:spending-row-USD");
+
+    function visible(id: string) {
+      const box = app.layout(id), viewport = app.layout("id:stats-page");
+      return !!box && !!viewport &&
+        Math.min(box.y + box.height, viewport.y + viewport.height) - Math.max(box.y, viewport.y) >= Math.min(box.height, 32);
+    }
+    function checkVisibleYears() {
+      const rows = years.flatMap(year => {
+        const id = "id:spending-year-USD-" + year, box = app.layout(id);
+        return box && visible(id) ? [{ year, id, box }] : [];
+      }).sort((a, b) => a.box.y - b.box.y);
+      expect(rows.length > 0).toBe(true);
+      for (const row of rows) {
+        const name = app.accessibility(row.id)?.name ?? "";
+        expect(name).toContain(String(row.year));
+        expect(name).toContain("USD");
+        expect(name).toContain(amount(row.year).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+        expect(row.box.width > 0 && row.box.x >= 0 && row.box.x + row.box.width <= width + 1).toBe(true);
+      }
+      for (let index = 1; index < rows.length; index++) {
+        expect(rows[index].year).toBe(rows[index - 1].year - 1);
+        expect(Math.abs(rows[index].box.y - rows[index - 1].box.y - rows[index - 1].box.height) < 2).toBe(true);
+      }
+    }
+
+    for (let index = 0; index < 12 && !visible("id:spending-year-USD-2026"); index++) {
+      await app.wheel("id:stats-page", { y: 320 });
+    }
+    expect(visible("id:spending-year-USD-2026")).toBe(true);
+    checkVisibleYears();
+    for (let index = 0; index < 48 && !visible("id:spending-year-USD-1995"); index++) {
+      await app.wheel("id:stats-page", { y: 320 });
+      checkVisibleYears();
+    }
+    expect(visible("id:spending-year-USD-1995")).toBe(true);
+    for (let index = 0; index < 48 && !visible("id:spending-year-USD-2026"); index++) {
+      await app.wheel("id:stats-page", { y: -320 });
+      checkVisibleYears();
+    }
+    expect(visible("id:spending-year-USD-2026")).toBe(true);
+    for (let index = 0; index < 12 && !visible("id:spending-row-USD"); index++) {
+      await app.wheel("id:stats-page", { y: -320 });
+    }
+    expect(visible("id:spending-row-USD")).toBe(true);
+    await app.press("id:spending-row-USD");
+    for (let index = 0; index < 12 && !visible("id:spending-year"); index++) {
+      await app.wheel("id:stats-page", { y: -320 });
+    }
+    expect(visible("id:spending-year")).toBe(true);
+    await app.press("id:spending-year");
+    await app.press("text:1995");
+    expect(app.accessibility("id:spending-row-USD")?.name).toContain("已知净消费 1.00");
+  }, 60000);
+}

@@ -164,6 +164,59 @@ fn local_currency_defaults_to_language_and_survives_reopening() {
 }
 
 #[test]
+fn stream_region_persists_and_rejects_invalid_values() {
+    let mut data = open(json!({})).unwrap();
+    let defaults = data.clone();
+    assert!(data["settings"].get("streamRegion").is_none());
+    for valid in [
+        "auto".to_owned(),
+        "a".to_owned(),
+        "AZaz09-_".to_owned(),
+        "a".repeat(64),
+    ] {
+        preference(&mut data, "streamRegion", json!(valid)).unwrap();
+        assert_eq!(data["settings"]["streamRegion"], valid);
+        assert_eq!(
+            open(data.clone()).unwrap()["settings"]["streamRegion"],
+            valid
+        );
+    }
+    let backup = crate::backup::create(&data);
+    assert_eq!(
+        open(crate::backup::parse(&backup).unwrap()).unwrap()["settings"]["streamRegion"],
+        "a".repeat(64)
+    );
+    let mut without_region = data.clone();
+    without_region["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("streamRegion");
+    assert_eq!(without_region, defaults);
+    let saved = data.clone();
+    for invalid in [
+        json!(""),
+        json!("a".repeat(65)),
+        json!("https://example.com"),
+        json!("é"),
+        json!("a b"),
+        json!("a.b"),
+        json!(null),
+        json!(true),
+        json!(1),
+        json!([]),
+        json!({}),
+    ] {
+        assert!(preference(&mut data, "streamRegion", invalid.clone()).is_err());
+        assert_eq!(data, saved);
+        assert!(
+            open(json!({"settings":{"streamRegion":invalid}})).unwrap()["settings"]
+                .get("streamRegion")
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn generic_xbox_filter_survives_reopening() {
     let mut data = open(json!({})).unwrap();
     preference(&mut data, "filters", json!({"device":"Xbox"})).unwrap();

@@ -26,7 +26,7 @@
       "path": "ext/xbox-native"
     },
     "nsh-extra": {
-      "version": "0.11.1",
+      "version": "0.12.0",
       "features": [
         "share"
       ]
@@ -43,6 +43,9 @@
       "height": 530
     }
   },
+  "android": {
+    "permissions": ["VIBRATE"]
+  },
   "capabilities": {
     "application": true,
     "statusBar": true,
@@ -50,6 +53,18 @@
     "picker": true,
     "clipboard": true,
     "share": true,
+    "webview": {
+      "hosts": [
+        "www.xbox.com",
+        "play.xbox.com",
+        "login.live.com",
+        "account.live.com",
+        "signup.live.com",
+        "login.microsoftonline.com",
+        "account.microsoft.com"
+      ],
+      "media": ["microphone"]
+    },
     "openUrl": {
       "schemes": [
         "https"

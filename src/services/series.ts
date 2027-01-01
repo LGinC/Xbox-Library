@@ -1,5 +1,6 @@
 import type { SeriesGame } from "xbox-native";
 import type { Game, PlayStatus, Wish } from "../core/state";
+import { calendarDay } from "./pass-value";
 
 // Missing link = unique exact title only. A correction is a product, a local game, or an explicit opt-out.
 export type Work = { title: string; date?: string; link?: string };
@@ -64,7 +65,11 @@ export function seriesCatalog(games: readonly Game[], wishes: Record<string, Wis
       entry.owned = owned;
       if (id) entry.link = "p:" + id;
     }
-    const date = release(g.releaseDate?.slice(0, 10)) ?? (!g.sus ? release(String(g.year ?? "")) : undefined);
+    const rawDate = g.releaseDate?.trim() ?? "";
+    const instant = release(rawDate.slice(0, 10)) && /T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(rawDate)
+      ? new Date(rawDate).getTime() : NaN;
+    const date = release(rawDate) ?? (Number.isFinite(instant) ? release(calendarDay(instant)) : undefined)
+      ?? (!g.sus ? release(String(g.year ?? "")) : undefined);
     if (date && (!entry.date || date < entry.date)) entry.date = date;
     // Xbox can report the same lifetime counters on several editions.
     entry.minutes = Math.max(entry.minutes, g.minutes ?? 0);

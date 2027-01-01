@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/redphx/better-xcloud",
+  "revision": "ea4d19f2800cee9cfa387a0c9c37b3711cf208c7",
+  "version": "6.7.14-beta",
+  "script": "better-xcloud.user.js",
+  "sha256": "0e6a4794c7c11a760b367c40761fa1ed8c61c59565f9150b61c0b64ec130937c"
+}

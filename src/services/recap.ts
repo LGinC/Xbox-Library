@@ -1,10 +1,11 @@
+import { monthStart } from "./calendar";
 import { t } from "nsh/i18n";
 import { nf } from "../core/i18n.js";
 import type { RecapReport } from "xbox-native";
 
 export function recapBounds(year: number, month: number) {
   const first = month ? month - 1 : 0;
-  return Array.from({ length: month ? 2 : 13 }, (_, i) => new Date(year, first + i, 1).getTime());
+  return Array.from({ length: month ? 2 : 13 }, (_, i) => monthStart(year, first + i + 1));
 }
 
 export function recapRows(r: RecapReport): [string,string][] {

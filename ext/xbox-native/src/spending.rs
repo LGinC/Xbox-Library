@@ -1,4 +1,5 @@
 use crate::{
+    calendar::Calendar,
     exchange,
     index::GameIndex,
     money::{self, MAX_MINOR, items},
@@ -7,7 +8,6 @@ use crate::{
 use nsh_core::prelude::JsObject;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-use time::OffsetDateTime;
 
 #[derive(JsObject)]
 pub struct SpendingTotal {
@@ -138,12 +138,23 @@ impl Totals {
     }
 }
 
-fn date(ms: Option<i64>) -> Option<(i32, u32)> {
-    let day = OffsetDateTime::from_unix_timestamp(ms?.div_euclid(1000)).ok()?;
-    Some((day.year(), u8::from(day.month()) as u32))
+fn date(
+    ms: Option<i64>,
+    calendar: &mut Calendar<impl FnMut(i32, u32) -> Result<f64, String>>,
+) -> Result<Option<(i32, u32)>, String> {
+    match ms {
+        Some(ms) => calendar.period(ms),
+        None => Ok(None),
+    }
 }
 
-pub(crate) fn report(index: &GameIndex, year: i32, month: u32, target: &str) -> SpendingReport {
+pub(crate) fn report(
+    index: &GameIndex,
+    year: i32,
+    month: u32,
+    target: &str,
+    calendar: &mut Calendar<impl FnMut(i32, u32) -> Result<f64, String>>,
+) -> Result<SpendingReport, String> {
     let recap = target.is_empty();
     let during = |(y, m)| (year == 0 || year == y) && (month == 0 || month == m);
     let mut selected = Totals::default();
@@ -153,7 +164,7 @@ pub(crate) fn report(index: &GameIndex, year: i32, month: u32, target: &str) -> 
         if orders::ignored(order) {
             continue;
         }
-        let Some(period) = date(order["orderDate"].as_i64()) else {
+        let Some(period) = date(order["orderDate"].as_i64(), calendar)? else {
             skipped += 1;
             continue;
         };
@@ -231,7 +242,7 @@ pub(crate) fn report(index: &GameIndex, year: i32, month: u32, target: &str) -> 
             let Some(purchase) = orders::purchase(index, game, target, true) else {
                 continue;
             };
-            let period = date(purchase.order_date);
+            let period = date(purchase.order_date, calendar)?;
             let included = period.map_or(year == 0 && month == 0, during);
             let code = purchase.currency;
             if index.rows[position]["played"] != true {
@@ -270,7 +281,7 @@ pub(crate) fn report(index: &GameIndex, year: i32, month: u32, target: &str) -> 
             },
         })
         .collect();
-    SpendingReport {
+    Ok(SpendingReport {
         total: selected.total,
         missing: selected.missing,
         skipped,
@@ -280,7 +291,7 @@ pub(crate) fn report(index: &GameIndex, year: i32, month: u32, target: &str) -> 
             .into_iter()
             .map(|(currency, items)| CostRanking { currency, items })
             .collect(),
-    }
+    })
 }
 
 #[cfg(test)]
