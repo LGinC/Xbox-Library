@@ -325,7 +325,10 @@ pub(crate) fn open(mut raw: Value) -> Result<Value, String> {
     for &key in SETTINGS {
         if let Some(value) = raw["settings"].get_mut(key)
             && let Err(error) = preference(&mut data, key, value.take())
-            && matches!(key, "markets" | "passBudget" | "hunter" | "series" | "streamPresets")
+            && matches!(
+                key,
+                "markets" | "passBudget" | "hunter" | "series" | "streamPresets"
+            )
         {
             return Err(error);
         }
