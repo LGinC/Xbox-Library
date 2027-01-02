@@ -95,6 +95,7 @@ test("mobile exports send the generated file to the system share sheet", async (
       "nsh-extra": { "Share.show": ({ files }: { files: string[] }) => shared.push(...files) },
     },
   });
+  await app.waitFor("id:settings");
   for (const label of ["导出备份", "导出 CSV"]) {
     await app.press("id:settings");
     await app.press(label);

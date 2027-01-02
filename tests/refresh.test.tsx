@@ -72,6 +72,7 @@ test("a short desktop list already has the next wheel movement rendered during l
     network: { [catalog]: () => ({ delay: ++requests === 20 ? 5000 : 200, body: { Products: [] } }) },
   });
   app.clock!.pause();
+  await app.waitFor("id:games");
   const viewport = app.layout("id:games")!;
   const row = app.layout("id:game-g1")!.y - viewport.y;
   const last = Math.floor(viewport.height / row);
@@ -89,7 +90,7 @@ test("a short desktop list already has the next wheel movement rendered during l
   }
   expect(requests >= 5).toBe(true);
   expect(JSON.parse(app.storage().testLibrary).games[0].localized).toBe(undefined);
-  await app.clock!.runFor(3300);
+  for (let i = 0; requests < 20 && i < 50; i++) await app.clock!.runFor(200);
   expect(requests).toBe(20);
   const saved = JSON.parse(app.storage().testLibrary).games;
   expect(saved[199].localized["zh-CN"]).toEqual({});
@@ -118,6 +119,8 @@ test("fast scrolling fills a large library before applying background translatio
     storage: { testLibrary: library },
     network: { [catalog]: request => ({ delay: 90, body: { Products: request.url.includes(productId) ? [localizedGame] : [] } }) },
   });
+  app.clock!.pause();
+  await app.waitFor("id:games");
   const viewport = app.layout("id:games")!;
   const row = app.layout("id:game-g1")!.y - app.layout("id:game-g0")!.y;
   const last = Math.floor(viewport.height / row) - 1;

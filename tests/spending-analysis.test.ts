@@ -16,6 +16,7 @@ const library = JSON.stringify({
 
 async function openSpending(width: number, platform?: "android", data = library, fontScale = 1) {
   const app = await open("../App.tsx", { width, height: 800, platform, fontScale, storage: { testLibrary: data } });
+  await app.waitFor("id:stats");
   await app.press("id:stats");
   await app.press("id:report-spending");
   await app.waitFor("id:spending-report");

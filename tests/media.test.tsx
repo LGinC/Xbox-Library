@@ -296,7 +296,7 @@ test("store facts are available without a description and fit a narrow screen", 
     { Name: "XblCrossPlatformMultiPlayer" }, { Name: "SharedSplitScreen", ApplicablePlatforms: ["Xbox"] },
     { Name: "Capability4k", ApplicablePlatforms: ["Xbox"] }, { Name: "CapabilityHDR" },
     { Name: "120fps", ApplicablePlatforms: ["Desktop"] },
-  ] }, MarketProperties: [{ OriginalReleaseDate: "2021-11-09T18:00:00Z", ContentRatings: [
+  ] }, MarketProperties: [{ OriginalReleaseDate: "2021-11-09", ContentRatings: [
     { RatingSystem: "ESRB", RatingId: "ESRB:T", RatingDescriptors: ["ESRB:Vio"], InteractiveElements: ["ESRB:UseInt"] },
   ] }], LocalizedProperties: [{ Language: "zh-CN",
     Images: [

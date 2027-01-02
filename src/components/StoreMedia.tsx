@@ -280,7 +280,6 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
     restoreMode = undefined;
   }
   function toggleFullscreen() {
-    revealControls();
     if (fullscreen()) return exitFullscreen();
     const mode = win.state()?.mode;
     if (mode && mode !== "fullScreen") {
@@ -394,12 +393,12 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
       if (track) chooseCaption(track.id);
     }
   }
-  function revealControls() {
+  function revealControls(pointer = false) {
     // Windows paints a persistent bar. Other platforms keep their native behavior.
     if (platform.os !== "windows" || closing()) return;
     controlsVisible.set(true);
     clearTimeout(controlsTimer);
-    if (!(controlsFocused && inputModality() === "keyboard")) {
+    if (pointer || !(controlsFocused && inputModality() === "keyboard")) {
       controlsTimer = setTimeout(() => controlsVisible.set(false), 3000);
     }
   }
@@ -570,9 +569,11 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
       <Text class="w-11 text-sm text-secondary-foreground text-end">{volume() + "%"}</Text>
       <Action id="trailer-close" flat iconOnly icon="close" label={t("common.close")} tap={close} />
     </View>}
-    <View class="bg-scrim items-center justify-center" onMouseMove={revealControls} onMouseUp={revealControls}
-      onKeyDown={revealControls} onFocusIn={() => { controlsFocused = true; revealControls(); }}
-      onFocusOut={() => { controlsFocused = false; revealControls(); }} style={{ height: fullscreen() ? "100%" :
+    <View class="bg-scrim items-center justify-center" onMouseMove={() => revealControls(true)}
+      onMouseUp={() => revealControls(true)} onKeyDown={() => revealControls()}
+      onFocusIn={() => { controlsFocused = true; if (inputModality() === "keyboard") revealControls(); }}
+      onFocusOut={() => { controlsFocused = false; if (inputModality() === "keyboard") revealControls(); }}
+      style={{ height: fullscreen() ? "100%" :
       viewerHeight((viewerWidth() < 340 ? 164 : 120) + (audioTracks().length > 1 || captions().length > 1 ? 48 : 0)) }}>
       {mounted() && <Video testID="trailer-video" accessibilityLabel={p.title} class="w-full h-full"
         focusable={platform.os === "windows" ? true : undefined} ref={node => { player = node; }}
@@ -605,7 +606,7 @@ function TrailerPlayer(p: { item: Trailer; title: string; close: () => void; cop
         }}
         onError={failed} />}
       {mounted() && !controlsVisible() && <Button testID="trailer-surface" focusable={false} accessible={false}
-        class="absolute inset-0" onPress={revealControls} />}
+        class="absolute inset-0" onPress={() => revealControls(true)} />}
       {!!captionText() && mounted() && <View class="absolute left-4 right-4 items-center"
           style={{ bottom: (fullscreen() ? safeArea().bottom : 0) + (controlsVisible() ? 52 : 12), pointerEvents: "none" }}>
         <Text testID="trailer-caption-text" class="text-center text-white bg-black/85 rounded px-2 py-1"

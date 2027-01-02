@@ -7,6 +7,7 @@ test("statistics scope selector stays inside its card on a narrow screen", async
       lang: "zh-CN", games: [{ id: "example", name: "Example", source: "manual", owned: true }], settings: { online: false },
     }) },
   });
+  await app.waitFor("id:stats");
   await app.press("id:stats");
   const page = app.layout("id:stats-page")!;
   const heading = app.layout("text:清库存计算器")!;
