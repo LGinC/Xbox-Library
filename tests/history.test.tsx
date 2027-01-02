@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { auth, owned, catalog, game, productId, titleHistory, userStats } from "./fixtures/xbox";
 
 test("history pages enrich owned games, keep Game Pass separate and preserve minutes when UserStats fails", async () => {

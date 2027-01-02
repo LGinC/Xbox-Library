@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import english from "../locales/en.json";
 import { auth, owned, productId } from "./fixtures/xbox";
 import { bySize, departures, duplicateInstalls, inactive, installBytes, matchInstalls, releasedSpace } from "../src/services/installs";

@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { auth, catalog, game, orders, owned, productId } from "./fixtures/xbox";
 
 const id = "p:" + productId;

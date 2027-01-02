@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import english from "../locales/en.json";
 
 const search = "GET https://displaycatalog.mp.microsoft.com/v7.0/productFamilies/autosuggest*";

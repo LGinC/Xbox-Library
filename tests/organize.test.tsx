@@ -1,4 +1,5 @@
-import { beforeEach, expect, open, test } from "nsh/test";
+import { beforeEach, expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { Storage } from "nsh";
 import { Library } from "xbox-native";
 import { recapBounds, recapRows } from "../src/services/recap";

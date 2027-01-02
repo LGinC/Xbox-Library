@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import chinese from "../locales/zh-CN.json";
 
 import { auth, deviceCode } from "./fixtures/xbox";

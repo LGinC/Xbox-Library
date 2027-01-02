@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { calendarDay, periodStart, renewal } from "../src/services/pass-value";
 
 const now = new Date(2026, 5, 15, 12).getTime();

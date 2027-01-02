@@ -1,5 +1,6 @@
 import { Storage } from "nsh";
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { Library } from "xbox-native";
 import english from "../locales/en.json";
 import { auth, owned, productId as id } from "./fixtures/xbox";

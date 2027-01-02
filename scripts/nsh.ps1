@@ -66,7 +66,7 @@ try {
         }
         'build'        { & $nsh build }
         'check'        { & $nsh check }
-        'test'         { & $nsh test }
+        'test'         { & $nsh test @NshArgs }
         'desktop-test' { & $nsh test tests/App.test.tsx --target $desktopTarget --headless }
         'windows-test' {
             if (-not $IsWindows) { throw 'windows-test requires a Windows host. Use desktop-test on this platform.' }

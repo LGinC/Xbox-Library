@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { auth, owned, titleHistory, token } from "./fixtures/xbox";
 
 const desktop = { width: 1050, height: 760 };

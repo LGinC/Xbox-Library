@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 
 const desktop = { width: 1220, height: 800 };
 const id = "m:original";

@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import english from "../locales/en.json";
 import type { Game } from "../src/core/state";
 import { collectionAdditions, release, seriesCatalog, seriesReport, suggestions } from "../src/services/series";

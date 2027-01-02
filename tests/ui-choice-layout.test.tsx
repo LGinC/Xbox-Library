@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 
 test("statistics scope selector stays inside its card on a narrow screen", async () => {
   const app = await open("../App.tsx", {

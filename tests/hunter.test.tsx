@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { auth, owned, titleHistory } from "./fixtures/xbox";
 
 const size = { width: 1240, height: 1060 };

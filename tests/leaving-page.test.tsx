@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { catalog } from "./fixtures/xbox";
 
 const start = Date.parse("2027-01-01T12:00:00Z");

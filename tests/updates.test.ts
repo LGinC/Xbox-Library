@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { createUpdater } from "../src/services/updates";
 
 const release = { version: "1.3.0", canInstall: true, url: "https://github.com/", shell: false };

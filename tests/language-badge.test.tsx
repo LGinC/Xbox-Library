@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { catalog, game, productId } from "./fixtures/xbox";
 
 test("Traditional Chinese uses the Taiwan catalog and prioritizes Traditional over Simplified", async () => {

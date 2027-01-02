@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 
 test("the accent cycle does not relayout the library, including after resume", async () => {
   for (const reducedMotion of [true, false]) {

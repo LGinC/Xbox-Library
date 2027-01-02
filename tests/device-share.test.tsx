@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 
 test("share personal edits on Android and confirm a conflicting note before merging", async () => {
   const device = { platform: "android" as const, width: 360, height: 740 };

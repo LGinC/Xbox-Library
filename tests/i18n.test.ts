@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { availableLocales, setLocale, t } from "nsh/i18n";
 import { dateS, fmtRatio, genreName, nf } from "../src/core/i18n.js";
 import ar from "../locales/ar.json";

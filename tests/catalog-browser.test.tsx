@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import english from "../locales/en.json";
 
 const desktop = { width: 1200, height: 820 };

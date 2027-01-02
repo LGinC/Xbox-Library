@@ -68,7 +68,7 @@ jobs:
       - name: Run Rust and NSH unit tests
         env:
           NSH_VERBOSE: '1'
-        run: ./scripts/nsh.ps1 test
+        run: ./scripts/nsh.ps1 test -NshArgs @('-j', $env:NUMBER_OF_PROCESSORS)
 
   package:
     if: github.ref_type == 'tag'

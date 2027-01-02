@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { catalog, game, productId } from "./fixtures/xbox";
 
 const localizedGame = {
@@ -247,6 +248,7 @@ test("the selected report, grid and library search survive a score refresh", asy
   expect(app.shows("8.5")).toBe(true);
   expect(height() > rowHeight).toBe(true);
   await app.press("id:list");
+  await app.waitUntil(() => height() === rowHeight);
   expect(height()).toBe(rowHeight);
 });
 

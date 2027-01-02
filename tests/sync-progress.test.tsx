@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { auth, owned, catalog, collections, orders, productId, titleHistory } from "./fixtures/xbox";
 
 const desktop = {

@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import chinese from "../locales/zh-CN.json";
 import { PLAY } from "../src/core/urls";
 import { auth, owned, productId, token } from "./fixtures/xbox";
@@ -177,14 +178,16 @@ async function openDuringScoreSync() {
   const names = ["Hades", "Ori", "Halo", "Forza", "Doom", "Celeste", "Gears", "Fable", "Grounded", "Psychonauts",
     "Pentiment", "Starfield", "Hi-Fi Rush", "Sea of Thieves", "State of Decay", "Forza Horizon", "Halo Infinite", "Ori 2", "Doom Eternal", "Hades 2"];
   let searches = 0;
+  let releaseScores = () => {};
+  const scoresReady = new Promise<void>(resolve => { releaseScores = resolve; });
   const app = await open("../App.tsx", {
     ...desktop, clock: {},
     storage: { testLibrary: JSON.stringify({ games: names.map(name => ({ id: "m:" + name.toLowerCase(), name, source: "manual" })) }) },
     network: {
-      "GET https://backend.metacritic.com/*/search/*": () => {
+      "GET https://backend.metacritic.com/*/search/*": async () => {
         searches++;
-        // Leave room for the native scroll gesture before advancing the clock.
-        return { delay: searches <= 5 ? 3500 : 0, body: { components: [{ meta: { componentName: "search" }, data: { items: [] } }] } };
+        await scoresReady;
+        return { body: { components: [{ meta: { componentName: "search" }, data: { items: [] } }] } };
       },
       "GET https://howlongtobeat.com/*": { status: 403 },
     },
@@ -193,7 +196,7 @@ async function openDuringScoreSync() {
   async function saveScores() {
     const saved = () => Object.keys(JSON.parse(app.storage().testLibrary || "{}").mc || {}).length;
     expect(saved()).toBe(0);
-    await app.clock!.fastForward(3500);
+    releaseScores();
     await app.waitUntil(() => saved() > 0);
   }
   return { app, saveScores };

@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 
 const product = (id: string, skuIds?: string[]) => ({ id: "p:" + id, productId: id, name: id, source: "xbox", skuIds });
 const charged = (productId: string, skuId: string | null, paidAmount?: number | string) => ({

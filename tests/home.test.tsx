@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import english from "../locales/en.json";
 
 const now = new Date(2026, 11, 24, 12).getTime();

@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 
 const game = (productId: string, minutes = 0) => ({
   id: "p:" + productId, name: productId, productId, source: "xbox", skuIds: ["1"], minutes,

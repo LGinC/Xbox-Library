@@ -1,5 +1,6 @@
 import { monthStart } from "../src/services/calendar";
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { Storage } from "nsh";
 import { Library } from "xbox-native";
 import { games, index, libraryRevision, ordersRevision, positions, state, subscribe } from "../src/core/state";

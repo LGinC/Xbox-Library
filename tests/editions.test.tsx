@@ -1,4 +1,5 @@
-import { expect, open, test, type StubRequest } from "nsh/test";
+import { expect, test, type StubRequest } from "nsh/test";
+import { open } from "./openApp";
 import english from "../locales/en.json";
 import { catalog } from "./fixtures/xbox";
 

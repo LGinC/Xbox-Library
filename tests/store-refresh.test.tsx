@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { availableLocales } from "nsh/i18n";
 import { auth, catalog, collections, game, owned, productId, titleHistory } from "./fixtures/xbox";
 

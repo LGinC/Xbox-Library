@@ -1,4 +1,5 @@
-import { expect, open, test, type StubResponse } from "nsh/test";
+import { expect, test, type StubResponse } from "nsh/test";
+import { open } from "./openApp";
 import { Xbox } from "xbox-native";
 import { trailerCaptionText } from "../src/services/trailer-captions";
 import { catalog, game, productId } from "./fixtures/xbox";

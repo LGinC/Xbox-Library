@@ -1,4 +1,5 @@
-import { expect, open, test, type ViewLayout } from "nsh/test";
+import { expect, test, type ViewLayout } from "nsh/test";
+import { open } from "./openApp";
 
 function contains(parent: ViewLayout, child: ViewLayout) {
   return child.x >= parent.x - 1 && child.y >= parent.y - 1 &&

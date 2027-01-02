@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import english from "../locales/en.json";
 
 const feed = "095bda36-f5cd-43f2-9ee1-0a72f371fb96";

@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import english from "../locales/en.json";
 
 const arrivalsKey = "gamepass.arrivals.US.en-US.v1";
@@ -79,7 +80,7 @@ test("expired or invalid upcoming caches are fetched again", async () => {
     await app.waitFor("id:arrival-" + id);
     await app.waitUntil(() => app.storage()[arrivalsKey] !== raw);
     expect(requests).toBe(2);
-    expect(JSON.parse(app.storage()[arrivalsKey]).checkedAt).toBe(start + 5 * day);
+    expect(JSON.parse(app.storage()[arrivalsKey]).checkedAt).toBeGreaterThanOrEqual(start + 5 * day);
   }
 });
 

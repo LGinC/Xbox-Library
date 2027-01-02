@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { setLocale } from "nsh/i18n";
 import { formatMinor } from "../src/services/money";
 

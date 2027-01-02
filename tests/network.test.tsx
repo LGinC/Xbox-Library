@@ -1,4 +1,5 @@
-import { expect, open, test, type StubRequest } from "nsh/test";
+import { expect, test, type StubRequest } from "nsh/test";
+import { open } from "./openApp";
 import { PLAY } from "../src/core/urls";
 import { auth, owned, game, catalog, deviceCode, token, collections, orders, titleHistory, productActions, productId } from "./fixtures/xbox";
 

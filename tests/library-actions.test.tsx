@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 
 test("a failed unhide leaves the saved count available to retry", async () => {
   const app = await open("../App.tsx", {

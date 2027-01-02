@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { catalog, productId } from "./fixtures/xbox";
 
 const endpoint = "POST https://emerald.xboxservices.com/xboxcomfd/products*";

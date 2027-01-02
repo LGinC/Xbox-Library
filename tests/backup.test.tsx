@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./openApp";
 import { auth, collections, deviceCode, owned, token } from "./fixtures/xbox";
 
 // NSH supplies onPick fixtures in its headless runner.
